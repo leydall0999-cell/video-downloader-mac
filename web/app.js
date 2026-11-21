@@ -11688,7 +11688,9 @@ el.dwVidPlayer.hidden = true;
       // 2026-11-15：剪辑模板选了「剧集深度解说」时，文案规则由模板决定 →
       // commentary_type 固定发 series_deep（此时「解说类型」整组已灰化，值不可改）。
       // template 仍原样发 'series'，后端拼 --template series 让剪辑层走知识卡隔断。
-      commentary_type: (tplEl && tplEl.value === 'series')
+      // 2026-11-22：抖音合规复用同一套剧集知识卡与人物/时代文案（历史人物解读口径），
+      // 同样固定发 series_deep；画面侧差异由 template=douyin 单独下发。
+      commentary_type: (tplEl && ['series', 'douyin'].includes(tplEl.value))
         ? 'series_deep'
         : (typeEl ? typeEl.value : 'deep_hl'),
       highlight_source: srcEl ? srcEl.value : 'ai',
@@ -13011,6 +13013,8 @@ el.dwVidPlayer.hidden = true;
       // 初始化全局配音选择器（默认选中当前风格联动的音色）。
       // 先拉一次样本状态：选项里要不要带「🎤 我的音色（克隆）」取决于 ready，别吃旧值。
       await comLoadVoiceSample();
+      // 2026-11-21：顺带拉一次音色库的 active_name —— 克隆音色按真名显示（改名后要跟着变）
+      await comRefreshActiveVoiceName();
       // 2026-10-24：记住上次选的音色（尤其是「我的音色」），下次打开解说默认沿用，
       // 不用每次重新选 / 重新录（用户诉求：录好的声音要自动保存、自动用上）。
       const _savedVoice = (() => { try { return localStorage.getItem('vdl_com_voice_choice') || ''; } catch (_) { return ''; } })();
@@ -13583,6 +13587,8 @@ el.dwVidPlayer.hidden = true;
     el.comScriptVoice.addEventListener('change', () => {
       // 记住当前选的音色（含「我的音色」），重启后自动沿用，免去重复选择 / 重新录制。
       try { localStorage.setItem('vdl_com_voice_choice', el.comScriptVoice.value); } catch (_) {}
+      // 反向同步「配音与音量」卡里的音色下拉（同一状态的两个入口）
+      try { comSyncVoicePickTo(); } catch (_e) {}
       if (el.comScriptVoice.value !== COM_CLONE_VOICE) return;
       if (!el.comTtsProvider) return;
       if (COM_CLONE_PROVIDERS.indexOf(el.comTtsProvider.value) >= 0) return;  // 已经是克隆引擎
@@ -13742,6 +13748,117 @@ el.dwVidPlayer.hidden = true;
   /** 是否已存好克隆样本 —— 决定「全局配音」里要不要出现「我的音色」那一项。 */
   const comCloneVoiceReady = () => !!(comVoiceSampleState && comVoiceSampleState.ready);
 
+  /* 当前生效克隆音色的**名字**（来自 /api/commentary/voice-library 的 active_name）。
+     2026-11-21 用户：「克隆自己的声音要可以编辑名字」—— 此前下拉里恒为「我的音色（克隆）」，
+     存了多个音色也分不清用的是哪个。这里带出真名；拿不到就退回通用文案。 */
+  let comActiveVoiceName = '';
+  const comCloneVoiceLabel = () => '🎤 ' + (String(comActiveVoiceName || '').trim() || '我的音色（克隆）');
+
+  const comRefreshActiveVoiceName = async () => {
+    try {
+      const r = await fetch('/api/commentary/voice-library');
+      if (!r.ok) return;
+      const j = await r.json();
+      comActiveVoiceName = String((j && j.active_name) || '').trim();
+    } catch (_e) { /* 拿不到就保持原值，不影响配音本身 */ }
+  };
+
+  /** 「配音与音量」卡里的音色下拉与审核面板「全局配音」保持同一份选项与同一值。
+   *  两处是同一个状态的两个入口：改任一处都会写回 el.comScriptVoice 并派发 change，
+   *  引擎联动/哨兵值翻译/渲染取值全沿用既有那一套，不新开第二份状态。 */
+  const comSyncVoicePickTo = () => {
+    const dst = document.getElementById('comVoicePick');
+    if (!dst || !el.comScriptVoice) return;
+    dst.replaceChildren();
+    Array.prototype.forEach.call(el.comScriptVoice.options, (o) => {
+      const n = document.createElement('option');
+      n.value = o.value;
+      n.textContent = o.textContent;
+      dst.appendChild(n);
+    });
+    dst.value = el.comScriptVoice.value;
+    const ed = document.getElementById('comVoiceNameEdit');
+    if (ed) ed.hidden = el.comScriptVoice.value !== COM_CLONE_VOICE;
+  };
+
+  /* 「配音与音量」卡里的音色下拉 + ✏️ 改名（2026-11-21）。
+     下拉：写回 el.comScriptVoice 并派发 change —— 记忆选择、引擎联动、哨兵值翻译
+           全走既有那条监听，不复制第二份逻辑，两处永远同一个值。
+     改名：POST /voice-sample（audio_path + ref_text + 新 name）。后端 save_voice_sample
+           会同时刷新 voice_sample.json 与音色库（库按「音频+文字稿」哈希同 id 改名），
+           所以不需要新增接口、也不必动冻结的 server/*.py。 */
+  (() => {
+    const vp = document.getElementById('comVoicePick');
+    if (vp) {
+      vp.addEventListener('change', () => {
+        if (!el.comScriptVoice) return;
+        if (vp.value === el.comScriptVoice.value) return;
+        el.comScriptVoice.value = vp.value;
+        el.comScriptVoice.dispatchEvent(new Event('change'));
+      });
+    }
+    const ed = document.getElementById('comVoiceNameEdit');
+    if (ed) {
+      ed.addEventListener('click', async () => {
+        const s = comVoiceSampleState || {};
+        if (!s.audio_path || !s.ref_text) {
+          window.alert('还没有可改名的克隆音色：请先在下方「📇 我的音色」里录制或选择一段录音。');
+          return;
+        }
+        const next = window.prompt('给这个音色起个名字（最多 40 字）', String(comActiveVoiceName || '').trim());
+        if (next == null) return;
+        const nm = String(next).trim().slice(0, 40);
+        if (!nm) return;
+        ed.disabled = true;
+        try {
+          const fd = new FormData();
+          fd.append('audio_path', s.audio_path);
+          fd.append('ref_text', s.ref_text);
+          fd.append('name', nm);
+          const r = await fetch('/api/commentary/voice-sample', { method: 'POST', body: fd });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) {
+            window.alert('改名失败：' + ((j && j.detail) || ('HTTP ' + r.status)));
+            return;
+          }
+          comActiveVoiceName = String((j && j.name) || nm).trim();
+          comVoiceLibItems = [];            // 库内容变了：下次开「全部音色」重新拉
+          comFillScriptVoice(COM_CLONE_VOICE);
+        } catch (e) {
+          window.alert('改名失败：' + e);
+        } finally {
+          ed.disabled = false;
+        }
+      });
+    }
+    // 首屏填一次：不必等「生成脚本」才看得见音色选项。
+    // ⚠️ 必须延到下一轮事件循环：comLoadVoiceSample(15026) 与 comFillScriptVoice(13844)
+    //    都声明在本段**之后**，同步执行会踩 TDZ（ReferenceError 被 async 吞掉 ⇒ 下拉永远空白）。
+    //    setTimeout 回调时模块已执行完毕，所有 const 都已初始化。
+    setTimeout(async () => {
+      // 恢复上次选的引擎（2026-11-21）：不恢复就会回落 edge，「我的音色」行被藏起来
+      try {
+        const savedEng = localStorage.getItem('vdl_com_tts_provider') || '';
+        if (savedEng && el.comTtsProvider
+            && Array.prototype.some.call(el.comTtsProvider.options, (o) => o.value === savedEng && !o.disabled)) {
+          el.comTtsProvider.value = savedEng;
+        }
+      } catch (_e0) { /* 隐私模式等读不到就按默认 */ }
+      try {
+        await comLoadVoiceSample();
+        await comRefreshActiveVoiceName();
+      } catch (_e) { /* 拿不到样本状态就只填系统音色 */ }
+      const saved = (() => { try { return localStorage.getItem('vdl_com_voice_choice') || ''; } catch (_) { return ''; } })();
+      try { comFillScriptVoice(saved || undefined); } catch (_e2) { /* 下拉不在也不影响其它功能 */ }
+      // 引擎状态若已恢复成克隆，补刷一次状态 —— 初始化那趟跑在引擎恢复之前，
+      // 会让「📇 我的音色」行一直 hidden（用户会以为录制好的音色丢了）。
+      try { await comRefreshTtsStatus(); } catch (_e3) {}
+      if (el.comMyVoiceRow && el.comTtsProvider && el.comTtsProvider.value === 'qwen3tts') {
+        el.comMyVoiceRow.hidden = false;
+      }
+    }, 0);
+  })();
+
   /** 重建「全局配音」选项：7 个系统音色 ＋（样本就绪时）「🎤 我的音色（克隆）」。
    *  默认选中当前风格联动的音色；keepValue 传当前值以在重建后保持用户选择。 */
   const comFillScriptVoice = (keepValue) => {
@@ -13751,7 +13868,7 @@ el.dwVidPlayer.hidden = true;
     if (comCloneVoiceReady()) {
       const oc = document.createElement('option');
       oc.value = COM_CLONE_VOICE;
-      oc.textContent = '🎤 我的音色（克隆）';
+      oc.textContent = comCloneVoiceLabel();   // 2026-11-21：显示克隆音色的真名，不再是通用文案
       el.comScriptVoice.appendChild(oc);
     }
     const linkedVoice = comCurrentVoice();
@@ -13765,6 +13882,8 @@ el.dwVidPlayer.hidden = true;
     if (want && Array.prototype.some.call(el.comScriptVoice.options, (o) => o.value === want)) {
       el.comScriptVoice.value = want;
     }
+    // 配音卡里的音色下拉跟着同一份选项/同一值（同一状态的两个入口）
+    try { comSyncVoicePickTo(); } catch (_e) { /* 卡还没渲染时忽略 */ }
   };
 
   /** 发给后端的 voice。选了「我的音色」时翻成当前风格联动的系统音色 ——
@@ -14851,6 +14970,9 @@ el.dwVidPlayer.hidden = true;
   // 切换配音引擎时，实时刷新可用性（自动识别并置灰不可用项）
   if (el.comTtsProvider) {
     el.comTtsProvider.addEventListener('change', () => {
+      // 记住引擎选择（2026-11-21）：不存的话重启回落 edge，「📇 我的音色」整行跟着藏起来，
+      // 用户会以为录好的音色丢了（实际数据还在）。与音色选择一样按「上次用哪个就用哪个」。
+      try { localStorage.setItem('vdl_com_tts_provider', el.comTtsProvider.value); } catch (_) {}
       // 选中 Qwen3-TTS → 自动起本机 7871 服务；切到别的引擎 → 自动停，省资源
       if (el.comTtsProvider.value === 'qwen3tts') {
         comEnsureQwen3Tts();
@@ -15404,6 +15526,8 @@ el.dwVidPlayer.hidden = true;
           return;
         }
         comRenderVoiceSample(data);
+        // 2026-11-21：保存后就记住这个名字，让音色下拉显示真名而不是通用文案
+        comActiveVoiceName = String((data && data.name) || nm || '').trim();
         // 存好之后立刻把它挂进「全局配音」下拉并切到「我的音色」：
         // 用户「录制我的音色」的诉求就是录完即用，下次打开解说默认就是这段录音，
         // 不用再手动选 / 重新录。changed 事件会把引擎联动切到克隆并记住这个选择。
@@ -15456,6 +15580,8 @@ el.dwVidPlayer.hidden = true;
     const res = await fetch('/api/commentary/voice-sample', { method: 'POST', body: fd });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((data && data.detail) || ('切换失败（HTTP ' + res.status + '）'));
+    // 2026-11-21：切到这条之后，两处音色下拉显示的名字要跟着换
+    comActiveVoiceName = String((data && data.name) || it.name || '').trim();
     return data;
   };
 
@@ -17060,7 +17186,8 @@ el.dwVidPlayer.hidden = true;
       // 🔴 value 三值不变（standard/reconstruct/series），只动显示文案与顺序，逻辑零影响。
       options: [['series', '剧集深度解说(推荐)', '剧集知识卡隔断+防剧透'],
                 ['standard', '普通解说', '原片配旁白解说'],
-                ['reconstruct', '重构叙事二创', '原创信息卡隔断+剧情重排']],
+                ['reconstruct', '重构叙事二创', '原创信息卡隔断+剧情重排'],
+                ['douyin', '抖音合规', '原片原声全删 · 单段原片≤8秒 · 打散隔断 · 降低搬运判定']],
     },
     comHlSource: {
       kind: 'radio',
@@ -17124,18 +17251,21 @@ el.dwVidPlayer.hidden = true;
         const t = document.querySelector('input[name="comTemplate"]:checked');
         const tv = t ? t.getAttribute('value') : 'standard';
         // 2026-11-15：第三模板 series 走剧集知识卡隔断、全片密度，同样不挑高光。
-        return v === 'full_normal' || v === 'full_deep' || tv === 'series';
+        // 2026-11-22：抖音合规沿用同一隔断结构，一并禁用。
+        return v === 'full_normal' || v === 'full_deep' || tv === 'series' || tv === 'douyin';
       },
     },
     // 2026-11-11：重构叙事模板下「开头加高光」是死开关——后端 edit_ffmpeg.py:3903
     // 会强制置 False（片头整段原片与「原片只取短论据」的重构逻辑冲突，且会被 narrative_mode 静默丢弃）。
     // 因此沿用 comHlSource 同款「灰化 + 不可操作、不改写原值、切回模板即恢复」的约定，避免用户白勾。
     comIntroHighlight: {
-      reason: '重构叙事模板下不参与计算（片头整段原片与重构逻辑冲突，后端会强制关闭）',
+      reason: '当前模板下不参与计算（片头整段原片与隔断结构冲突，后端会强制关闭）',
       isDisabled: () => {
         const r = document.querySelector('input[name="comTemplate"]:checked');
         const v = r ? r.getAttribute('value') : 'standard';
-        return v === 'reconstruct';
+        // 2026-11-22：三种隔断模板（重构/剧集/抖音合规）后端都会强制关掉片头高光，
+        // 这里同步灰化，避免「勾了没反应」被当成 bug。
+        return v === 'reconstruct' || v === 'series' || v === 'douyin';
       },
     },
   };

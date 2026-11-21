@@ -2896,7 +2896,7 @@
       <div class="com-opt-block com-opt-block-full" data-page-node-id="BRBFAFi664czE8f3Oh4jB1">
         <div class="com-opt-title" data-page-node-id="e6pcqRyJCXGkAKYG9IH7CF">解说长度（字数上限）</div>
         <div class="com-opt-row" data-page-node-id="BP2q4zMu8s3ZmuNzoczz1Z">
-          <input type="range" id="comMaxChars" min="0" max="3000" step="100" value="0" data-page-node-id="EameDD6x7T3mYSgpBpIk2s" />
+          <input type="range" id="comMaxChars" min="0" max="6000" step="100" value="0" data-page-node-id="EameDD6x7T3mYSgpBpIk2s" />
           <span class="com-vol-val" id="comMaxCharsVal" data-page-node-id="Xdt38ie4anutGiRAFgfCTQ">不限</span>
         </div>
         <span class="com-retain-hint" data-page-node-id="z45Ba9CiW0noNbuF3o3eeJ">0=不限制；短视频想短就调小（如 600），课程想长就调大</span>
@@ -3148,6 +3148,7 @@
             <!-- 2026-11-21 文案/顺序与 app.js COM_SELECT_DEFS.comTemplate 保持一致：
                  剧集深度解说(推荐) → 普通解说 → 重构叙事二创；value 三值不变，默认仍 standard。 -->
             <label class="com-mode-option com-mode-fixed" title="剧集知识卡隔断+防剧透"><input type="radio" name="comTemplate" value="series" /><span><b>剧集深度解说(推荐)</b></span></label>
+            <label class="com-mode-option com-mode-fixed" title="原片原声全删 · 单段原片≤8秒 · 打散隔断 · 降低搬运判定"><input type="radio" name="comTemplate" value="douyin" /><span><b>抖音合规</b></span></label>
             <label class="com-mode-option com-mode-fixed" title="原片配旁白解说"><input type="radio" name="comTemplate" value="standard" checked /><span><b>普通解说</b></span></label>
             <label class="com-mode-option com-mode-fixed" title="原创信息卡隔断+剧情重排"><input type="radio" name="comTemplate" value="reconstruct" /><span><b>重构叙事二创</b></span></label>
           </div>
@@ -3390,6 +3391,19 @@
                 <span id="comTtsStatusText" class="com-tts-status-text" data-page-node-id="tsh4yHdlMLXdkx5rCY1brh"></span>
               </div>
             </div>
+          </div>
+          <!-- 音色选择（2026-11-21 用户：「这个配音能不能放在这里选择呢」）：
+               与审核面板顶部「全局配音」是**同一个值**，双向同步——两处改任一处另一处立即跟随，
+               不存在第二份状态。克隆音色的名字从 voice-library 的 active_name 带出来
+               （此前固定显示「我的音色（克隆）」，存了多个也分不清谁是谁）。
+               右侧「✏️ 改名」只在当前选的是克隆音色时出现，改完两处下拉同时更新。 -->
+          <div class="com-vol-row com-vol-row-voice" id="comVoicePickRow">
+            <div class="com-vol-item">
+              <span class="com-vol-label">音色</span>
+              <select id="comVoicePick" class="com-select" data-page-node-id="comVoicePick"></select>
+              <button type="button" class="btn btn-sm btn-ghost" id="comVoiceNameEdit" title="给当前克隆音色改个名字，方便区分多个音色" data-page-node-id="comVoiceNameEdit" hidden>✏️ 改名</button>
+            </div>
+            <span class="com-retain-note" data-page-node-id="comVoicePickHint">选「🎤 我的音色」用你录的克隆声（需先配好下方样本），其余为系统音色。</span>
           </div>
           <!-- ===== 我的音色（本地克隆源）：Qwen3-TTS 克隆真正生效的前提 =====
                2026-09-18 新增；2026-09-19 用户要求从「解说参数」卡搬进「配音与音量」（配音相关设置聚一处）。
