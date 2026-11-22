@@ -707,6 +707,11 @@
     comTargetMinLevel: $('comTargetMinLevel'),
     comTargetFull: $('comTargetFull'),
     comTargetFoldHint: $('comTargetFoldHint'),
+    // 拆成多条（2026-11-23）：与剪辑模板解耦，任意模板都能拆；非 douyin 模板不加卡
+    comSplitOn: $('comSplitOn'),
+    comSplitMin: $('comSplitMin'),
+    comSplitMinWrap: $('comSplitMinWrap'),
+    comSplitFoldHint: $('comSplitFoldHint'),
     comFileInput: $('comFileInput'),
     comFileBtn: $('comFileBtn'),
     comFileStatus: $('comFileStatus'),
@@ -12322,6 +12327,14 @@ el.dwVidPlayer.hidden = true;
         const adsB64 = comB64EncodeUnicode(JSON.stringify(ads));
         if (adsB64) spec += `!ads=${adsB64}`;
       }
+      // 拆成多条（2026-11-23）：任意模板都可拆；非 douyin 模板后端不加卡（纯切分）。
+      // 只在 render Form 下发（script-only 那条 crop_ratio 限长 32 不承载）。
+      const splitOnEl = document.getElementById('comSplitOn');
+      if (splitOnEl && splitOnEl.checked) {
+        const smEl = document.getElementById('comSplitMin');
+        const sm = smEl ? (parseInt(smEl.value, 10) || 4) : 4;
+        spec += `!part=${sm}`;
+      }
     }
     return spec;
   };
@@ -16888,6 +16901,20 @@ el.dwVidPlayer.hidden = true;
   // 缩短成片时长：拖动只刷读数/提示；起点终点或换片变化时由 comSyncTargetRange 重算量程
   if (el.comTargetMin) el.comTargetMin.addEventListener('input', comSyncTargetMinHint);
   comSyncTargetRange();
+
+  // 拆成多条（2026-11-23）：勾选才下发 !part=N。只在解说段边界切，不按秒硬切；
+  // 非 douyin 模板下后端 head_card=False ⇒ 一条卡都不加，就是普通解说切成几条。
+  const comSplitSync = () => {
+    const on = !!(el.comSplitOn && el.comSplitOn.checked);
+    if (el.comSplitMinWrap) el.comSplitMinWrap.hidden = !on;
+    if (el.comSplitFoldHint) {
+      const m = el.comSplitMin ? (parseInt(el.comSplitMin.value, 10) || 4) : 4;
+      el.comSplitFoldHint.textContent = on ? ('每 ' + m + ' 分钟一条') : '不拆';
+    }
+  };
+  if (el.comSplitOn) el.comSplitOn.addEventListener('change', comSplitSync);
+  if (el.comSplitMin) el.comSplitMin.addEventListener('change', comSplitSync);
+  comSplitSync();
 
   // 来源互斥：选了下拉就清空本地文件
   el.comSource.addEventListener('change', () => {

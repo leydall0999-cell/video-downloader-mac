@@ -3594,6 +3594,28 @@
            广告贴片整体搬进「✏️ 解说词审核」面板底部（#comSegAddClip），
            生成前右栏不再保留任何广告相关卡片——连引导提示都去掉，避免重复占位。 -->
 
+      <!-- 组 4c：拆成多条（2026-11-23）：素材已授权时，普通解说切成 N 分钟一条 -->
+      <details class="com-fold-card" id="comSplitFold">
+        <summary class="com-fold-head">
+          <span class="com-fold-title">📱 拆成多条</span>
+          <span class="com-fold-hint" id="comSplitFoldHint">不拆</span>
+        </summary>
+        <div class="com-opts">
+          <label class="com-checkbox-row">
+            <input id="comSplitOn" type="checkbox" />
+            <span>按分钟拆条输出（每条一个完整解说段，供平台「合集」连播）</span>
+          </label>
+          <div class="com-opt-row" id="comSplitMinWrap" hidden>
+            <select id="comSplitMin" class="adv-input">
+              <option value="3">3 分钟 / 条（纪录片、动漫）</option>
+              <option value="4" selected>4 分钟 / 条（影剧综，默认）</option>
+              <option value="5">5 分钟 / 条（搜狐片单）</option>
+            </select>
+          </div>
+          <span class="com-retain-note">只在「解说段边界」切，绝不按秒硬切——每条开头都是一句完整解说。本模板下不加任何卡片，就是普通解说切成几条。全片没超过上限时不拆（只出正片）。正片仍会保留，仅供预览。</span>
+        </div>
+      </details>
+
       <!-- 组 5：导出剪映草稿 -->
       <details class="com-fold-card" id="comExportFold">
         <summary class="com-fold-head">
