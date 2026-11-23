@@ -12329,8 +12329,8 @@ el.dwVidPlayer.hidden = true;
       const fontEl = document.getElementById('comBarFont');
       const res = resEl ? (parseInt(resEl.value, 10) || 100) : 100;
       const font = fontEl ? String(fontEl.value || '').trim() : '';
-      // 100% = 不改分辨率，不拼参数，保持老行为；80~99% = 整片等比缩小去指纹
-      if (res >= 50 && res < 100) spec += `!res=${res}`;
+      // 100% = 不改分辨率，不拼参数，保持老行为；30~99% = 整片等比缩小去指纹
+      if (res >= 30 && res < 100) spec += `!res=${res}`;
       if (font) spec += `!font=${font}`;
       // 平台合规·原片占比上限（2026-11-23）：只走 render（Form 无限长）。
       // 超出的部分管线把整段画面换成原创卡、旁白不动；0=不限制。
@@ -17955,16 +17955,18 @@ el.dwVidPlayer.hidden = true;
       '<label class="com-rand-row" style="display:flex;align-items:center;gap:6px;font-size:12px;color:#c7ccd6;cursor:pointer;">' +
       '<input type="checkbox" id="comRandOn"> 降低重复检测（改视频指纹）</label>' +
       '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #2a2f3a;">' +
-      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;">' +
-      '<span>整片分辨率缩放（改视频大小去指纹）</span><span id="comResVal">100%（不改）</span></div>' +
-      '<input type="range" id="comResScale" min="50" max="100" step="1" value="100" style="width:100%;">' +
-      '<div id="comResPresets" style="display:flex;gap:8px;margin:4px 0 2px;">' +
-      '<button type="button" data-res="100" style="flex:1;font-size:11px;padding:3px 0;">原片 100%</button>' +
-      '<button type="button" data-res="80" style="flex:1;font-size:11px;padding:3px 0;">高清 80%</button>' +
-      '<button type="button" data-res="53" style="flex:1;font-size:11px;padding:3px 0;">低压 53%</button>' +
-      '</div>' +
-      '<div style="font-size:11px;color:#6b7280;line-height:1.45;">100% 为原尺寸；调到 98% 即 1920×1080 → 1882×1058，' +
-      '等比缩小、一个角都不裁，每个像素重算从而改变平台指纹。<b>低压 53%</b> ≈ 1080p → 576p（二次压缩，竞品同款）。' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#8a8f99;">' +
+      '<span>整片分辨率缩放（改视频大小去指纹）</span>' +
+      '<span style="display:flex;align-items:center;gap:6px;">' +
+      '<input type="number" id="comResNum" min="30" max="100" step="1" value="100" ' +
+      'style="width:62px;padding:2px 4px;font-size:12px;text-align:right;background:#1a1d24;color:#d7dbe3;' +
+      'border:1px solid #2f3542;border-radius:4px;">' +
+      '<span style="min-width:24px;">%</span>' +
+      '<span id="comResVal" style="min-width:132px;text-align:right;"></span></div></div>' +
+      '<input type="range" id="comResScale" min="30" max="100" step="1" value="100" style="width:100%;">' +
+      '<div style="font-size:11px;color:#6b7280;line-height:1.45;">' +
+      '直接填数字或拖滑块，<b>30~100 之间任意值</b>。100% 为原尺寸；调到 98% 即 1920×1080 → 1882×1058，' +
+      '等比缩小、一个角都不裁，每个像素重算从而改变平台指纹；调到 53% ≈ 1080p → 576p（二次压缩，竞品同款）。' +
       '不勾上面的开关也能单独使用。</div></div>' +
       '<div class="com-rand-adv" style="display:none;margin-top:8px;">' +
       '<div style="font-size:12px;color:#8a8f99;margin-bottom:4px;">随机强度（分辨率/取景/编码/metadata）</div>' +
@@ -18028,6 +18030,7 @@ el.dwVidPlayer.hidden = true;
     const wmOpVal = panel.querySelector('#comRandWmOpVal');
     const resEl = panel.querySelector('#comResScale');
     const resVal = panel.querySelector('#comResVal');
+    const resNum = panel.querySelector('#comResNum');
     const refresh = () => {
       if (noiseVal) noiseVal.textContent = noiseEl ? noiseEl.value : '0';
       if (filterVal) filterVal.textContent = (filterEl ? parseFloat(filterEl.value) : 0).toFixed(2);
@@ -18035,20 +18038,28 @@ el.dwVidPlayer.hidden = true;
       if (pitchVal) pitchVal.textContent = (pitchEl ? parseFloat(pitchEl.value) : 0).toFixed(2);
       if (wmOpVal) wmOpVal.textContent = (wmOpEl ? parseFloat(wmOpEl.value) : 0.35).toFixed(2);
       const rv = resEl ? (parseInt(resEl.value, 10) || 100) : 100;
-      if (resVal) resVal.textContent = rv === 100 ? '100%（不改）'
-        : (rv <= 60 ? rv + '%（低压）' : rv + '%');
+      if (resNum && document.activeElement !== resNum) resNum.value = String(rv);
+      if (resVal) {
+        // 把百分比换算成实际像素，界面上直接看到「最终多大」，不再靠猜
+        const w = Math.round(1920 * rv / 100 / 2) * 2;
+        const h = Math.round(1080 * rv / 100 / 2) * 2;
+        resVal.textContent = rv === 100 ? '100%（不改）' : (rv + '% ≈ ' + w + '×' + h);
+      }
     };
-    // 分辨率预设按钮（2026-11-23 用户要求「做成可选 + 低压档」）
-    const resPresets = panel.querySelector('#comResPresets');
-    if (resPresets && resEl) {
-      resPresets.addEventListener('click', (e) => {
-        const btn = e.target.closest('button[data-res]');
-        if (!btn) return;
-        resEl.value = String(parseInt(btn.getAttribute('data-res'), 10) || 100);
-        resEl.dispatchEvent(new Event('input', { bubbles: true }));
+    // 分辨率：数字框 + 滑块双向联动，30~100 任意值（2026-11-23 用户要求自由调节）
+    const _clampRes = (v) => Math.max(30, Math.min(100, parseInt(v, 10) || 100));
+    if (resNum && resEl) {
+      resNum.addEventListener('input', () => {
+        resEl.value = String(_clampRes(resNum.value));
+        refresh();
+      });
+      resNum.addEventListener('change', () => {
+        resNum.value = String(_clampRes(resNum.value));
+        resEl.value = resNum.value;
+        refresh();
       });
     }
-    // 单场景精讲模板：默认走「低压 53%」（对标竞品 1024×576）；用户动过滑块就不再覆盖
+    // 单场景精讲模板：默认走「低压 53%」（对标竞品 1024×576）；用户动过就不再覆盖
     let _resTouched = false;
     if (resEl) resEl.addEventListener('input', () => { _resTouched = true; });
     document.querySelectorAll('input[name="comTemplate"]').forEach((el) => {
