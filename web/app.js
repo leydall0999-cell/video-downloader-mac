@@ -17350,31 +17350,43 @@ el.dwVidPlayer.hidden = true;
     if (!el.comTypeBtn) return;
     const t = document.querySelector('input[name="comTemplate"]:checked');
     const isSeries = !!t && t.getAttribute('value') === 'series';
-    // 2026-11-23 授权剧固定模式：template=standard 已改名「抖音授权剧」，
-    // 讲解深度锁死「全片·精讲」——只有全片连贯 + 信息增量才躲得过「连续性复述剧情」判定。
+    // 2026-11-23 授权剧模式：template=standard 已改名「抖音授权剧」。
+    // 🔴 用户改：讲解深度不再锁死「全片·精讲」，放开「全片·精讲 / 全片·简述」两档任选
+    // （简述字更短，对「连续性复述剧情」判定反而更友好）；只灰掉两个「高光·」档——
+    // 高光＝只挑片段，与授权剧「全片连贯」互斥。解说角色仍锁第三人称（用户不要代入）。
     const isAuth = !!t && t.getAttribute('value') === 'standard';
     // 2026-11-18：聊观点只挑「能撑观点的片段」，与「全片连贯、段数越多越好」是互斥指令（实测确认）。
     const lockByViewpoint = comCurrentMode() === 'viewpoint';
-    const locked = isSeries || isAuth || lockByViewpoint;
+    const locked = isSeries || lockByViewpoint;   // 授权剧不再整体锁死
     // 视觉灰化加在外层 .com-mode-dropdown 上，复用 styles.css 已有的 .is-disabled 规则。
     if (el.comTypeDropdown) el.comTypeDropdown.classList.toggle('is-disabled', locked);
     el.comTypeBtn.disabled = locked;
     el.comTypeBtn.setAttribute('aria-disabled', locked ? 'true' : 'false');
     el.comTypeBtn.title = isSeries
       ? '当前剪辑模板为「剧集深度解说」，文案规则由模板固定，无需再选'
-      : (isAuth ? '授权剧档固定为「全片·精讲」：全片连贯 + 信息增量，避开「复述剧情」判定'
+      : (isAuth ? '授权剧仅可选「全片·精讲 / 全片·简述」（高光档会打断全片连贯）'
         : (lockByViewpoint ? '聊观点只挑能撑观点的片段，讲解深度固定为「高光·简述」' : ''));
     if (el.comTypePanel) {
       el.comTypePanel.parentElement
         .querySelectorAll('input[name="comType"]')
         .forEach((n) => { n.disabled = locked; });
+      // 授权剧档：两个高光档灰掉点不动；两个全片档保留可选
+      el.comTypePanel.querySelectorAll('.com-mode-dropdown-option').forEach((b) => {
+        const v = b.getAttribute('data-value');
+        b.disabled = isAuth && (v === 'deep_hl' || v === 'normal_hl');
+        b.classList.toggle('is-disabled', isAuth && (v === 'deep_hl' || v === 'normal_hl'));
+      });
       if (locked) el.comTypePanel.hidden = true;
     }
     if (el.comTypeBtnLabel) {
-      el.comTypeBtnLabel.textContent = isSeries
-        ? '由剪辑模板决定'
-        : (isAuth ? '全片·精讲（授权剧固定）'
-          : (lockByViewpoint ? '高光·简述（聊观点固定）' : '讲解深度'));
+      if (isSeries) el.comTypeBtnLabel.textContent = '由剪辑模板决定';
+      else if (lockByViewpoint) el.comTypeBtnLabel.textContent = '高光·简述（聊观点固定）';
+      else {
+        const cur = (document.querySelector('input[name="comType"]:checked') || {}).value;
+        el.comTypeBtnLabel.textContent = isAuth
+          ? ((cur === 'full_normal' ? '全片·简述' : '全片·精讲') + '（授权剧）')
+          : (comTypeDirty ? el.comTypeBtnLabel.textContent : '讲解深度');
+      }
     }
   };
   /**
@@ -17440,7 +17452,10 @@ el.dwVidPlayer.hidden = true;
       _authApplying = true;
       try {
         const f = comAuthFixedValues;
-        if (!document.querySelector('input[name="comType"][value="' + f.type + '"]').checked) {
+        // 2026-11-23 用户改：讲解深度放开「全片精讲/简述」——只有当前落在高光档
+        // （deep_hl/normal_hl，会打断全片连贯）时才纠正到全片精讲；已是全片档则保留用户选择。
+        const curType = (document.querySelector('input[name="comType"]:checked') || {}).value;
+        if (curType !== 'full_deep' && curType !== 'full_normal') {
           comPickTypeSilently(f.type);
         }
         comSelectWrite(COM_SELECT_DEFS.comNarrationMode, 'comNarrationMode', f.mode);
