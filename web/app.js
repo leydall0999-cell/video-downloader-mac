@@ -17331,6 +17331,16 @@ el.dwVidPlayer.hidden = true;
         return v === 'reconstruct' || v === 'series' || v === 'douyin';
       },
     },
+    // 2026-11-23 授权剧固定模式：解说方式锁「常规解说」，其它三种会改写文案比例
+    // （聊观点锁高光·简述、短剧解说改密度、影视赏析改组织方式），与授权剧固定配置冲突。
+    comNarrationMode: {
+      reason: '授权剧档固定为「常规解说」：聊观点/短剧/影视赏析会改写文案组织方式，与固定配置冲突',
+      fixedLabel: '常规解说（授权剧固定）',
+      isDisabled: () => {
+        const r = document.querySelector('input[name="comTemplate"]:checked');
+        return !!r && r.getAttribute('value') === 'standard';
+      },
+    },
   };
   const comSelectControls = new Map();   // key -> { setDisabled(flag, reason) }
   // 2026-11-15：讲解深度是独立下拉（不走 data-com-select 通用机制），
@@ -17340,16 +17350,20 @@ el.dwVidPlayer.hidden = true;
     if (!el.comTypeBtn) return;
     const t = document.querySelector('input[name="comTemplate"]:checked');
     const isSeries = !!t && t.getAttribute('value') === 'series';
+    // 2026-11-23 授权剧固定模式：template=standard 已改名「抖音授权剧」，
+    // 讲解深度锁死「全片·精讲」——只有全片连贯 + 信息增量才躲得过「连续性复述剧情」判定。
+    const isAuth = !!t && t.getAttribute('value') === 'standard';
     // 2026-11-18：聊观点只挑「能撑观点的片段」，与「全片连贯、段数越多越好」是互斥指令（实测确认）。
     const lockByViewpoint = comCurrentMode() === 'viewpoint';
-    const locked = isSeries || lockByViewpoint;
+    const locked = isSeries || isAuth || lockByViewpoint;
     // 视觉灰化加在外层 .com-mode-dropdown 上，复用 styles.css 已有的 .is-disabled 规则。
     if (el.comTypeDropdown) el.comTypeDropdown.classList.toggle('is-disabled', locked);
     el.comTypeBtn.disabled = locked;
     el.comTypeBtn.setAttribute('aria-disabled', locked ? 'true' : 'false');
     el.comTypeBtn.title = isSeries
       ? '当前剪辑模板为「剧集深度解说」，文案规则由模板固定，无需再选'
-      : (lockByViewpoint ? '聊观点只挑能撑观点的片段，讲解深度固定为「高光·简述」' : '');
+      : (isAuth ? '授权剧档固定为「全片·精讲」：全片连贯 + 信息增量，避开「复述剧情」判定'
+        : (lockByViewpoint ? '聊观点只挑能撑观点的片段，讲解深度固定为「高光·简述」' : ''));
     if (el.comTypePanel) {
       el.comTypePanel.parentElement
         .querySelectorAll('input[name="comType"]')
@@ -17359,16 +17373,131 @@ el.dwVidPlayer.hidden = true;
     if (el.comTypeBtnLabel) {
       el.comTypeBtnLabel.textContent = isSeries
         ? '由剪辑模板决定'
-        : (lockByViewpoint ? '高光·简述（聊观点固定）' : '讲解深度');
+        : (isAuth ? '全片·精讲（授权剧固定）'
+          : (lockByViewpoint ? '高光·简述（聊观点固定）' : '讲解深度'));
     }
   };
+  /**
+   * 授权剧固定模式（2026-11-23）：template=standard 即「抖音授权剧」档。
+   * 这一档经过实测只有一套配置能过审（全片连贯 + 常规解说 + 观点型 + 保留原片 +
+   * 4 分钟拆条），任何一项改动都可能撞上「连续性复述剧情」驳回，所以直接锁死：
+   *   ① 进入档位 → 保存用户原值（只存一次），强制写入固定值，再灰化所有冲突项；
+   *   ② 切出档位 → 恢复用户原值、解除灰化。
+   * 🔴 改写值期间 _authApplying=true，跳过解说方式→讲解深度的联动，否则会被改回去。
+   */
+  const comAuthFixedValues = {
+    type: 'full_deep',              // 讲解深度：全片·精讲（全片连贯 + 信息增量）
+    mode: 'none',                   // 解说方式：常规解说（不代入角色、不锁高光）
+    viewRole: '',                   // 解说角色：第三人称
+    viewpoint: true,                // 观点型文案：强制开（破「复述剧情」）
+    srcCap: '0',                    // 原片占比：不限制（授权剧不用躲指纹）
+    splitOn: true, splitMin: '4',   // 拆条：强制开、4 分钟（片单版权条款）
+    targetMin: '0',                 // 缩短成片时长：关（保剧情连续）
+  };
+  const applyAuthDramaFixed = () => {
+    // 写入固定值时会派发 change / click → 再次进入本函数，直接挡掉防递归
+    if (_authApplying) return;
+    const t = document.querySelector('input[name="comTemplate"]:checked');
+    const isAuth = !!t && t.getAttribute('value') === 'standard';
+
+    // ---- 切出授权剧档：恢复用户进入前的原值 ----
+    if (!isAuth && _authPreSnapshot) {
+      const s = _authPreSnapshot;
+      _authPreSnapshot = null;
+      _authApplying = true;
+      try {
+        comPickTypeSilently(s.type);
+        comSelectWrite(COM_SELECT_DEFS.comNarrationMode, 'comNarrationMode', s.mode);
+        const roleSel = document.getElementById('comViewRole');
+        const roleCustom = document.getElementById('comViewRoleCustom');
+        if (roleSel) roleSel.value = s.viewRole;
+        if (roleCustom) roleCustom.value = s.viewRoleCustom;
+        if (el.comViewpointOn) el.comViewpointOn.checked = s.viewpoint;
+        if (el.comSrcCap) el.comSrcCap.value = s.srcCap;
+        if (el.comSplitOn) el.comSplitOn.checked = s.splitOn;
+        if (el.comSplitMin) el.comSplitMin.value = s.splitMin;
+        if (el.comTargetMin) el.comTargetMin.value = s.targetMin;
+      } finally { _authApplying = false; }
+    }
+
+    // ---- 进入授权剧档：存快照 + 写固定值 ----
+    if (isAuth) {
+      if (!_authPreSnapshot) {
+        const roleSel = document.getElementById('comViewRole');
+        const roleCustom = document.getElementById('comViewRoleCustom');
+        _authPreSnapshot = {
+          type: (document.querySelector('input[name="comType"]:checked') || {}).value || 'deep_hl',
+          mode: comCurrentMode(),
+          viewRole: roleSel ? roleSel.value : '',
+          viewRoleCustom: roleCustom ? roleCustom.value : '',
+          viewpoint: !!(el.comViewpointOn && el.comViewpointOn.checked),
+          srcCap: el.comSrcCap ? el.comSrcCap.value : '0',
+          splitOn: !!(el.comSplitOn && el.comSplitOn.checked),
+          splitMin: el.comSplitMin ? el.comSplitMin.value : '4',
+          targetMin: el.comTargetMin ? el.comTargetMin.value : '0',
+        };
+      }
+      _authApplying = true;
+      try {
+        const f = comAuthFixedValues;
+        if (!document.querySelector('input[name="comType"][value="' + f.type + '"]').checked) {
+          comPickTypeSilently(f.type);
+        }
+        comSelectWrite(COM_SELECT_DEFS.comNarrationMode, 'comNarrationMode', f.mode);
+        const roleSel = document.getElementById('comViewRole');
+        const roleCustom = document.getElementById('comViewRoleCustom');
+        if (roleSel) roleSel.value = f.viewRole;
+        if (roleCustom) roleCustom.value = f.viewRoleCustom;
+        if (el.comViewpointOn) el.comViewpointOn.checked = f.viewpoint;
+        if (el.comSrcCap) el.comSrcCap.value = f.srcCap;
+        if (el.comSplitOn) el.comSplitOn.checked = f.splitOn;
+        if (el.comSplitMin) el.comSplitMin.value = f.splitMin;
+        if (el.comTargetMin) el.comTargetMin.value = f.targetMin;
+      } finally { _authApplying = false; }
+    }
+
+    // ---- 灰化：冲突项原生控件禁用 + 视觉置灰（值已锁定，用户看到固定值但点不动）----
+    const lockPair = (name, locked, reason) => {
+      document.querySelectorAll('input[name="' + name + '"]').forEach((n) => {
+        n.disabled = locked;
+        if (locked) n.setAttribute('title', reason || '');
+        else n.removeAttribute('title');
+        const lab = n.closest('label');
+        if (lab) lab.classList.toggle('is-disabled', locked);
+      });
+    };
+    lockPair('comNarrationMode', isAuth, '授权剧固定为常规解说');
+    lockPair('comHlSource', isAuth, '授权剧不挑高光，全片连贯');
+    const lockEl = (node, locked, reason) => {
+      if (!node) return;
+      node.disabled = locked;
+      if (locked) node.setAttribute('title', reason || '');
+      else node.removeAttribute('title');
+      const row = node.closest('.com-checkbox-row, .com-opt-row');
+      if (row) row.classList.toggle('is-disabled', locked);
+    };
+    lockEl(document.getElementById('comViewRole'), isAuth, '授权剧固定为第三人称解说');
+    lockEl(document.getElementById('comViewRoleCustom'), isAuth, '授权剧固定为第三人称解说');
+    lockEl(el.comViewpointOn, isAuth, '授权剧固定开启观点型文案');
+    lockEl(el.comSrcCap, isAuth, '授权剧保留原片，原片占比不限制');
+    lockEl(el.comSplitOn, isAuth, '授权剧强制 4 分钟拆条');
+    lockEl(el.comSplitMin, isAuth, '授权剧强制 4 分钟拆条');
+    lockEl(el.comTargetMin, isAuth, '授权剧保持剧情连贯，不缩短成片时长');
+
+    // 刷新三个折叠头的回显：固定值写进控件后摘要必须跟着变，不能显示旧值
+    if (typeof comSplitSync === 'function') comSplitSync();
+    if (typeof comSafeSync === 'function') comSafeSync();
+    if (typeof comSyncTargetMinHint === 'function') comSyncTargetMinHint();
+  };
+
   const applyComSelectEnabled = () => {
     Object.keys(COM_SELECT_DISABLE_RULES).forEach((key) => {
       const rule = COM_SELECT_DISABLE_RULES[key];
       const ctl = comSelectControls.get(key);
-      if (ctl) ctl.setDisabled(rule.isDisabled(), rule.reason);
+      if (ctl) ctl.setDisabled(rule.isDisabled(), rule.reason, rule.fixedLabel);
     });
     applyComTypeDisabled();
+    applyAuthDramaFixed();
   };
 
   // 2026-11-18：解说方式 → 讲解深度的自动联动（按实测确认的互斥组合）：
@@ -17377,6 +17506,10 @@ el.dwVidPlayer.hidden = true;
   //   切回其他方式时恢复用户手动选过的原值，不吞掉他的选择。
   let _comTypeUserValue = 'deep_hl';   // 用户手动选过的档位（联动改写不更新它）
   let _comTypeAutoSwitching = false;   // 区分「程序联动改写」与「用户手点」
+  // 授权剧固定模式（2026-11-23）：_authApplying 期间所有「解说方式 → 讲解深度」的
+  // 联动一律跳过（否则设成常规解说时 guards 会把刚锁好的 full_deep 改回去）。
+  let _authApplying = false;
+  let _authPreSnapshot = null;   // 进入授权剧档时保存用户原值，切回其它模板时恢复
 
   const comPickTypeSilently = (val) => {
     const panel = el.comTypePanel;
@@ -17388,6 +17521,8 @@ el.dwVidPlayer.hidden = true;
   };
 
   const comApplyModeTypeGuards = () => {
+    // 授权剧固定模式改写控件值时不跑联动，避免把锁死的讲解深度又改回去
+    if (_authApplying) return;
     const mode = comCurrentMode();
     const checked = document.querySelector('input[name="comType"]:checked');
     const cur = checked ? checked.getAttribute('value') : 'deep_hl';
@@ -17534,10 +17669,14 @@ el.dwVidPlayer.hidden = true;
     let dirty = false;
     // 禁用态：当前「解说类型」下这一项不参与计算时，整格灰化 + 不可点开（值原样保留）。
     let disabled = false;
-    const setDisabled = (flag, reason) => {
+    const setDisabled = (flag, reason, fixedLabel) => {
       const next = !!flag;
       if (next === disabled) {
-        if (next) btn.title = reason || '当前设置下不参与计算';
+        if (next) {
+          btn.title = reason || '当前设置下不参与计算';
+          // 授权剧固定模式：禁用但值**确实生效**，回显固定值而不是栏位名
+          if (fixedLabel) label.textContent = fixedLabel;
+        }
         return;
       }
       disabled = next;
@@ -17549,8 +17688,8 @@ el.dwVidPlayer.hidden = true;
       block.querySelectorAll('input').forEach((n) => { n.disabled = disabled; });
       if (disabled && !panel.hidden) close();
       // 禁用时回显栏位名（不显示那个已不生效的值，免得误以为「人工挑选」在起作用）；
-      // 恢复可用后再按 dirty 还原真实回显。
-      if (disabled) label.textContent = def.title || label.textContent;
+      // fixedLabel 例外（授权剧档值是锁死的、确实生效）；恢复可用后再按 dirty 还原真实回显。
+      if (disabled) label.textContent = fixedLabel || def.title || label.textContent;
       else syncUI();
     };
     const defaultVal = def.kind === 'checkbox' ? 'off' : (def.options[0] || [''])[0];
