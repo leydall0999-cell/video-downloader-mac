@@ -14698,6 +14698,37 @@ el.dwVidPlayer.hidden = true;
 
   /** 渲染后给某张成片卡换/加/移除配乐（轻量 amix，秒级，成品就地替换）。 */
 
+  /** 2026-11-23：从历史条目 id（成片绝对路径的 URL-safe base64）解出路径，
+   *  拼出同名「_分段」目录，交给桌面桥在访达里打开。纯前端、不动 server。 */
+  const comOpenPartsFolder = (film) => {
+    let dir = '';
+    try {
+      const b64 = String(film.id || '').replace(/-/g, '+').replace(/_/g, '/');
+      const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const bin = atob(pad);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+      const full = new TextDecoder('utf-8').decode(bytes);   // 成片绝对路径
+      const noExt = full.replace(/\.[^./\\]+$/, '');
+      dir = noExt + '_分段';
+    } catch (_e) { dir = ''; }
+    const api = window.pywebview && window.pywebview.api;
+    if (!dir) { showToast('读不到成片路径，请在成片目录手动找「_分段」文件夹'); return; }
+    if (api && typeof api.reveal_path === 'function') {
+      Promise.resolve(api.reveal_path(dir)).then((r) => {
+        if (typeof r === 'string' && r.indexOf('ERROR:') === 0) {
+          // 目录不存在（这条没拆条）时的兜底提示
+          showToast('这条没有分段目录（未拆条）；路径：' + dir);
+        }
+      }).catch(() => {});
+    } else {
+      try {
+        if (navigator.clipboard) navigator.clipboard.writeText(dir);
+        showToast('Web 版：分段目录路径已复制：' + dir);
+      } catch (_e) { showToast(dir); }
+    }
+  };
+
   const createComCard = (it, gallery = false) => {
     const card = document.createElement('div');
     card.className = 'com-card' + (gallery ? ' com-card-gallery' : '');
@@ -14757,6 +14788,21 @@ el.dwVidPlayer.hidden = true;
       e.stopPropagation();
       deleteCommentary(it.id, it.name, card);
     });
+    // 2026-11-23：拆条产物此前只落盘、界面不显示 ⇒ 用户以为「没拆条」。
+    // 加「📱 分条」按钮：点开直接在访达里显示这条成片旁的「_分段」文件夹。
+    // 纯前端（从 id 解成片路径拼目录），不动 server、不需要构建。
+    const partBtn = document.createElement('button');
+    partBtn.type = 'button';
+    partBtn.className = 'btn btn-outline btn-sm';
+    partBtn.title = '打开这条成片按 4 分钟拆出的分条文件夹';
+    partBtn.innerHTML = '<span class="ico" aria-hidden="true">📱</span>'
+      + '<span class="lbl">分条</span>';
+    partBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      comOpenPartsFolder(it);
+    });
+    actions.insertBefore(partBtn, delBtn);
     actions.append(dl, delBtn);
 
     card.appendChild(video);
