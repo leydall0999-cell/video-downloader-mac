@@ -712,6 +712,10 @@
     comSplitMin: $('comSplitMin'),
     comSplitMinWrap: $('comSplitMinWrap'),
     comSplitFoldHint: $('comSplitFoldHint'),
+    // 平台合规（2026-11-23）：观点型文案（script-only 下发 !vp=1）+ 原片占比上限（render 下发 !src=N）
+    comViewpointOn: $('comViewpointOn'),
+    comSrcCap: $('comSrcCap'),
+    comSafeFoldHint: $('comSafeFoldHint'),
     comFileInput: $('comFileInput'),
     comFileBtn: $('comFileBtn'),
     comFileStatus: $('comFileStatus'),
@@ -11665,6 +11669,16 @@ el.dwVidPlayer.hidden = true;
   // 复用已有事件总线，覆盖输入框/滑块/段式输入/清空/换片全部改值路径。
   document.addEventListener('vdl:com-precheck-refresh', () => comSyncTargetRange());
 
+  /** script-only 那条 crop_ratio 的基础值：画幅 + 观点开关。
+   *  🔴 script-only 的 crop_ratio 后端限长 32，所以这里**只放短参数**（"auto!vp=1" = 9 字符）；
+   *  一切长参数（!src/!dur/!ads/!font/!res…）只走「生成成片」的 FormData（无限长）。
+   *  观点开关必须走这条：文案是在 script-only 阶段生成的，渲染阶段再带已经没用了。 */
+  const comSplitSpecBase = () => {
+    const base = comGetAspect();
+    const vp = el.comViewpointOn && el.comViewpointOn.checked;
+    return vp ? (base + '!vp=1') : base;
+  };
+
   const comGetOptions = () => {
     const typeEl = document.querySelector('input[name="comType"]:checked');
     const srcEl = document.querySelector('input[name="comHlSource"]:checked');
@@ -11689,7 +11703,7 @@ el.dwVidPlayer.hidden = true;
       // 对 crop_ratio 限长 32，「降重复检测」开启时 !rand/!noise/!filter/!speed/!pitch/!wmcfg
       // 一拼就超限 422。扰动/水印/字体/分辨率规格本就由「生成成片」的 FormData 全量下发
       // （comGetCropSpec(true)，Form 字段无限长），script.json 落底值只做老脚本回退兜底。
-      crop_ratio: comGetAspect(),
+      crop_ratio: comSplitSpecBase(),
       // 2026-11-15：剪辑模板选了「剧集深度解说」时，文案规则由模板决定 →
       // commentary_type 固定发 series_deep（此时「解说类型」整组已灰化，值不可改）。
       // template 仍原样发 'series'，后端拼 --template series 让剪辑层走知识卡隔断。
@@ -12315,6 +12329,14 @@ el.dwVidPlayer.hidden = true;
       // 100% = 不改分辨率，不拼参数，保持老行为；80~99% = 整片等比缩小去指纹
       if (res >= 50 && res < 100) spec += `!res=${res}`;
       if (font) spec += `!font=${font}`;
+      // 平台合规·原片占比上限（2026-11-23）：只走 render（Form 无限长）。
+      // 超出的部分管线把整段画面换成原创卡、旁白不动；0=不限制。
+      const srcCapEl = document.getElementById('comSrcCap');
+      const srcCap = srcCapEl ? (parseInt(srcCapEl.value, 10) || 0) : 0;
+      if (srcCap >= 5 && srcCap < 100) spec += `!src=${srcCap}`;
+      // 观点型文案一并带上：script-only 已经下过一次，这里重复带是为了让
+      // script.json 的 options.crop_ratio 自描述（审核面板保存后重渲仍保持一致）。
+      if (el.comViewpointOn && el.comViewpointOn.checked) spec += '!vp=1';
       // 缩短成片时长（分钟）：>0 时下发 !dur=，管线剪掉空镜/停顿与没被解说的长段中段
       // （解说与片尾保留，不做结尾截断）；0=不拼，保持模板原有行为。仅 render 阶段带
       // （Form 无限长，script-only 的 crop_ratio 限长 32，仍只发 comGetAspect()）。
@@ -16915,6 +16937,20 @@ el.dwVidPlayer.hidden = true;
   if (el.comSplitOn) el.comSplitOn.addEventListener('change', comSplitSync);
   if (el.comSplitMin) el.comSplitMin.addEventListener('change', comSplitSync);
   comSplitSync();
+
+  // 平台合规（2026-11-23）：折叠头实时回显「观点型 / 原片≤N%」，收起时也能一眼看到。
+  const comSafeSync = () => {
+    const vp = !!(el.comViewpointOn && el.comViewpointOn.checked);
+    const cap = el.comSrcCap ? (parseInt(el.comSrcCap.value, 10) || 0) : 0;
+    if (!el.comSafeFoldHint) return;
+    const parts = [];
+    if (vp) parts.push('观点型');
+    if (cap > 0) parts.push('原片≤' + cap + '%');
+    el.comSafeFoldHint.textContent = parts.length ? parts.join(' · ') : '未启用';
+  };
+  if (el.comViewpointOn) el.comViewpointOn.addEventListener('change', comSafeSync);
+  if (el.comSrcCap) el.comSrcCap.addEventListener('change', comSafeSync);
+  comSafeSync();
 
   // 来源互斥：选了下拉就清空本地文件
   el.comSource.addEventListener('change', () => {

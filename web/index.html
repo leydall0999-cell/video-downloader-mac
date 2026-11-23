@@ -3617,6 +3617,32 @@
         </div>
       </details>
 
+      <!-- 组 4d：平台合规（2026-11-23）：抖音实测驳回的两句话——
+           「以复述剧情为主体」「连续性片段拼接」——共同的根都是「原片当主体 + 只会念剧情」。
+           授权只免版权那条，不免这两条，所以单独给两个硬闸门。 -->
+      <details class="com-fold-card" id="comSafeFold">
+        <summary class="com-fold-head">
+          <span class="com-fold-title">🛡 平台合规</span>
+          <span class="com-fold-hint" id="comSafeFoldHint">未启用</span>
+        </summary>
+        <div class="com-opts">
+          <label class="com-checkbox-row">
+            <input id="comViewpointOn" type="checkbox" />
+            <span>观点型文案：禁纯复述画面，每条必须有判断/因果/背景</span>
+          </label>
+          <div class="com-opt-row">
+            <select id="comSrcCap" class="adv-input">
+              <option value="0" selected>原片占比：不限制（跟随模板）</option>
+              <option value="70">原片占比 ≤70%（轻度稀释）</option>
+              <option value="50">原片占比 ≤50%（一半原创画面）</option>
+              <option value="40">原片占比 ≤40%</option>
+              <option value="30">原片占比 ≤30%（原片只当配角，最稳）</option>
+            </select>
+          </div>
+          <span class="com-retain-note">占比按「原片时长 ÷ 成片时长」算，超出的部分把整段画面换成原创卡，旁白照念、时长不变。选 30% 时约三分之二的段落会变成图卡（这是「原片当配角」的代价，不是 bug）。观点型文案只影响新生成的稿子；已生成的老稿需要在审核面板手动改。</span>
+        </div>
+      </details>
+
       <!-- 组 5：导出剪映草稿 -->
       <details class="com-fold-card" id="comExportFold">
         <summary class="com-fold-head">
