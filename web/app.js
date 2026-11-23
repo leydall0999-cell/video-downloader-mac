@@ -716,6 +716,9 @@
     comViewpointOn: $('comViewpointOn'),
     comSrcCap: $('comSrcCap'),
     comSafeFoldHint: $('comSafeFoldHint'),
+    comHoldSec: $('comHoldSec'),
+    comStampOn: $('comStampOn'),
+    comLookFoldHint: $('comLookFoldHint'),
     comFileInput: $('comFileInput'),
     comFileBtn: $('comFileBtn'),
     comFileStatus: $('comFileStatus'),
@@ -12337,6 +12340,11 @@ el.dwVidPlayer.hidden = true;
       // 观点型文案一并带上：script-only 已经下过一次，这里重复带是为了让
       // script.json 的 options.crop_ratio 自描述（审核面板保存后重渲仍保持一致）。
       if (el.comViewpointOn && el.comViewpointOn.checked) spec += '!vp=1';
+      // 观感增强（2026-11-23）：高潮留原声 + 剧名印章角标。两者都只改观感、
+      // 不动结构，所以任何模板都能叠；0/未勾＝不拼参数，保持老行为。
+      const holdSec = el.comHoldSec ? (parseInt(el.comHoldSec.value, 10) || 0) : 0;
+      if (holdSec >= 4) spec += `!hold=${holdSec}`;
+      if (el.comStampOn && el.comStampOn.checked) spec += '!stamp=1';
       // 缩短成片时长（分钟）：>0 时下发 !dur=，管线剪掉空镜/停顿与没被解说的长段中段
       // （解说与片尾保留，不做结尾截断）；0=不拼，保持模板原有行为。仅 render 阶段带
       // （Form 无限长，script-only 的 crop_ratio 限长 32，仍只发 comGetAspect()）。
@@ -16997,6 +17005,19 @@ el.dwVidPlayer.hidden = true;
   if (el.comViewpointOn) el.comViewpointOn.addEventListener('change', comSafeSync);
   if (el.comSrcCap) el.comSrcCap.addEventListener('change', comSafeSync);
   comSafeSync();
+
+  // 观感增强（2026-11-23）：折叠头回显「留原声 Ns / 剧名印章」。
+  const comLookSync = () => {
+    if (!el.comLookFoldHint) return;
+    const hold = el.comHoldSec ? (parseInt(el.comHoldSec.value, 10) || 0) : 0;
+    const parts = [];
+    if (hold > 0) parts.push('留原声 ' + hold + 's');
+    if (el.comStampOn && el.comStampOn.checked) parts.push('剧名印章');
+    el.comLookFoldHint.textContent = parts.length ? parts.join(' · ') : '未启用';
+  };
+  if (el.comHoldSec) el.comHoldSec.addEventListener('change', comLookSync);
+  if (el.comStampOn) el.comStampOn.addEventListener('change', comLookSync);
+  comLookSync();
 
   // 来源互斥：选了下拉就清空本地文件
   el.comSource.addEventListener('change', () => {
