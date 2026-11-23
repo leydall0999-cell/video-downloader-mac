@@ -17957,9 +17957,15 @@ el.dwVidPlayer.hidden = true;
       '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #2a2f3a;">' +
       '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;">' +
       '<span>整片分辨率缩放（改视频大小去指纹）</span><span id="comResVal">100%（不改）</span></div>' +
-      '<input type="range" id="comResScale" min="80" max="100" step="1" value="100" style="width:100%;">' +
+      '<input type="range" id="comResScale" min="50" max="100" step="1" value="100" style="width:100%;">' +
+      '<div id="comResPresets" style="display:flex;gap:8px;margin:4px 0 2px;">' +
+      '<button type="button" data-res="100" style="flex:1;font-size:11px;padding:3px 0;">原片 100%</button>' +
+      '<button type="button" data-res="80" style="flex:1;font-size:11px;padding:3px 0;">高清 80%</button>' +
+      '<button type="button" data-res="53" style="flex:1;font-size:11px;padding:3px 0;">低压 53%</button>' +
+      '</div>' +
       '<div style="font-size:11px;color:#6b7280;line-height:1.45;">100% 为原尺寸；调到 98% 即 1920×1080 → 1882×1058，' +
-      '等比缩小、一个角都不裁，每个像素重算从而改变平台指纹。不勾上面的开关也能单独使用。</div></div>' +
+      '等比缩小、一个角都不裁，每个像素重算从而改变平台指纹。<b>低压 53%</b> ≈ 1080p → 576p（二次压缩，竞品同款）。' +
+      '不勾上面的开关也能单独使用。</div></div>' +
       '<div class="com-rand-adv" style="display:none;margin-top:8px;">' +
       '<div style="font-size:12px;color:#8a8f99;margin-bottom:4px;">随机强度（分辨率/取景/编码/metadata）</div>' +
       '<div style="display:flex;gap:10px;margin-bottom:8px;font-size:12px;color:#c7ccd6;">' +
@@ -18029,8 +18035,30 @@ el.dwVidPlayer.hidden = true;
       if (pitchVal) pitchVal.textContent = (pitchEl ? parseFloat(pitchEl.value) : 0).toFixed(2);
       if (wmOpVal) wmOpVal.textContent = (wmOpEl ? parseFloat(wmOpEl.value) : 0.35).toFixed(2);
       const rv = resEl ? (parseInt(resEl.value, 10) || 100) : 100;
-      if (resVal) resVal.textContent = rv === 100 ? '100%（不改）' : (rv + '%');
+      if (resVal) resVal.textContent = rv === 100 ? '100%（不改）'
+        : (rv <= 60 ? rv + '%（低压）' : rv + '%');
     };
+    // 分辨率预设按钮（2026-11-23 用户要求「做成可选 + 低压档」）
+    const resPresets = panel.querySelector('#comResPresets');
+    if (resPresets && resEl) {
+      resPresets.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-res]');
+        if (!btn) return;
+        resEl.value = String(parseInt(btn.getAttribute('data-res'), 10) || 100);
+        resEl.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+    // 单场景精讲模板：默认走「低压 53%」（对标竞品 1024×576）；用户动过滑块就不再覆盖
+    let _resTouched = false;
+    if (resEl) resEl.addEventListener('input', () => { _resTouched = true; });
+    document.querySelectorAll('input[name="comTemplate"]').forEach((el) => {
+      el.addEventListener('change', () => {
+        if (!el.checked || el.value !== 'thesis' || _resTouched) return;
+        if (!resEl) return;
+        resEl.value = '53';
+        resEl.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    });
     if (onEl) onEl.addEventListener('change', () => {
       if (adv) adv.style.display = onEl.checked ? 'block' : 'none';
     });
