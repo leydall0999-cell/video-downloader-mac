@@ -17224,7 +17224,6 @@ el.dwVidPlayer.hidden = true;
 
   // 解说类型自定义下拉：点开/点外面收起；点选项更新 label + 隐藏 radio + 关 panel
   if (el.comTypeBtn && el.comTypePanel) {
-    let comTypeDirty = false;
     const comTypeTitle = '讲解深度';
     const comTypeDefault = 'deep_hl';
     const closeTypeDropdown = () => {
@@ -17411,6 +17410,10 @@ el.dwVidPlayer.hidden = true;
     },
   };
   const comSelectControls = new Map();   // key -> { setDisabled(flag, reason) }
+  // 🔴 2026-11-24 修复：comTypeDirty 原声明在 if (el.comTypeBtn && el.comTypePanel) 块内，
+  // 而 applyComTypeDisabled() 在块外引用它 ⇒ 初始化期调用报 ReferenceError（选单场精讲即触发）。
+  // 提到块外、且在使用它的函数定义之前，保留块内读写不变（内层可访问外层）。
+  let comTypeDirty = false;
   // 2026-11-15：讲解深度是独立下拉（不走 data-com-select 通用机制），
   // 选中「剧集深度解说」模板时整组灰化 —— 文案规则已由模板决定，留着可点会让人以为能改。
   // 沿用既有约定：只做灰化 + 不可操作，不改写 radio 原值，切回其他模板即自动恢复。
