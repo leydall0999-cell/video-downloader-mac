@@ -17222,6 +17222,15 @@ el.dwVidPlayer.hidden = true;
     if (file) setLocalFile(file);
   });
 
+  // 🔴 2026-11-24 TDZ 修复：以下状态必须在**所有**读写之前声明（最早是下面的
+  // syncTypeLabel() 初始化调用），且必须在 if 块外——applyComTypeDisabled /
+  // applyAuthDramaFixed 在块外引用它们，且都在初始化期经 applyComSelectEnabled 调用。
+  // 原声明散落在 17416/17593~17598，晚于调用点 ⇒ ReferenceError / TDZ。
+  let comTypeDirty = false;
+  let _comTypeUserValue = 'deep_hl';
+  let _comTypeAutoSwitching = false;
+  let _authApplying = false;
+  let _authPreSnapshot = null;
   // 解说类型自定义下拉：点开/点外面收起；点选项更新 label + 隐藏 radio + 关 panel
   if (el.comTypeBtn && el.comTypePanel) {
     const comTypeTitle = '讲解深度';
@@ -17410,10 +17419,6 @@ el.dwVidPlayer.hidden = true;
     },
   };
   const comSelectControls = new Map();   // key -> { setDisabled(flag, reason) }
-  // 🔴 2026-11-24 修复：comTypeDirty 原声明在 if (el.comTypeBtn && el.comTypePanel) 块内，
-  // 而 applyComTypeDisabled() 在块外引用它 ⇒ 初始化期调用报 ReferenceError（选单场精讲即触发）。
-  // 提到块外、且在使用它的函数定义之前，保留块内读写不变（内层可访问外层）。
-  let comTypeDirty = false;
   // 2026-11-15：讲解深度是独立下拉（不走 data-com-select 通用机制），
   // 选中「剧集深度解说」模板时整组灰化 —— 文案规则已由模板决定，留着可点会让人以为能改。
   // 沿用既有约定：只做灰化 + 不可操作，不改写 radio 原值，切回其他模板即自动恢复。
@@ -17590,12 +17595,7 @@ el.dwVidPlayer.hidden = true;
   //   · 聊观点   → 锁「高光·简述」：只挑能撑观点的片段，不能同时要求全片连贯、段数越多越好。
   //   · 短剧解说 → 深度降为「简述」：短剧每十几秒一个反转，与「单段 15~40 秒」互斥。
   //   切回其他方式时恢复用户手动选过的原值，不吞掉他的选择。
-  let _comTypeUserValue = 'deep_hl';   // 用户手动选过的档位（联动改写不更新它）
-  let _comTypeAutoSwitching = false;   // 区分「程序联动改写」与「用户手点」
-  // 授权剧固定模式（2026-11-23）：_authApplying 期间所有「解说方式 → 讲解深度」的
-  // 联动一律跳过（否则设成常规解说时 guards 会把刚锁好的 full_deep 改回去）。
-  let _authApplying = false;
-  let _authPreSnapshot = null;   // 进入授权剧档时保存用户原值，切回其它模板时恢复
+  // 状态变量已统一提前到本节顶部声明（TDZ 修复 2026-11-24）
 
   const comPickTypeSilently = (val) => {
     const panel = el.comTypePanel;
