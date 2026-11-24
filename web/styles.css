@@ -3900,6 +3900,10 @@ html.theme-dark .com-hover-tip {
 .com-vol-row.com-vol-row-engine { grid-template-columns: 1fr; }
 .com-vol-row-engine .com-select { width: 100%; }
 .com-vol-row-engine #comTtsStatusBar { flex: 1 1 100%; }
+/* 音色行（2026-11-21，与审核面板「全局配音」同一状态的两个入口）：
+   窄左栏下下拉占满整宽，「✏️ 改名」紧随其下靠左、保持小尺寸不挤压。 */
+.com-vol-row-voice .com-vol-item > .com-select { width: 100%; }
+.com-vol-row-voice #comVoiceNameEdit { align-self: flex-start; padding: .12rem .45rem; font-size: .74rem; }
 .com-vol-item { display: flex; flex-direction: column; gap: .35rem; min-width: 0; }
 @media (max-width: 760px) { .com-vol-row { grid-template-columns: 1fr; } }
 .com-vol-label { font-size: .85rem; font-weight: 600; color: var(--text); }
@@ -4188,6 +4192,49 @@ html.theme-dark .com-hover-tip {
   min-width: 2.7em; text-align: right; font-variant-numeric: tabular-nums;
 }
 .com-feather-hint { margin: 0; font-size: .72rem; color: var(--text-mute); line-height: 1.5; }
+/* 2026-11-24：恢复默认 + 重新探测 两个按钮等宽并排 */
+.com-feather-actions { display: flex; flex-wrap: nowrap; gap: .5rem; }
+.com-feather-actions .btn { flex: 1 1 0; min-width: 0; white-space: nowrap; padding-left: .2rem; padding-right: .2rem; }
+/* 2026-11-24 用户「改为之前这样」：数字框恢复**原生上下箭头（spinner）**，% 放回框外，
+   框仍是 62px 居中（沿用 base .com-feather-num）—— 与 11-23 旧版完全一致。
+   不再用两列网格、不再框内绝对定位 %、不再用 appearance:textfield 隐藏箭头。 */
+#comFeatherTuneRow { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .55rem; }
+#comFeatherTuneRow[hidden] { display: none; }
+#comFeatherTuneRow .com-feather-field { gap: 4px; min-width: 0; }
+#comFeatherTuneRow .com-feather-label { font-size: .7rem; flex: 0 0 auto; width: auto; }
+/* 关掉「随原字幕自适应」时微调行仍保留，只整行淡色禁用 —— 不能 hidden，否则像「凭空消失两个框」 */
+#comFeatherTuneRow.is-off { opacity: .55; }
+/* 数字框右侧的上下箭头（2026-11-24 用户「改为之前这样」）：原生 spinner 在本项目输入框高度
+   （25px）下 Chrome 根本不渲染，只能自绘。点一下按 step 加减 0.5，再派发 input/change
+   让 app.js 的 comFeatherOnNumEdit 正常接管（转「手动指定」并重绘预览）。 */
+.com-feather-spin { position: relative; display: inline-flex; align-items: center; }
+.com-feather-spin .com-feather-num {
+  width: 68px; padding-right: 19px; min-height: 30px; box-sizing: border-box;
+  /* 框高到 30px 后 Chrome 会画出原生 spinner，和右侧自绘箭头叠成两套 ⇒ 只留自绘那套 */
+  -webkit-appearance: none; -moz-appearance: textfield; appearance: textfield;
+}
+.com-feather-spin .com-feather-num::-webkit-inner-spin-button,
+.com-feather-spin .com-feather-num::-webkit-outer-spin-button {
+  -webkit-appearance: none; margin: 0;
+}
+.com-feather-step {
+  position: absolute; right: 1px; top: 1px; bottom: 1px; width: 16px;
+  display: flex; flex-direction: column; overflow: hidden;
+  border-left: 1px solid var(--line); border-radius: 0 4px 4px 0;
+  background: transparent;
+}
+.com-feather-step button {
+  flex: 1 1 0; min-height: 0; margin: 0; padding: 0; border: 0;
+  background: transparent; color: var(--text); cursor: pointer;
+  font-size: 8px; line-height: 1; display: flex; align-items: center; justify-content: center;
+}
+.com-feather-step button + button { border-top: 1px solid var(--line); }
+.com-feather-step button:hover { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--accent); }
+.com-feather-step button:active { background: color-mix(in srgb, var(--accent) 34%, transparent); }
+.com-feather-step button:disabled { opacity: .35; cursor: default; }
+/* 输入框被锁（自适应接管带位置 / 微调未勾）时箭头仍是可点的：点一下会自动解开对应的锁，
+   所以只做淡色提示，不阻断点击（用户：「留一个，要能用」） */
+.com-feather-spin:has(input:disabled) .com-feather-step button { color: var(--text-mute); opacity: .55; }
 /* 窄屏：预览区变矮，范围框标签会糊住画面 */
 @media (max-width: 700px) {
   .com-feather-band-tag { display: none; }
@@ -4337,7 +4384,12 @@ details[open].com-vol-card > .com-vol-card-head::after { content: "▾"; }
 #commentaryView #comAiConfig > #aiSettings[open] > .adv-summary::after { content: "▾"; }
 /* 展开内容区与折叠卡内容区同距（折叠卡是 .com-cell 的 .15rem .6rem .65rem） */
 #commentaryView #comAiConfig > #aiSettings > .adv-body { margin: .15rem .6rem .65rem; }
-.com-col-right .com-feather-card { padding: .2rem .4rem .25rem; gap: .35rem; margin-bottom: .3rem; }
+.com-col-right .com-feather-card { padding: .35rem .5rem .45rem; gap: .6rem; margin-bottom: .3rem; }
+/* 🔴 2026-11-24（用户：「上下距离太近」）真因：<details> 的非 summary 子元素在 Chrome 里被包进
+   匿名块，卡的 flex `gap` 只作用于 summary 与内容块之间，行与行之间完全不生效 ⇒ 全部贴在一起。
+   这里改用相邻兄弟 margin 给每行之间真正的间距。 */
+#comFeatherCard > .com-feather-row + .com-feather-row,
+#comFeatherCard > .com-feather-row + .com-feather-hint { margin-top: .6rem; }
 .com-col-right .com-vol-card-head { padding: .2rem .55rem; }
 /* 音量卡的 margin-bottom 原由 #commentaryView 前缀的规则写死 .55rem，这里同权重覆盖成 .3rem */
 #commentaryView .com-col-right > .com-vol-card { margin: .3rem 0; }

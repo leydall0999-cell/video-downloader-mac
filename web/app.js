@@ -697,6 +697,7 @@
     comFeatherTune: $('comFeatherTune'),
     comFeatherDy: $('comFeatherDy'),
     comFeatherDh: $('comFeatherDh'),
+    comFeatherReset: $('comFeatherReset'),
     comFeatherRedetect: $('comFeatherRedetect'),
     comFeatherHint: $('comFeatherHint'),
     comMaxChars: $('comMaxChars'),
@@ -12329,8 +12330,8 @@ el.dwVidPlayer.hidden = true;
       const fontEl = document.getElementById('comBarFont');
       const res = resEl ? (parseInt(resEl.value, 10) || 100) : 100;
       const font = fontEl ? String(fontEl.value || '').trim() : '';
-      // 100% = 不改分辨率，不拼参数，保持老行为；30~99% = 整片等比缩小去指纹
-      if (res >= 30 && res < 100) spec += `!res=${res}`;
+      // 100% = 不改分辨率，不拼参数，保持老行为；80~99% = 整片等比缩小去指纹
+      if (res >= 80 && res < 100) spec += `!res=${res}`;
       if (font) spec += `!font=${font}`;
       // 平台合规·原片占比上限（2026-11-23）：只走 render（Form 无限长）。
       // 超出的部分管线把整段画面换成原创卡、旁白不动；0=不限制。
@@ -12362,7 +12363,7 @@ el.dwVidPlayer.hidden = true;
       const splitOnEl = document.getElementById('comSplitOn');
       if (splitOnEl && splitOnEl.checked) {
         const smEl = document.getElementById('comSplitMin');
-        const sm = smEl ? (parseInt(smEl.value, 10) || 4) : 4;
+        const sm = smEl ? (parseInt(smEl.value, 10) || 8) : 8;
         spec += `!part=${sm}`;
       }
     }
@@ -14802,7 +14803,7 @@ el.dwVidPlayer.hidden = true;
     const partBtn = document.createElement('button');
     partBtn.type = 'button';
     partBtn.className = 'btn btn-outline btn-sm';
-    partBtn.title = '打开这条成片按 4 分钟拆出的分条文件夹';
+    partBtn.title = '打开这条成片按 8 分钟拆出的分条文件夹';
     partBtn.innerHTML = '<span class="ico" aria-hidden="true">📱</span>'
       + '<span class="lbl">分条</span>';
     partBtn.addEventListener('click', (e) => {
@@ -14810,8 +14811,11 @@ el.dwVidPlayer.hidden = true;
       e.stopPropagation();
       comOpenPartsFolder(it);
     });
-    actions.insertBefore(partBtn, delBtn);
+    // ⚠️ 顺序不能反：delBtn 必须先 append 进 actions，insertBefore 的参照节点才是它的子节点。
+    //    反过来写（先 insertBefore(partBtn, delBtn)）会抛 NotFoundError —— WebKit 里就报
+    //    「读取解说成片失败：The object can not be found here.」，整张列表渲染中断。
     actions.append(dl, delBtn);
+    actions.insertBefore(partBtn, delBtn);
 
     card.appendChild(video);
     card.appendChild(meta);
@@ -16176,6 +16180,9 @@ el.dwVidPlayer.hidden = true;
     strength: 1.0,
     probing: false,
     srcKey: '',         // 已探测过的源标识，避免同一源重复抽帧
+    // 探测基线（2026-11-24「恢复默认」）：探测命中时存下原始的带位置/横向范围/逐帧段，
+    // 用户手动改动后点「恢复默认」据此还原，不必重新抽帧探测。
+    baseline: null,     // {bandY,bandH,bandX,bandW,segs,found} 或 null（从未探测到）
   };
   let _comFeatherRaf = 0;
 
@@ -16600,6 +16607,7 @@ el.dwVidPlayer.hidden = true;
       comFeather.bandX = null;
       comFeather.bandW = null;
       comFeather.segs = [];   // 旧片的逐帧带对新片毫无意义（否则勾自适应会画到错位置）
+      comFeather.baseline = null;
       comFeatherSyncInputs();
     }
     comFeather.probing = true;
@@ -16633,14 +16641,22 @@ el.dwVidPlayer.hidden = true;
           ? res.band_x_ratio : null;
         comFeather.bandW = (typeof res.band_x_ratio === 'number' && res.band_w_ratio > 0)
           ? res.band_w_ratio : null;
+        // 探测基线：存原始探测值（不管用户此前有没有手动改），供「恢复默认」还原
+        comFeather.baseline = {
+          bandY: res.band_y_ratio, bandH: res.band_h_ratio,
+          bandX: comFeather.bandX, bandW: comFeather.bandW,
+          segs: comFeather.segs.slice(), found: true,
+        };
         if (!comFeather.manual) {
           comFeather.bandY = res.band_y_ratio;
           comFeather.bandH = res.band_h_ratio;
           comFeatherSyncInputs();
         }
         comFeatherSetState('ok', `已探测 ${res.hits}/${res.total}`);
+        if (el.comFeatherState) el.comFeatherState.dataset.probeLabel = `已探测 ${res.hits}/${res.total}`;
       } else {
         comFeather.found = false;
+        comFeather.baseline = null;
         if (!comFeather.manual) {
           comFeather.bandY = COM_FEATHER_DEFAULT.bandY;
           comFeather.bandH = COM_FEATHER_DEFAULT.bandH;
@@ -16712,16 +16728,17 @@ el.dwVidPlayer.hidden = true;
     // 自适应时带位置/带高交给逐段探测，手动值不再下发（输入框保留但灰掉，避免误导）
     if (el.comFeatherBandY) el.comFeatherBandY.disabled = comFeather.dynamic;
     if (el.comFeatherBandH) el.comFeatherBandH.disabled = comFeather.dynamic;
-    // 微调补救行只在自适应下出现；关掉自适应时连微调一起归零（探测结果不背旧偏移）
-    if (el.comFeatherTuneRow) el.comFeatherTuneRow.hidden = !comFeather.dynamic;
-    if (!comFeather.dynamic && el.comFeatherTune) {
-      el.comFeatherTune.checked = false;
-      comFeather.tune = false;
-      comFeather.dy = 0;
-      comFeather.dh = 0;
-      if (el.comFeatherDy) { el.comFeatherDy.value = '0'; el.comFeatherDy.disabled = true; }
-      if (el.comFeatherDh) { el.comFeatherDh.value = '0'; el.comFeatherDh.disabled = true; }
+    // 微调补救行**常驻**（2026-11-24 用户「按着按着突然消失了两个」：点带位置箭头会自动关掉
+    // 自适应，而原来「关自适应 ⇒ 整行 hidden」让两个框凭空消失）。改成：常驻 + 关自适应时
+    // 整行淡色禁用（此时后端也不下发 dy/dh，勾了没意义），值保留不清零，重新打开自适应即恢复。
+    if (el.comFeatherTuneRow) {
+      el.comFeatherTuneRow.hidden = false;
+      el.comFeatherTuneRow.classList.toggle('is-off', !comFeather.dynamic);
     }
+    if (el.comFeatherTune) el.comFeatherTune.disabled = !comFeather.dynamic;
+    const tuneUsable = comFeather.dynamic && comFeather.tune;
+    if (el.comFeatherDy) el.comFeatherDy.disabled = !tuneUsable;
+    if (el.comFeatherDh) el.comFeatherDh.disabled = !tuneUsable;
     if (el.comFeatherHint) {
       el.comFeatherHint.textContent = comFeather.dynamic
         ? (comFeather.segs.length
@@ -16745,8 +16762,9 @@ el.dwVidPlayer.hidden = true;
   if (el.comFeatherTune) {
     el.comFeatherTune.addEventListener('change', () => {
       comFeather.tune = !!el.comFeatherTune.checked;
-      if (el.comFeatherDy) el.comFeatherDy.disabled = !comFeather.tune;
-      if (el.comFeatherDh) el.comFeatherDh.disabled = !comFeather.tune;
+      const tuneOk = comFeather.dynamic && comFeather.tune;
+      if (el.comFeatherDy) el.comFeatherDy.disabled = !tuneOk;
+      if (el.comFeatherDh) el.comFeatherDh.disabled = !tuneOk;
       if (!comFeather.tune) {
         comFeather.dy = 0;
         comFeather.dh = 0;
@@ -16819,6 +16837,82 @@ el.dwVidPlayer.hidden = true;
   if (el.comFeatherBandH) {
     el.comFeatherBandH.addEventListener('input', comFeatherOnNumEdit);
     el.comFeatherBandH.addEventListener('change', comFeatherOnNumEdit);
+  }
+  // 数字框的自绘上下箭头（2026-11-24 用户「改为之前这样」）：原生 spinner 在 25px 高的
+  // 输入框里 Chrome 不渲染，改成自己画的 ▲▼。点一下按 step 加减，再派发 input/change，
+  // 复用上面的 comFeatherOnTuneEdit / comFeatherOnNumEdit（转「手动指定」+ 重绘预览）。
+  document.querySelectorAll('#comFeatherCard .com-feather-step button').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      const input = btn.closest('.com-feather-spin')?.querySelector('input');
+      if (!input) return;
+      const dir = Number(btn.dataset.step) || 0;
+      if (!dir) return;
+      // 被锁住的框（自适应接管带位置 / 没勾「手动微调补救」）：点箭头＝我要手调，
+      // 自动解开对应的锁再加减，避免「箭头看得见却点不动」。
+      if (input.disabled) {
+        if (input.id === 'comFeatherBandY' || input.id === 'comFeatherBandH') {
+          const cbDyn = el.comFeatherDynamic;
+          if (cbDyn && cbDyn.checked) {
+            cbDyn.checked = false;
+            cbDyn.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        } else {
+          // 微调框：微调只在「随原字幕自适应」下生效 ⇒ 先开自适应，再勾「手动微调补救」
+          const cbDyn = el.comFeatherDynamic;
+          if (cbDyn && !cbDyn.checked) {
+            cbDyn.checked = true;
+            cbDyn.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          const cbTune = el.comFeatherTune;
+          if (cbTune && !cbTune.checked) {
+            cbTune.checked = true;
+            cbTune.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+        if (input.disabled) input.disabled = false;
+      }
+      if (dir > 0) input.stepUp(); else input.stepDown();
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  });
+  // 「恢复默认」（2026-11-24）：撤销所有手动改动，回到探测出来的基线。
+  // 不重新抽帧：探测结果（segs/bandX/W）本就没被手动改动破坏，直接还原即可。
+  if (el.comFeatherReset) {
+    el.comFeatherReset.addEventListener('click', () => {
+      const b = comFeather.baseline;
+      comFeather.manual = false;
+      comFeather.mode = 'fade';
+      comFeather.strength = 1.0;
+      comFeather.sim = COM_FEATHER_SIM_DEFAULT;
+      comFeather.dynamic = true;     // 自适应默认开
+      comFeather.tune = false;
+      comFeather.dy = 0;
+      comFeather.dh = 0;
+      // 带位置：有探测基线就还原到探测值，否则回代码默认
+      comFeather.found = !!(b && b.found);
+      comFeather.bandY = b ? b.bandY : COM_FEATHER_DEFAULT.bandY;
+      comFeather.bandH = b ? b.bandH : COM_FEATHER_DEFAULT.bandH;
+      comFeather.bandX = b ? b.bandX : null;
+      comFeather.bandW = b ? b.bandW : null;
+      comFeather.segs = b ? b.segs.slice() : [];
+      // 同步所有控件
+      if (el.comFeatherMode) el.comFeatherMode.value = comFeather.mode;
+      if (el.comFeatherStrength) el.comFeatherStrength.value = String(comFeather.strength);
+      if (el.comFeatherStrengthVal) el.comFeatherStrengthVal.textContent = comFeather.strength.toFixed(1) + '×';
+      if (el.comFeatherDynamic) el.comFeatherDynamic.checked = comFeather.dynamic;
+      if (el.comFeatherTune) el.comFeatherTune.checked = false;
+      if (el.comFeatherDy) { el.comFeatherDy.value = '0'; el.comFeatherDy.disabled = true; }
+      if (el.comFeatherDh) { el.comFeatherDh.value = '0'; el.comFeatherDh.disabled = true; }
+      if (el.comFeatherSim) el.comFeatherSim.checked = comFeather.sim;
+      comFeatherSyncInputs();
+      // 徽章回到探测态
+      if (comFeather.found) comFeatherSetState('ok', el.comFeatherState && el.comFeatherState.dataset && el.comFeatherState.dataset.probeLabel
+        ? el.comFeatherState.dataset.probeLabel : '已探测');
+      else comFeatherSetState(null, '未探测');
+      comFeatherApplyDynamic();   // 统一处理禁用/显隐/提示/重绘
+    });
   }
   if (el.comFeatherRedetect) {
     el.comFeatherRedetect.addEventListener('click', () => {
@@ -16984,7 +17078,7 @@ el.dwVidPlayer.hidden = true;
     const on = !!(el.comSplitOn && el.comSplitOn.checked);
     if (el.comSplitMinWrap) el.comSplitMinWrap.hidden = !on;
     if (el.comSplitFoldHint) {
-      const m = el.comSplitMin ? (parseInt(el.comSplitMin.value, 10) || 4) : 4;
+      const m = el.comSplitMin ? (parseInt(el.comSplitMin.value, 10) || 8) : 8;
       el.comSplitFoldHint.textContent = on ? ('每 ' + m + ' 分钟一条') : '不拆';
     }
   };
@@ -17325,8 +17419,7 @@ el.dwVidPlayer.hidden = true;
       options: [['series', '剧集深度解说(哔哩)', '剧集知识卡隔断+防剧透'],
                 ['standard', '抖音授权剧', '原片配旁白 · 授权片单内的剧可直接发'],
                 ['thesis', '单场景精讲(抖音)', '一条只讲一场戏 · 原声保留 · 关键词标黄'],
-                ['reconstruct', '重构叙事二创', '原创信息卡隔断+剧情重排'],
-                ['douyin', '抖音合规', '原片原声全删 · 单段原片≤8秒 · 打散隔断 · 降低搬运判定']],
+                ['reconstruct', '重构叙事二创', '原创信息卡隔断+剧情重排']],
     },
     comHlSource: {
       kind: 'radio',
@@ -17468,7 +17561,7 @@ el.dwVidPlayer.hidden = true;
   /**
    * 授权剧固定模式（2026-11-23）：template=standard 即「抖音授权剧」档。
    * 这一档经过实测只有一套配置能过审（全片连贯 + 常规解说 + 观点型 + 保留原片 +
-   * 4 分钟拆条），任何一项改动都可能撞上「连续性复述剧情」驳回，所以直接锁死：
+   * 8 分钟拆条），任何一项改动都可能撞上「连续性复述剧情」驳回，所以直接锁死：
    *   ① 进入档位 → 保存用户原值（只存一次），强制写入固定值，再灰化所有冲突项；
    *   ② 切出档位 → 恢复用户原值、解除灰化。
    * 🔴 改写值期间 _authApplying=true，跳过解说方式→讲解深度的联动，否则会被改回去。
@@ -17479,7 +17572,7 @@ el.dwVidPlayer.hidden = true;
     viewRole: '',                   // 解说角色：第三人称
     viewpoint: true,                // 观点型文案：强制开（破「复述剧情」）
     srcCap: '0',                    // 原片占比：不限制（授权剧不用躲指纹）
-    splitOn: true, splitMin: '4',   // 拆条：强制开、4 分钟（片单版权条款）
+    splitOn: true, splitMin: '8',   // 拆条：强制开、8 分钟（与单场景精讲成片时长一致）
     targetMin: '0',                 // 缩短成片时长：关（保剧情连续）
   };
   const applyAuthDramaFixed = () => {
@@ -17521,7 +17614,7 @@ el.dwVidPlayer.hidden = true;
           viewpoint: !!(el.comViewpointOn && el.comViewpointOn.checked),
           srcCap: el.comSrcCap ? el.comSrcCap.value : '0',
           splitOn: !!(el.comSplitOn && el.comSplitOn.checked),
-          splitMin: el.comSplitMin ? el.comSplitMin.value : '4',
+          splitMin: el.comSplitMin ? el.comSplitMin.value : '8',
           targetMin: el.comTargetMin ? el.comTargetMin.value : '0',
         };
       }
@@ -17571,8 +17664,8 @@ el.dwVidPlayer.hidden = true;
     lockEl(document.getElementById('comViewRoleCustom'), isAuth, '授权剧固定为第三人称解说');
     lockEl(el.comViewpointOn, isAuth, '授权剧固定开启观点型文案');
     lockEl(el.comSrcCap, isAuth, '授权剧保留原片，原片占比不限制');
-    lockEl(el.comSplitOn, isAuth, '授权剧强制 4 分钟拆条');
-    lockEl(el.comSplitMin, isAuth, '授权剧强制 4 分钟拆条');
+    lockEl(el.comSplitOn, isAuth, '授权剧强制 8 分钟拆条');
+    lockEl(el.comSplitMin, isAuth, '授权剧强制 8 分钟拆条');
     lockEl(el.comTargetMin, isAuth, '授权剧保持剧情连贯，不缩短成片时长');
 
     // 刷新三个折叠头的回显：固定值写进控件后摘要必须跟着变，不能显示旧值
@@ -17590,6 +17683,12 @@ el.dwVidPlayer.hidden = true;
     applyComTypeDisabled();
     applyAuthDramaFixed();
   };
+
+  // 2026-11-24：模板 radio 切换后立即重算「按模板锁定」状态。原来只有改下拉时才重算，
+  // 导致从「抖音授权剧」切到别的模板后，4/8 分钟那几项还维持灰化锁定。
+  document.querySelectorAll('input[name="comTemplate"]').forEach((r) => {
+    r.addEventListener('change', applyComSelectEnabled);
+  });
 
   // 2026-11-18：解说方式 → 讲解深度的自动联动（按实测确认的互斥组合）：
   //   · 聊观点   → 锁「高光·简述」：只挑能撑观点的片段，不能同时要求全片连贯、段数越多越好。
@@ -17955,22 +18054,14 @@ el.dwVidPlayer.hidden = true;
     panel.className = 'com-rand';
     panel.style.cssText = 'margin-top:8px;border-top:1px dashed #2a2f3a;padding-top:8px;';
     panel.innerHTML =
-      '<label class="com-rand-row" style="display:flex;align-items:center;gap:6px;font-size:12px;color:#c7ccd6;cursor:pointer;">' +
-      '<input type="checkbox" id="comRandOn"> 降低重复检测（改视频指纹）</label>' +
+      '<label class="com-rand-row" style="display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text);cursor:pointer;white-space:nowrap;">' +
+      '<input type="checkbox" id="comRandOn"><span>降低重复检测（改视频指纹）</span></label>' +
       '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #2a2f3a;">' +
-      '<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#8a8f99;">' +
-      '<span>整片分辨率缩放（改视频大小去指纹）</span>' +
-      '<span style="display:flex;align-items:center;gap:6px;">' +
-      '<input type="number" id="comResNum" min="30" max="100" step="1" value="100" ' +
-      'style="width:62px;padding:2px 4px;font-size:12px;text-align:right;background:#1a1d24;color:#d7dbe3;' +
-      'border:1px solid #2f3542;border-radius:4px;">' +
-      '<span style="min-width:24px;">%</span>' +
-      '<span id="comResVal" style="min-width:132px;text-align:right;"></span></div></div>' +
-      '<input type="range" id="comResScale" min="30" max="100" step="1" value="100" style="width:100%;">' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:12px;color:var(--text);white-space:nowrap;">' +
+      '<span>整片分辨率缩放</span><span id="comResVal">100%（不改）</span></div>' +
+      '<input type="range" id="comResScale" min="80" max="100" step="1" value="100" style="width:100%;">' +
       '<div style="font-size:11px;color:#6b7280;line-height:1.45;">' +
-      '直接填数字或拖滑块，<b>30~100 之间任意值</b>。100% 为原尺寸；调到 98% 即 1920×1080 → 1882×1058，' +
-      '等比缩小、一个角都不裁，每个像素重算从而改变平台指纹；调到 53% ≈ 1080p → 576p（二次压缩，竞品同款）。' +
-      '不勾上面的开关也能单独使用。</div></div>' +
+      '等比缩放不裁画面</div></div>' +
       '<div class="com-rand-adv" style="display:none;margin-top:8px;">' +
       '<div style="font-size:12px;color:#8a8f99;margin-bottom:4px;">随机强度（分辨率/取景/编码/metadata）</div>' +
       '<div style="display:flex;gap:10px;margin-bottom:8px;font-size:12px;color:#c7ccd6;">' +
@@ -18033,7 +18124,6 @@ el.dwVidPlayer.hidden = true;
     const wmOpVal = panel.querySelector('#comRandWmOpVal');
     const resEl = panel.querySelector('#comResScale');
     const resVal = panel.querySelector('#comResVal');
-    const resNum = panel.querySelector('#comResNum');
     const refresh = () => {
       if (noiseVal) noiseVal.textContent = noiseEl ? noiseEl.value : '0';
       if (filterVal) filterVal.textContent = (filterEl ? parseFloat(filterEl.value) : 0).toFixed(2);
@@ -18041,38 +18131,8 @@ el.dwVidPlayer.hidden = true;
       if (pitchVal) pitchVal.textContent = (pitchEl ? parseFloat(pitchEl.value) : 0).toFixed(2);
       if (wmOpVal) wmOpVal.textContent = (wmOpEl ? parseFloat(wmOpEl.value) : 0.35).toFixed(2);
       const rv = resEl ? (parseInt(resEl.value, 10) || 100) : 100;
-      if (resNum && document.activeElement !== resNum) resNum.value = String(rv);
-      if (resVal) {
-        // 把百分比换算成实际像素，界面上直接看到「最终多大」，不再靠猜
-        const w = Math.round(1920 * rv / 100 / 2) * 2;
-        const h = Math.round(1080 * rv / 100 / 2) * 2;
-        resVal.textContent = rv === 100 ? '100%（不改）' : (rv + '% ≈ ' + w + '×' + h);
-      }
+      if (resVal) resVal.textContent = rv === 100 ? '100%（不改）' : (rv + '%');
     };
-    // 分辨率：数字框 + 滑块双向联动，30~100 任意值（2026-11-23 用户要求自由调节）
-    const _clampRes = (v) => Math.max(30, Math.min(100, parseInt(v, 10) || 100));
-    if (resNum && resEl) {
-      resNum.addEventListener('input', () => {
-        resEl.value = String(_clampRes(resNum.value));
-        refresh();
-      });
-      resNum.addEventListener('change', () => {
-        resNum.value = String(_clampRes(resNum.value));
-        resEl.value = resNum.value;
-        refresh();
-      });
-    }
-    // 单场景精讲模板：默认走「低压 53%」（对标竞品 1024×576）；用户动过就不再覆盖
-    let _resTouched = false;
-    if (resEl) resEl.addEventListener('input', () => { _resTouched = true; });
-    document.querySelectorAll('input[name="comTemplate"]').forEach((el) => {
-      el.addEventListener('change', () => {
-        if (!el.checked || el.value !== 'thesis' || _resTouched) return;
-        if (!resEl) return;
-        resEl.value = '53';
-        resEl.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-    });
     if (onEl) onEl.addEventListener('change', () => {
       if (adv) adv.style.display = onEl.checked ? 'block' : 'none';
     });

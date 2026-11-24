@@ -8441,6 +8441,11 @@ def _run_once(task: DownloadTask, store: TaskStore, quality_key: str, cookie: st
                     info["protocol"] = "m3u8_native"
                     if not info.get("ext") or info["ext"] in ("mp4", "m3u8"):
                         info["ext"] = "mp4"
+                # 🔴 完整性基线要在下载**前**抓：这类站的 m3u8 带 auth_key，下载完再抓
+                # 可能已过期拿不到声明时长。缓存下来供收尾时比对实际文件时长。
+                if not info.get("_vdl_expected_duration"):
+                    info["_vdl_expected_duration"] = _hls_expected_duration(
+                        info, cookie=cookie, proxy=proxy)
 
             # A2 重试策略②：改用 HLS 分片链路（仅当 formats 里真有 HLS 视频轨且当前
             # 选中的不是 HLS 时才会真正切换；没有可用 HLS 则保持原选择按原样重试）
@@ -8644,6 +8649,31 @@ def _run_once(task: DownloadTask, store: TaskStore, quality_key: str, cookie: st
         if task.cancel_requested or task.is_finished or _gen_stale():
             # 已被看门狗/硬超时/用户终止（或已被就地暂停、新一轮接手），不再写完成态
             return
+        # 🔴 HLS 完整性校验（2026-11-24 用户实测：网站 45:34、下载件只有 22:37）。
+        # 根因：_base_options 的 skip_unavailable_fragments=True 会静默跳过 403/超时的
+        # 分片（auth_key 中途失效），yt-dlp 把剩余分片封装成「成功」文件并写完成态。
+        # 这里把播放清单声明的时长与成品实际时长比对，短 5% 以上就判失败，交给
+        # run_download 的重试链路换策略重下（新一轮 extract_info 会刷新 auth_key）。
+        # 任一侧取不到时长（0）就跳过校验，绝不误伤正常任务。
+        if not info.get("_vdl_gallery"):
+            _is_hls = (_is_hls_url(str(info.get("url") or ""))
+                       or "m3u8" in str(info.get("protocol") or ""))
+            if _is_hls:
+                _expected = float(info.get("_vdl_expected_duration") or 0) or _hls_expected_duration(
+                    info, cookie=cookie, proxy=proxy)
+                _actual = _probe_media_duration(output)
+                if _expected > 60 and _actual > 0 and _actual < _expected * 0.95:
+                    _fmt = lambda s: f"{int(s // 60)}:{int(s % 60):02d}"
+                    _msg = (f"m3u8 下载不完整（实际 {_fmt(_actual)} / "
+                            f"应有 {_fmt(_expected)}），正在重新下载")
+                    task.log(_msg)
+                    task.add_step("下载音视频", "error", _msg)
+                    store.update(
+                        task.id, status="failed", error=_msg,
+                        hint="播放链接的鉴权可能已过期，已自动重新解析；仍失败请稍后重试",
+                        category="network", resumable=False,
+                    )
+                    return
         # 可选：下载完成后提取文案（口播/简介），失败不影响下载完成态
         if task.extract_mode:
             _run_extraction(task, store, output, info, cookie, proxy)
@@ -8979,6 +9009,89 @@ def _is_retryable(error: str) -> bool:
 def _is_hls_url(url: str) -> bool:
     """粗略判断是否为 HLS 播放清单地址。"""
     return bool(url) and (".m3u8" in url or url.rstrip().endswith(".m3u8"))
+
+
+def _hls_expected_duration(info: dict[str, Any], cookie: str = "", proxy: str = "") -> float:
+    """取 HLS 源声明的总时长，供下载后的完整性校验用（2026-11-24）。
+
+    先信 info.duration；没有就抓播放清单把 #EXTINF 求和（auth_key 鉴权照带）。
+    抓不到（鉴权过期/网络失败）返回 0 —— 调用方据此跳过校验，绝不误判。
+    """
+    try:
+        declared = float(info.get("duration") or 0)
+        if declared > 0:
+            return declared
+        url = str(info.get("url") or "")
+        if not _is_hls_url(url):
+            fmts = [f for f in (info.get("formats") or [])
+                    if isinstance(f, dict) and _is_hls_url(str(f.get("url") or ""))]
+            if not fmts:
+                return 0.0
+            fmts.sort(key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
+            url = str(fmts[-1].get("url") or "")
+        if not url or _requests is None:
+            return 0.0
+        headers = dict(info.get("http_headers") or {})
+        if cookie:
+            headers.setdefault("Cookie", cookie)
+        proxies = {"http": proxy, "https": proxy} if proxy else None
+
+        def _sum_extinf(text: str) -> float:
+            segs = [float(x) for x in re.findall(r"#EXTINF:([\d.]+)", text or "")]
+            return sum(segs) if segs else 0.0
+
+        r = _requests.get(url, headers=headers, proxies=proxies, timeout=20)
+        if r is None or getattr(r, "status_code", 0) != 200:
+            return 0.0
+        total = _sum_extinf(r.text or "")
+        if total <= 0:
+            # master playlist：取第一条子清单
+            from urllib.parse import urljoin
+            subs = [ln.strip() for ln in (r.text or "").splitlines()
+                    if ln.strip() and not ln.startswith("#") and ".m3u8" in ln]
+            if subs:
+                r2 = _requests.get(urljoin(url, subs[0]), headers=headers,
+                                   proxies=proxies, timeout=20)
+                if r2 is not None and getattr(r2, "status_code", 0) == 200:
+                    total = _sum_extinf(r2.text or "")
+        return total
+    except Exception:
+        return 0.0
+
+
+def _probe_media_duration(path: Path) -> float:
+    """读成品文件的实际时长（秒）；工具缺失/异常返回 0 表示跳过校验。
+
+    App 打包后 PATH 里有 ffprobe；开发环境/部分系统未必有，所以按候选路径逐个试，
+    最后退回项目自带的 ffmpeg_tools.probe_duration（解析 ffmpeg stderr，不需要 ffprobe）。
+    """
+    for exe in ("ffprobe", os.environ.get("VDL_FFPROBE_BIN", ""),
+                "/opt/homebrew/bin/ffprobe", "/usr/local/bin/ffprobe"):
+        if not exe:
+            continue
+        try:
+            r = subprocess.run(
+                [exe, "-v", "error", "-show_entries", "format=duration",
+                 "-of", "default=noprint_wrappers=1:nokey=1", str(path)],
+                capture_output=True, text=True, timeout=30,
+            )
+            val = float((r.stdout or "").strip().splitlines()[0])
+            if val > 0:
+                return val
+        except Exception:
+            continue
+    try:
+        from ffmpeg_tools import probe_duration
+        for exe in (os.environ.get("VDL_FFMPEG_BIN", ""), "ffmpeg",
+                    "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"):
+            if not exe:
+                continue
+            val = probe_duration(path, ffmpeg_bin=exe)
+            if val > 0:
+                return val
+    except Exception:
+        pass
+    return 0.0
 
 def _detect_play_url(info: dict[str, Any]) -> tuple[str | None, bool]:
     """返回适合「在线观看」的播放地址与是否为 HLS。

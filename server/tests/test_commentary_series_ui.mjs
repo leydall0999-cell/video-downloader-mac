@@ -28,29 +28,43 @@ const serverPy = readFileSync(join(repoRoot, 'server', 'app.py'), 'utf8');
 let n = 0;
 const ok = (cond, msg) => { assert.ok(cond, msg); n += 1; };
 
-// ---------- A. 剪辑模板 3 档 ----------
+// ---------- A. 剪辑模板 4 档 ----------
+// 2026-11-24：用户先后要求加「单场景精讲(thesis)」、删「抖音合规(douyin)」，
+// 现为 4 档 series→standard→thesis→reconstruct。守卫跟着代码语义更新，不放宽其它约束。
 const tplStart = html.indexOf('id="comTemplateRow"');
 ok(tplStart > 0, 'index.html 里找不到 comTemplateRow（剪辑模板行）');
 const tplBlock = html.slice(tplStart, tplStart + 3000);
 const tplRadio = [...tplBlock.matchAll(/name="comTemplate" value="([a-z]+)"/g)].map((m) => m[1]);
-ok(JSON.stringify(tplRadio) === JSON.stringify(['standard', 'reconstruct', 'series']),
-  `剪辑模板应为 3 档且顺序为 standard→reconstruct→series，实际 ${JSON.stringify(tplRadio)}`);
+ok(JSON.stringify(tplRadio) === JSON.stringify(['series', 'standard', 'thesis', 'reconstruct']),
+  `剪辑模板应为 4 档且顺序为 series→standard→thesis→reconstruct，实际 ${JSON.stringify(tplRadio)}`);
 
 const TPL_LABEL = [
-  ['standard', '现有解说'],
+  ['series', '剧集深度解说(哔哩)'],
+  ['standard', '抖音授权剧'],
+  ['thesis', '单场景精讲(抖音)'],
   ['reconstruct', '重构叙事二创'],
-  ['series', '剧集深度解说'],
 ];
+const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 for (const [val, label] of TPL_LABEL) {
-  ok(new RegExp(`value="${val}"[^>]*><span><b>${label}</b>`).test(tplBlock),
+  ok(new RegExp(`value="${val}"[^>]*><span><b>${escRe(label)}</b>`).test(tplBlock),
     `剪辑模板 ${val} 的可见文案被改动或丢失（期望「${label}」）`);
 }
 
-// JS 下拉源必须与 HTML radio 一致，否则下拉里看不到 / 选了发错值
+// JS 下拉源必须与 HTML radio 一致，否则下拉里看不到 / 选了发错值。
+// 🔴 2026-11-24 修正：旧守卫用全局 `['val','...']` 匹配，命中的其实是别处的
+//    ['series','douyin'](includes) 与 ['standard','enhance'](SR 模式)，是假通过；
+//    thesis/reconstruct 因选项带第 3 个悬停提示元素而匹配不到。改为先切出
+//    comTemplate 的 options 块，再逐项核对，并锁住顺序。
+const defStart = appJs.indexOf('comTemplate: {');
+ok(defStart > 0, 'app.js 里找不到 COM_SELECT_DEFS.comTemplate');
+const defBlock = appJs.slice(defStart, appJs.indexOf('comHlSource: {', defStart));
 for (const [val] of TPL_LABEL) {
-  ok(new RegExp(`\\['${val}',\\s*'[^']+'\\]`).test(appJs),
+  ok(new RegExp(`\\['${val}',\\s*'[^']+'\\s*(?:,[^\\]]*)?\\]`).test(defBlock),
     `COM_SELECT_DEFS.comTemplate.options 缺少 ${val} 项（下拉与 radio 不一致会静默发错值）`);
 }
+const jsTplVals = [...defBlock.matchAll(/\['([a-z]+)',\s*'/g)].map((m) => m[1]);
+ok(JSON.stringify(jsTplVals) === JSON.stringify(tplRadio),
+  `comTemplate options 顺序与 HTML radio 不一致：js=${JSON.stringify(jsTplVals)} html=${JSON.stringify(tplRadio)}`);
 
 // ---------- B. 解说类型回归 4 档、无 series_deep ----------
 const typeStart = html.indexOf('id="comTypePanel"');
@@ -90,8 +104,10 @@ ok(typeBlock.indexOf('com-mode-dropdown-sep') < 0,
   '解说类型里仍残留分组分隔线（第三模块迁走后此处应无分隔线）');
 
 // ---------- C. 提交链路与映射 ----------
-ok(/commentary_type:\s*\(tplEl && tplEl\.value === 'series'\)[\s\S]{0,60}?'series_deep'/.test(appJs),
-  'comGetOptions() 缺少映射：剪辑模板为 series 时必须发 commentary_type=series_deep');
+// 2026-11-24：映射从 tplEl.value === 'series' 扩成 includes(['series','douyin'])
+//（抖音合规虽已从界面移除，映射里的旧值保留以兼容历史任务配置），锁新的真实写法。
+ok(/commentary_type:\s*\(tplEl && \['series',\s*'douyin'\]\.includes\(tplEl\.value\)\)[\s\S]{0,60}?'series_deep'/.test(appJs),
+  'comGetOptions() 缺少映射：剪辑模板为 series/douyin 时必须发 commentary_type=series_deep');
 ok(/commentary_type:[\s\S]{0,220}?typeEl \? typeEl\.value : 'deep_hl'/.test(appJs),
   '非 series 分支必须仍从 :checked radio 读 commentary_type（透传链不能被改成常量）');
 ok(/template: tplEl \? tplEl\.value : 'standard'/.test(appJs),
