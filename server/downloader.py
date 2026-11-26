@@ -7217,9 +7217,19 @@ def _locate_output(info: dict[str, Any], workdir: Path) -> Path:
         path = entry.get("filepath")
         if path and Path(path).exists():
             return Path(path)
-    candidates = [p for p in workdir.glob("*") if p.is_file() and p.suffix != ".part"]
+    # 🔴 2026-11-27 修复「假完成」：HLS 分片形如 `x.mp4.part-Frag476` / `x.mp4.part-Frag475.part`，
+    # 其 pathlib.suffix 是 `.part-Frag476`（不等于 `.part`），旧判断 `p.suffix != ".part"`
+    # 会把未拼装的分片当成成品返回并标记 completed —— 任务显示完成、filepath 指向分片，
+    # 点保存即 409，且分片随后被清理，文件彻底没了。改为按名匹配排除所有 `.part` 系临时文件。
+    candidates = [
+        p for p in workdir.glob("*")
+        if p.is_file()
+        and not p.name.startswith("._")            # AppleDouble 伴生文件
+        and ".part" not in p.name                   # 所有 .part / .part-FragN 分片
+        and not p.name.endswith((".ytdl", ".tmp", ".temp", ".json"))  # 元数据侧车/临时态
+    ]
     if not candidates:
-        raise ResolveError("下载完成但未找到输出文件", "请重试一次")
+        raise ResolveError("下载完成但未找到输出文件（可能分片未合并完成）", "请重试一次")
     return max(candidates, key=lambda p: p.stat().st_size)
 
 def _write_sidecar(output: Path, task: "DownloadTask", info: dict[str, Any]) -> None:

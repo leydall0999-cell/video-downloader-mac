@@ -639,10 +639,14 @@
       <label class="adv-label" for="concurrentInput" data-page-node-id="zN5jpA5DrsI02HoE3jXdSs">并行分片数：<span id="concurrentVal" data-page-node-id="XA95509KigUYNR9gh8hPxC">16</span>（越高越快，过高易被限）</label>
       <input id="concurrentInput" class="adv-range" type="range" min="8" max="64" step="8" value="16"
              oninput="document.getElementById('concurrentVal').textContent=this.value" data-page-node-id="Geor6s4SuB0j409hofRGJH" />
-      <label class="adv-label" for="downloaderSelect" data-page-node-id="v58mWN75H7ENab77xh3FhH">下载器</label>
-      <select id="downloaderSelect" class="adv-input" aria-label="下载器选项" data-page-node-id="mVBBSgEDP7XnlT57511CL3">
-        <option value="native" data-page-node-id="CuyHznw3JNpIbGYNL2fqoD">原生</option>
-        <option value="aria2c" data-page-node-id="iCamHQmllfLrbBzfrqhMiU" selected>aria2c（默认，未装自动回退）</option>
+      <!-- 2026-11-24 用户「不显示，后台自动安装自动切换」：下载器选择对用户隐藏。
+           包内已内置 aria2c，后端 auto 会自动启用/回退，前端固定发 auto（见 app.js）。
+           保留 DOM 只为兼容历史引用与测试；hidden 让它对用户不可见。 -->
+      <label class="adv-label" for="downloaderSelect" data-page-node-id="v58mWN75H7ENab77xh3FhH" hidden>下载器</label>
+      <select id="downloaderSelect" class="adv-input" aria-label="下载器选项" data-page-node-id="mVBBSgEDP7XnlT57511CL3" hidden>
+        <option value="auto" data-page-node-id="CuyHznw3JNpIbGYNL2fqoD">自动（后台切换）</option>
+        <option value="native" data-page-node-id="CuyHznw3JNpIbGYNL2fqoD2">原生</option>
+        <option value="aria2c" data-page-node-id="iCamHQmllfLrbBzfrqhMiU" selected>aria2c</option>
       </select>
       <p class="extract-hint" data-page-node-id="vRBM7p2AEY0uPamEOuLVMk">腾讯等站按单连接限速，提高并行数可线性提速（实测 16→32 约翻倍）。</p>
     </div>
@@ -3607,14 +3611,22 @@
         <div class="com-opts">
           <label class="com-checkbox-row">
             <input id="comSplitOn" type="checkbox" checked />
-            <span>按分钟拆条输出（每条一个完整解说段，供平台「合集」连播）</span>
+            <span>拆成多条输出（每条一个完整解说段，供平台「合集」连播）</span>
           </label>
           <div class="com-opt-row" id="comSplitMinWrap" hidden>
+            <!-- 2026-11-25 用户「多给几个档次，改为一集切为几集这种」：显示成「1 集切 N 条」，
+                 value 仍是每条分钟数（后端只认 !part=N 分钟）。按一集约 45 分钟换算，显示取「约」。
+                 🔴 value=8 必须保留（授权剧模板锁定 splitMin='8'），它是默认的「1 集切 6 条」。 -->
             <select id="comSplitMin" class="adv-input">
-              <option value="3">3 分钟 / 条（纪录片、动漫）</option>
-              <option value="4">4 分钟 / 条（影剧综）</option>
-              <option value="5">5 分钟 / 条（搜狐片单）</option>
-              <option value="8" selected>8 分钟 / 条（与单场景精讲一致，默认）</option>
+              <option value="22">1 集切 2 条（约 22 分钟/条）</option>
+              <option value="15">1 集切 3 条（约 15 分钟/条）</option>
+              <option value="11">1 集切 4 条（约 11 分钟/条）</option>
+              <option value="9">1 集切 5 条（约 9 分钟/条）</option>
+              <option value="8" selected>1 集切 6 条（约 8 分钟/条，默认）</option>
+              <option value="6">1 集切 8 条（约 6 分钟/条）</option>
+              <option value="5">1 集切 9 条（约 5 分钟/条）</option>
+              <option value="4">1 集切 11 条（约 4 分钟/条）</option>
+              <option value="3">1 集切 15 条（约 3 分钟/条，纪录片/动漫）</option>
             </select>
           </div>
           <span class="com-retain-note">只在「解说段边界」切，绝不按秒硬切——每条开头都是一句完整解说。本模板下不加任何卡片，就是抖音授权剧切成几条。全片没超过上限时不拆（只出正片）。正片仍会保留，仅供预览。</span>

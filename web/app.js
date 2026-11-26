@@ -1675,6 +1675,26 @@
       : '今日免费次数已用完 · 点右上角订阅解锁';
   };
 
+  // 下载中的「总大小」稳定器（2026-11-26）：HLS 走 yt-dlp 的 total_bytes_estimate，
+  // 这个估算随分片下栽会忽大忽小（实测 1.9GB→804MB），界面跟着跳很吓人。
+  // 做法：每个 task 首次拿到有效 total 就记下来，之后只升不降（max），
+  // 让分母单调、百分比单调。值挂在 task 对象上：列表刷新换对象即自然失效，不泄漏。
+  const stableTotal = (task) => {
+    const t = Number(task.total_bytes) || 0;
+    if (t <= 0) return 0;
+    const prev = Number(task._vdlStableTotal) || 0;
+    const next = Math.max(prev, t);
+    task._vdlStableTotal = next;
+    return next;
+  };
+
+  // 下载百分比（统一给进度条和文字用）：分母是稳定值，钳在 0~100。
+  const stablePercent = (task) => {
+    const total = stableTotal(task);
+    if (total <= 0) return Number(task.progress) || 0;
+    return Math.min(100, Math.max(0, (task.downloaded_bytes || 0) / total * 100));
+  };
+
   const buildStats = (task) => {
     if (task.status === 'completed') {
       return task.file_expired ? `${formatBytes(task.filesize)} · 成品已清理` : `${formatBytes(task.filesize)} · 已就绪`;
@@ -1686,10 +1706,12 @@
     if (task.status === 'downloading') {
       const eta = task.eta > 0 ? ` · 剩余 ${formatEta(task.eta)}` : '';
       // 总大小已知：显示百分比 + 已下/总 + 速度 + ETA（最完整）
-      if (task.total_bytes > 0) {
-        const pct = ((task.downloaded_bytes || 0) / task.total_bytes * 100);
+      // 总大小取稳定值（HLS 估算忽大忽小时分母不再跳）；百分比钳在 0~100。
+      const stableTotalBytes = stableTotal(task);
+      if (stableTotalBytes > 0) {
+        const pct = stablePercent(task);
         const speed = task.speed > 0 ? `${formatBytes(task.speed)}/s` : '';
-        return `${pct.toFixed(1)}% · ${formatBytes(task.downloaded_bytes)} / ${formatBytes(task.total_bytes)} · ${speed}${eta}`.replace(' ·  · ', ' · ');
+        return `${pct.toFixed(1)}% · ${formatBytes(task.downloaded_bytes)} / ${formatBytes(stableTotalBytes)} · ${speed}${eta}`.replace(' ·  · ', ' · ');
       }
       // 拿不到总大小（多数小站）：有下载量就立刻显示，不等 speed
       if (task.downloaded_bytes > 0) {
@@ -1702,9 +1724,10 @@
       return '建立连接中…';
     }
     // 排队中、解析中等
-    if (!task.total_bytes) return '正在建立连接…';
+    const queuedTotal = stableTotal(task);
+    if (!queuedTotal) return '正在建立连接…';
     const speed = task.speed > 0 ? `${formatBytes(task.speed)}/s` : '';
-    return [`${formatBytes(task.downloaded_bytes)} / ${formatBytes(task.total_bytes)}`, speed, formatEta(task.eta)]
+    return [`${formatBytes(task.downloaded_bytes)} / ${formatBytes(queuedTotal)}`, speed, formatEta(task.eta)]
       .filter(Boolean)
       .join(' · ');
   };
@@ -2552,7 +2575,7 @@
     // 让 chrqj 这类秒下的任务从 queued→downloading→merging 全程有视觉反馈
     const indeterminate = active && (!task.total_bytes || task.total_bytes <= 0);
     refs.bar.parentElement.classList.toggle('is-indeterminate', indeterminate);
-    refs.bar.style.width = indeterminate ? '45%' : `${task.progress}%`;
+    refs.bar.style.width = indeterminate ? '45%' : `${stablePercent(task)}%`;
     refs.stats.textContent = buildStats(task);
     // 暂停/继续按钮状态机（含 pausing 过渡态 + 乐观意图锁，确保点击反馈连贯不闪烁/不消失）
     const st = task.status;
@@ -10782,7 +10805,9 @@ el.dwVidPlayer.hidden = true;
           extract_script: el.extractSelect.value || '',
           format_id: opts.format_id ?? '',
           concurrent_fragments: el.concurrentInput.value ? parseInt(el.concurrentInput.value, 10) || 0 : 0,
-          downloader: el.downloaderSelect ? el.downloaderSelect.value || 'aria2c' : 'aria2c',
+          // 2026-11-24「不显示，后台自动安装自动切换」：下载器选择已对用户隐藏，
+          // 固定发 auto —— 后端自动用包内 aria2c（有则用/无则回退原生），无需用户选。
+          downloader: 'auto',
           play_url: resolved?.video?.play_url || '',
           watch_options: resolved?.video?.watch_options || [],
           is_hls: !!resolved?.video?.is_hls,
@@ -12568,7 +12593,7 @@ el.dwVidPlayer.hidden = true;
             let phase = '处理中', pct = 0;
             if (/===.*(?:转写|transcribe)/i.test(all)) { phase = '转写中'; pct = 10; }
             else if (/转写完成/.test(all)) { phase = '生成解说词中'; pct = 35; }
-            else if (/自动解说词|解说词草稿|LLM/.test(all)) { phase = 'AI 生成解说词中'; pct = 60; }
+            else if (/自动解说词|解说词草稿|LLM/.test(all)) { phase = '生成解说词中'; pct = 60; }
             else if (/脚本已生成|✅/.test(all)) { phase = '脚本就绪'; pct = 100; }
             el.comPhase.textContent = phase;
             el.comPercent.textContent = pct + '%';
@@ -12589,8 +12614,8 @@ el.dwVidPlayer.hidden = true;
             const _sec = _m ? (+_m[1]) : null;
             el.comProgressBar.classList.add('is-indeterminate');
             el.comPhase.textContent = _sec != null
-              ? `AI 生成解说词中… 已用 ${_sec}s`
-              : 'AI 生成解说词中…';
+              ? `生成解说词中… 已用 ${_sec}s`
+              : '生成解说词中…';
             el.comPercent.textContent = '…';
           } else {
             el.comProgressBar.classList.remove('is-indeterminate');
@@ -17078,8 +17103,16 @@ el.dwVidPlayer.hidden = true;
     const on = !!(el.comSplitOn && el.comSplitOn.checked);
     if (el.comSplitMinWrap) el.comSplitMinWrap.hidden = !on;
     if (el.comSplitFoldHint) {
-      const m = el.comSplitMin ? (parseInt(el.comSplitMin.value, 10) || 8) : 8;
-      el.comSplitFoldHint.textContent = on ? ('每 ' + m + ' 分钟一条') : '不拆';
+      // 2026-11-25「一集切为几条」：优先取 option 的文本（如「1 集切 6 条（约 8 分钟/条，默认）」），
+      // 取「1 集切 N 条」这段显示，保持与新下拉一致；取不到时回退旧的分钟说法。
+      const sel = el.comSplitMin;
+      const optTxt = sel && sel.selectedOptions && sel.selectedOptions[0]
+        ? (sel.selectedOptions[0].textContent || '') : '';
+      const m = sel ? (parseInt(sel.value, 10) || 8) : 8;
+      const cut = optTxt.match(/1\s*集切\s*(\d+)\s*条/);
+      el.comSplitFoldHint.textContent = on
+        ? (cut ? ('约 ' + cut[1] + ' 条') : ('每 ' + m + ' 分钟一条'))
+        : '不拆';
     }
   };
   if (el.comSplitOn) el.comSplitOn.addEventListener('change', comSplitSync);
@@ -17664,8 +17697,8 @@ el.dwVidPlayer.hidden = true;
     lockEl(document.getElementById('comViewRoleCustom'), isAuth, '授权剧固定为第三人称解说');
     lockEl(el.comViewpointOn, isAuth, '授权剧固定开启观点型文案');
     lockEl(el.comSrcCap, isAuth, '授权剧保留原片，原片占比不限制');
-    lockEl(el.comSplitOn, isAuth, '授权剧强制 8 分钟拆条');
-    lockEl(el.comSplitMin, isAuth, '授权剧强制 8 分钟拆条');
+    lockEl(el.comSplitOn, isAuth, '授权剧强制拆条（约 1 集切 6 条）');
+    lockEl(el.comSplitMin, isAuth, '授权剧强制拆条（约 1 集切 6 条）');
     lockEl(el.comTargetMin, isAuth, '授权剧保持剧情连贯，不缩短成片时长');
 
     // 刷新三个折叠头的回显：固定值写进控件后摘要必须跟着变，不能显示旧值

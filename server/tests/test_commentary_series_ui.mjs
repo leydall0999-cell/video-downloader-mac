@@ -4,7 +4,7 @@
 //   ① 最初「剧集深度解说」是作为「解说类型」第 5 档上线的（series_deep）；
 //   ② 用户指出它应当是**与「现有解说」「重构叙事二创」并列的第三种成片形态**，
 //      藏在解说类型里名不副实（剪辑层当时没有任何 series 分支，画面与 standard 同款）；
-//   ③ 现在改为「剪辑模板」第三项（template=series）：剪辑层走知识卡隔断，
+//   ③ 后改为「剪辑模板」第三项（template=series）：剪辑层走知识卡隔断，
 //      文案层由 comGetOptions 映射成 commentary_type=series_deep，
 //      选中该模板时「解说类型」整组灰化（沿用既有 .is-disabled 约定）。
 //

@@ -134,6 +134,8 @@ run_node() {
 
 run_one test_app_smoke.py
 run_one test_static_undefined_names.py
+# 下载完成「假完成」+ 文件在根目录却 409 两个修复的回归守卫（2026-11-27）
+run_one test_download_completion_guard.py
 run_one test_membership.py
 run_one test_member_quota_e2e.py
 run_one test_matting_member.py

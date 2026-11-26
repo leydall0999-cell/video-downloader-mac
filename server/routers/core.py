@@ -894,6 +894,16 @@ def _sse(data: dict) -> str:
 @router.get('/api/tasks/{task_id}/file')
 def download_file(task_id: str, request: app.Request, download: int=0) -> app.Response:
     task = app._require_owned_task(task_id, request)
+    # 🔴 2026-11-27 修复「文件已在 Downloads 根目录、任务记录却失效 → 409」：
+    # 桌面版「保存到本机」是浏览器下载，把成品落到 ~/Downloads/ 根目录（不在清理范围）；
+    # 而 task.filepath 指向中转目录 Downloads/VideoDownloader/<hash>/，那份被 TTL 清掉后，
+    # 任务加载时标记 file_expired、filepath 置空，再点保存就 409 —— 但用户要的文件其实就在
+    # 根目录好好的。这里在报错前回退查一次，命中就把 filepath 指向它，让保存照常完成。
+    if (task.status == 'completed' and task.filename
+            and (not task.filepath or not task.filepath.exists())):
+        _root_candidate = app.Path.home() / 'Downloads' / task.filename
+        if _root_candidate.is_file() and _root_candidate.stat().st_size > 0:
+            task.filepath = _root_candidate
     if task.status != 'completed' or not task.filepath or (not task.filepath.exists()):
         raise app.HTTPException(status_code=409, detail='文件尚未准备好')
     # 抖音图文（多图作品）：成品是**文件夹**。FileResponse 对目录会抛
