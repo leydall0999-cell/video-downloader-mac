@@ -106,6 +106,12 @@ def test_retention_smoke_and_contract(tmp_path, monkeypatch):
     # 就地把模块级开关置 True，确保 _require_retention() 不返回 404「仅桌面版可用」。
     monkeypatch.setattr(m, "RETENTION_ENABLED", True)
     monkeypatch.setattr(m, "DOWNLOAD_DIR", tmp_path)
+    # 🔴 2026-11-27：retention_store 的配置路径走 _user_data_dir()，不认 VDL_DATA_DIR
+    # ⇒ 会读到用户真实 ~/.video-downloader/.retention.json。本机为保护素材把
+    # temp_enabled/media_enabled 全关了，导致这里造的 .part 扫不到（temp count=0）。
+    # 用指向 tmp 的全新 store 隔离，恢复默认配置（temp_enabled=True）再测。
+    _new_store = m.retention_mod.RetentionStore(tmp_path / ".retention.json")
+    monkeypatch.setattr(m, "retention_store", _new_store)
     # 造一个超期的 .part 临时碎片（temp_days=2 默认 -> 立刻命中）
     old = tmp_path / "leftover.part"
     old.write_bytes(b"junk")
