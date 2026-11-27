@@ -3139,25 +3139,35 @@
           <span class="com-fold-hint">类型 / 高光 / 画幅 / 片头片尾 / 引擎</span>
         </summary>
         <div class="com-opts" id="comOpts" data-page-node-id="ZRiiH42GFUywZFNYdV5GXS">
-      <!-- ===== 剪辑模板（2026-11-11，2026-11-15 扩第三个）：三个模板三选一，默认现有解说 =====
+      <!-- ===== 剪辑模板（2026-11-11，2026-11-15 扩第三个，2026-11-27 改 reconstruct 含义）：四个模板四选一，默认现有解说 =====
            用通用 data-com-select 下拉机制（原生 radio 保留在 DOM，仅隐藏），
            comGetOptions() 读 input[name="comTemplate"]:checked 收集值。
-           第三个 series = 剧集深度解说：剪辑层走「知识卡隔断」（与 reconstruct 同结构，
-           卡面取剧集知识卡：人物/时代/典故/金句），文案层由 comGetOptions 映射成
-           commentary_type=series_deep；选中它时「解说类型」整组灰化（模板已决定文案规则）。 -->
+           series = 剧集深度解说：剪辑层走「知识卡隔断」（卡面取剧集知识卡：人物/时代/典故/金句），
+           文案层由 comGetOptions 映射成 commentary_type=series_deep；选中它时「解说类型」整组灰化。
+           🔴 reconstruct（2026-11-27 换义）：「一集多观点·跨集混剪」——一集提炼多个差异化观点，
+           每个观点独立成一条 4-5 分钟视频；文案论点驱动、画面跨集混剪、无卡片、解说精简、原声可闻。
+           旧的「知识卡隔断+剧情重排」逻辑废弃；value=reconstruct 不变，仅下方「观点数量」控件随该模板显隐。 -->
       <div class="com-row com-row-template" id="comTemplateRow">
         <div class="com-cell com-cell-trigger com-cell-template" data-com-select="comTemplate">
           <div class="com-opt-title">🎞 剪辑模板</div>
           <div class="com-opt-row com-opt-row-fixed">
             <!-- 2026-11-21 文案/顺序与 app.js COM_SELECT_DEFS.comTemplate 保持一致：
-                 剧集深度解说(哔哩) → 抖音授权剧 → 重构叙事二创；value 三值不变，默认仍 standard。
-                 2026-11-23 用户改名：原「普通解说」→「抖音授权剧」（value 仍是 standard，逻辑零影响）。 -->
+                 剧集深度解说(哔哩) → 抖音授权剧 → 单场景精讲 → 重构叙事二创；value 四值不变，默认仍 standard。
+                 2026-11-23 用户改名：原「普通解说」→「抖音授权剧」（value 仍是 standard，逻辑零影响）。
+                 2026-11-27 重构叙事二创换义：一集多观点·跨集混剪·每观点一条（旧「知识卡隔断+剧情重排」废弃）。 -->
             <label class="com-mode-option com-mode-fixed" title="剧集知识卡隔断+防剧透（长视频，B 站形态）"><input type="radio" name="comTemplate" value="series" /><span><b>剧集深度解说(哔哩)</b></span></label>
             <label class="com-mode-option com-mode-fixed" title="原片配旁白解说 · 授权片单内的剧可直接发"><input type="radio" name="comTemplate" value="standard" checked /><span><b>抖音授权剧</b></span></label>
             <label class="com-mode-option com-mode-fixed" title="一条只讲一场戏 · 原声保留 · 关键词标黄"><input type="radio" name="comTemplate" value="thesis" /><span><b>单场景精讲(抖音)</b></span></label>
-            <label class="com-mode-option com-mode-fixed" title="原创信息卡隔断+剧情重排"><input type="radio" name="comTemplate" value="reconstruct" /><span><b>重构叙事二创</b></span></label>
+            <label class="com-mode-option com-mode-fixed" title="一集多观点·跨集混剪·每观点一条（4-5分钟/条，无卡片）"><input type="radio" name="comTemplate" value="reconstruct" /><span><b>重构叙事二创</b></span></label>
           </div>
         </div>
+      </div>
+      <!-- 重构叙事二创专属（2026-11-27）：一集电视剧拆几个差异化观点，每个观点独立成一条 4-5 分钟视频。
+           默认 5，范围 2-10；只在 template=reconstruct 时显示（见 app.js applyComSelectEnabled）。 -->
+      <div class="com-opt-row" id="comViewpointCountRow" hidden>
+        <span class="com-opt-title">观点数量</span>
+        <input type="number" id="comViewpointCount" class="adv-input" value="5" min="2" max="10" step="1" />
+        <span class="com-retain-note">一集提炼几个观点就出几条视频：论点驱动（判断先行·导演视角·现实隐喻·深挖为什么·结尾升华），画面跨集混剪，无卡片、解说精简、原声可闻。</span>
       </div>
       <!-- ===== 第 1 行：5 个下拉 trigger 横排 ===== -->
       <div class="com-row com-row-1" data-page-node-id="VawhqAxHpo1erBvfgcHNVF">

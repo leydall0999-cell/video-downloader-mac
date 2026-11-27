@@ -1994,7 +1994,7 @@ def _commentary_charge_on_success(job_id: str) -> None:
         logger.exception("解说产出后扣费异常（不影响成片交付）job=%s", job_id)
 
 
-def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit_only: str | None = None, script_only: bool = False, trim_start: float = 0.0, trim_end: float = 0.0, mode: str | None = None, template: str = "standard", commentary_type: str = "deep_hl", highlight_source: str = "ai", intro_highlight: bool = False, skip_intro_outro: bool = False, no_narrate_intro_outro: bool = True, retain_pct: float | None = None, web: bool = False, one_click: bool = False, title: str = "", style: str = "none", style_intensity: int = 65, src_filename: str = "", vision: bool = False, tts_provider: str = "", correct_transcript: str = "", ocr_subtitles: bool = True, intro_sec: float | None = None, outro_sec: float | None = None, drama_start_sec: float | None = None, drama_end_sec: float | None = None, export_jianying: str = "", bgm: str = "off", bgm_file: str = "", bgm_volume: float = 0.18, bgm_clip_start: float | None = None, bgm_clip_end: float | None = None, bgm_offset: float | None = None, subtitle_size: float = 1.0, subtitle_color: str = "FFFFFF", subtitle_border: float = 1.0, subtitle_border_color: str = "000000", subtitle_pos: str = "bottom", max_chars: int = 0, original_speed: bool = True, feather_opt: str = "", crop_ratio: str = "") -> None:
+def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit_only: str | None = None, script_only: bool = False, trim_start: float = 0.0, trim_end: float = 0.0, mode: str | None = None, template: str = "standard", commentary_type: str = "deep_hl", highlight_source: str = "ai", intro_highlight: bool = False, skip_intro_outro: bool = False, no_narrate_intro_outro: bool = True, retain_pct: float | None = None, web: bool = False, one_click: bool = False, title: str = "", style: str = "none", style_intensity: int = 65, src_filename: str = "", vision: bool = False, tts_provider: str = "", correct_transcript: str = "", ocr_subtitles: bool = True, intro_sec: float | None = None, outro_sec: float | None = None, drama_start_sec: float | None = None, drama_end_sec: float | None = None, export_jianying: str = "", bgm: str = "off", bgm_file: str = "", bgm_volume: float = 0.18, bgm_clip_start: float | None = None, bgm_clip_end: float | None = None, bgm_offset: float | None = None, subtitle_size: float = 1.0, subtitle_color: str = "FFFFFF", subtitle_border: float = 1.0, subtitle_border_color: str = "000000", subtitle_pos: str = "bottom", max_chars: int = 0, original_speed: bool = True, feather_opt: str = "", crop_ratio: str = "", viewpoint_count: int = 0) -> None:
     """后台线程：把下载好的视频喂给 commentary-pipeline，等成片回传。
 
     复用用户现成的 process.py 整条管线（whisper 转写 → edge-tts 配音 → ffmpeg 出片），
@@ -2179,6 +2179,20 @@ def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit
             args += ["--export-jianying", export_jianying]
 
         run_env = COMMENTARY_RT.env()
+        # 重构叙事二创（一集多观点·跨集混剪）：源剧集所在目录 = 跨集取画素材库。
+        # 管线按 segments[].xep/xs 从同目录的「情满四合院 第N集.mp4」等文件取画面；
+        # 只有同目录有多集时才会用到，单集场景零影响（跨集段不存在）。
+        if (template or "").strip().lower() == "reconstruct":
+            _src_dir = str(Path(src_path).resolve().parent)
+            run_env["VDL_CROSS_EP_DIR"] = _src_dir
+            # 论点驱动：先立论点再挑证据画面，允许画面跳序（管线 VDL_THESIS 分支）
+            run_env["VDL_THESIS"] = "1"
+            # 原剧台词抬到可闻（对标竞品：画面演戏、旁白点评），旁白仍走主声道
+            run_env.setdefault("VDL_THESIS_ORIG_DUCK", "0.85")
+            # 一集拆几个观点：透给 LLM prompt，让它把每条 segment 标上「观点N」
+            if int(viewpoint_count or 0) > 0:
+                run_env["VDL_VIEWPOINT_COUNT"] = str(int(viewpoint_count))
+            print(f"[重构叙事二创] 跨集素材目录={_src_dir} | 论点驱动=开 | 原声0.85 | 观点数={viewpoint_count or 0}", flush=True)
         if tts_provider:
             # 语音克隆/海螺等可切换 TTS 服务商（indextts2=本地 IndexTTS2 语音克隆，需先起推理服务）
             run_env["VDL_TTS_PROVIDER"] = tts_provider
@@ -3138,7 +3152,10 @@ class CommentaryRequest(BaseModel):
     # 剪辑选项（与 commentary-pipeline 的 commentary_options 模型一致）
     # 剪辑模板二选一（2026-11-11）：standard=现有原片配旁白；reconstruct=重构叙事二创。
     # 默认 standard，老前端/老脚本不带该字段时行为逐字节不变。
-    template: str = Field(default="standard", description="剪辑模板: standard=现有解说(原片配旁白); reconstruct=重构叙事二创(原创信息卡隔断+剧情重排)")
+    template: str = Field(default="standard", description="剪辑模板: standard=现有解说(原片配旁白); reconstruct=重构叙事二创(一集多观点·跨集混剪·每观点一条)")
+    # 重构叙事二创：一集提炼几个差异化观点、每个观点独立成一条视频（2~10）。
+    # 0=不拆（老行为/其它模板），>0=让 script-only 按该数量生成多观点脚本集。
+    viewpoint_count: int = Field(default=0, ge=0, le=10, description="重构叙事二创: 一集拆几个观点各出一条(0=不拆, 2~10)")
     commentary_type: str = Field(default="deep_hl",
                                  description="解说类型: deep_hl=高光处叠加深度解说; normal_hl=高光部分普通解说; "
                                              "full_normal=全片普通解说; full_deep=全片深入解说")

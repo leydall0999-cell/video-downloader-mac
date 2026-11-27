@@ -713,6 +713,9 @@
     comSplitMin: $('comSplitMin'),
     comSplitMinWrap: $('comSplitMinWrap'),
     comSplitFoldHint: $('comSplitFoldHint'),
+    // 重构叙事二创专属（2026-11-27）：一集拆几个观点，默认 5、范围 2-10，仅 template=reconstruct 时显示
+    comViewpointCountRow: $('comViewpointCountRow'),
+    comViewpointCount: $('comViewpointCount'),
     // 平台合规（2026-11-23）：观点型文案（script-only 下发 !vp=1）+ 原片占比上限（render 下发 !src=N）
     comViewpointOn: $('comViewpointOn'),
     comSrcCap: $('comSrcCap'),
@@ -11726,6 +11729,16 @@ el.dwVidPlayer.hidden = true;
       // 剪辑模板二选一（2026-11-11）：standard=现有原片配旁白，reconstruct=重构叙事二创。
       // 默认 standard，旧前端/老脚本不含该字段时服务端同样按 standard 处理，行为零变化。
       template: tplEl ? tplEl.value : 'standard',
+      // 2026-11-27：重构叙事二创「观点数量」——一集电视剧拆几个差异化观点，
+      // 每个观点独立成一条 4-5 分钟视频（论点驱动文案 + 跨集混剪画面）。默认 5，范围 2-10。
+      // 🔴 非 reconstruct 模板发 undefined → JSON.stringify 自动丢弃该键，其他三个模板行为零影响。
+      // 这里做范围兜底：即使有人绕过 UI 手填越界值，也不会把非法值下发。
+      viewpoint_count: (tplEl && tplEl.value === 'reconstruct')
+        ? (() => {
+            const raw = el.comViewpointCount ? parseInt(el.comViewpointCount.value, 10) : NaN;
+            return Number.isFinite(raw) ? Math.min(10, Math.max(2, raw)) : 5;
+          })()
+        : undefined,
       // 画幅比例预设（2026-11-11）：auto/16:9/4:3/1:1/9:16。后端 edit_ffmpeg 按此做居中 cover-crop。
       // 旧后端不认该字段（CommentaryRequest extra=ignore）会忽略，照常由 vertical 决定画幅，零破坏性。
       // 2026-11-15 修正：script-only 这里只发基础比例（comGetAspect()）——后端 CommentaryRequest
@@ -13365,6 +13378,8 @@ el.dwVidPlayer.hidden = true;
       const _opts = comGetOptions();
       // 渲染阶段服务端不接受整个 options 对象，模板要随 FormData 单独带下去。
       form.append('template', _opts.template || 'standard');
+      // 2026-11-27：观点数量同样要随 FormData 单独带下去（非 reconstruct 时 comGetOptions 发 undefined）。
+      if (_opts.viewpoint_count != null) form.append('viewpoint_count', String(_opts.viewpoint_count));
       if (_opts.bgm && _opts.bgm !== 'off') form.append('bgm', _opts.bgm);
       if (_opts.bgm === 'user' && _opts.bgm_file) form.append('bgm_file', _opts.bgm_file);
       form.append('bgm_volume', String(_opts.bgm_volume));
@@ -13409,6 +13424,37 @@ el.dwVidPlayer.hidden = true;
         method: 'POST', body: form,
       });
       const job_id = _rr.job_id;
+      // 2026-11-27 重构叙事二创：一集多观点每观点一条。后端按 note「观点N」拆条后
+      // 返回 viewpoints=[{job_id,viewpoint}...]，主 job 停在 rendering_series 不会 completed。
+      // 这里轮询所有子 job，全部完成后一次性提示（成片各自进解说历史）。
+      if (_rr.viewpoints && _rr.viewpoints.length) {
+        const kids = _rr.viewpoints.map(v => v.job_id);
+        el.comStatus.hidden = false;
+        el.comStatus.textContent = `已拆成 ${kids.length} 个观点，正在并行渲染 ${kids.length} 条视频…`;
+        let _done = 0, _failed = 0;
+        const _checkOne = (kid) => new Promise((resolve) => {
+          const _t = setInterval(async () => {
+            try {
+              const st = await request(`/api/commentary/${kid}`);
+              if (st && st.status === 'completed') { clearInterval(_t); _done++; resolve(); }
+              else if (st && (st.status === 'error' || st.status === 'failed')) { clearInterval(_t); _failed++; resolve(); }
+            } catch (_) { /* 轮询抖动忽略，继续等 */ }
+          }, 3000);
+        });
+        Promise.all(kids.map(_checkOne)).then(() => {
+          el.comStatus.hidden = false;
+          el.comStatus.textContent = `全部完成：${_done} 条成片已加入解说历史${_failed ? `（${_failed} 条失败）` : ''}`;
+          el.comScriptRender.disabled = false;
+          el.comScriptRender.textContent = '🎬 生成成片';
+          loadCommentary();
+          if (currentScriptJobId) {
+            if (el.comScriptReopen) el.comScriptReopen.hidden = false;
+            el.comReviewActions.hidden = false;
+            el.comGenerateRow.hidden = false;
+          }
+        });
+        return;
+      }
       // 渲染前预检：若检出旁白超出片段时长，后端已自动放弃原速（改放慢画面撑开窗口），
       // 避免原速模式下旁白被 -t 静默截断。这里如实告知，别让用户以为画面变慢是 bug。
       if (_rr.auto_adjusted) {
@@ -17448,11 +17494,12 @@ el.dwVidPlayer.hidden = true;
       hide: '.com-opt-row-fixed',
       // 2026-11-23 用户改：推荐标签写「哔哩」（该档＝B 站长视频形态）
       // 文案去掉括号描述（括号内容移到悬停提示，见第三项 opt[2]）。
-      // 🔴 value 三值不变（standard/reconstruct/series），只动显示文案与顺序，逻辑零影响。
+      // 🔴 value 四值不变（series/standard/thesis/reconstruct），只动显示文案与顺序，逻辑零影响。
+      // 2026-11-27：reconstruct 换义为「一集多观点·跨集混剪」——旧「知识卡隔断+剧情重排」废弃。
       options: [['series', '剧集深度解说(哔哩)', '剧集知识卡隔断+防剧透'],
                 ['standard', '抖音授权剧', '原片配旁白 · 授权片单内的剧可直接发'],
                 ['thesis', '单场景精讲(抖音)', '一条只讲一场戏 · 原声保留 · 关键词标黄'],
-                ['reconstruct', '重构叙事二创', '原创信息卡隔断+剧情重排']],
+                ['reconstruct', '重构叙事二创', '一集多观点·跨集混剪·每观点一条（4-5分钟/条）']],
     },
     comHlSource: {
       kind: 'radio',
@@ -17707,6 +17754,15 @@ el.dwVidPlayer.hidden = true;
     if (typeof comSyncTargetMinHint === 'function') comSyncTargetMinHint();
   };
 
+  // 2026-11-27：重构叙事二创专属「观点数量」显隐。
+  // 只在 template=reconstruct 时露出；沿用既有约定——只切显隐 + 禁用，不改写用户填过的值。
+  const applyComViewpointCountVisibility = () => {
+    const t = document.querySelector('input[name="comTemplate"]:checked');
+    const isReconstruct = !!t && t.getAttribute('value') === 'reconstruct';
+    if (el.comViewpointCountRow) el.comViewpointCountRow.hidden = !isReconstruct;
+    if (el.comViewpointCount) el.comViewpointCount.disabled = !isReconstruct;
+  };
+
   const applyComSelectEnabled = () => {
     Object.keys(COM_SELECT_DISABLE_RULES).forEach((key) => {
       const rule = COM_SELECT_DISABLE_RULES[key];
@@ -17715,6 +17771,7 @@ el.dwVidPlayer.hidden = true;
     });
     applyComTypeDisabled();
     applyAuthDramaFixed();
+    applyComViewpointCountVisibility();
   };
 
   // 2026-11-24：模板 radio 切换后立即重算「按模板锁定」状态。原来只有改下拉时才重算，

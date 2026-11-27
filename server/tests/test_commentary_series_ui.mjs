@@ -31,6 +31,8 @@ const ok = (cond, msg) => { assert.ok(cond, msg); n += 1; };
 // ---------- A. 剪辑模板 4 档 ----------
 // 2026-11-24：用户先后要求加「单场景精讲(thesis)」、删「抖音合规(douyin)」，
 // 现为 4 档 series→standard→thesis→reconstruct。守卫跟着代码语义更新，不放宽其它约束。
+// 2026-11-27：reconstruct 槽位换义为「一集多观点·跨集混剪」（旧「知识卡隔断+剧情重排」废弃），
+// value 不变；新增「观点数量」控件（默认 5、范围 2-10，仅该模板显隐）并随请求下发 viewpoint_count。
 const tplStart = html.indexOf('id="comTemplateRow"');
 ok(tplStart > 0, 'index.html 里找不到 comTemplateRow（剪辑模板行）');
 const tplBlock = html.slice(tplStart, tplStart + 3000);
@@ -50,6 +52,21 @@ for (const [val, label] of TPL_LABEL) {
     `剪辑模板 ${val} 的可见文案被改动或丢失（期望「${label}」）`);
 }
 
+// 2026-11-27：reconstruct 换义守卫——新含义必须落在 radio 的 title 上，旧文案不得回潮。
+const reconLabel = tplBlock.match(/<label[^>]*title="([^"]*)"[^>]*>[\s\S]{0,120}?name="comTemplate" value="reconstruct"/);
+ok(!!reconLabel && /跨集混剪/.test(reconLabel[1]),
+  'reconstruct 的 title 未体现「跨集混剪」新含义');
+ok(!/原创信息卡隔断\+剧情重排/.test(tplBlock),
+  'index.html 的模板区仍残留旧文案「原创信息卡隔断+剧情重排」');
+
+// 「观点数量」控件：默认 5、范围 2-10，且已接线到下发与显隐逻辑。
+const vcInput = (html.match(/<input[^>]*id="comViewpointCount"[^>]*>/) || [])[0];
+ok(!!vcInput, 'index.html 缺少 #comViewpointCount 观点数量输入框');
+ok(!!vcInput && /value="5"/.test(vcInput) && /min="2"/.test(vcInput) && /max="10"/.test(vcInput),
+  '观点数量默认值/范围应为 5 / 2-10');
+ok(/viewpoint_count/.test(appJs) && /comViewpointCountRow/.test(appJs),
+  'app.js 未接线 viewpoint_count 下发或显隐逻辑');
+
 // JS 下拉源必须与 HTML radio 一致，否则下拉里看不到 / 选了发错值。
 // 🔴 2026-11-24 修正：旧守卫用全局 `['val','...']` 匹配，命中的其实是别处的
 //    ['series','douyin'](includes) 与 ['standard','enhance'](SR 模式)，是假通过；
@@ -58,6 +75,8 @@ for (const [val, label] of TPL_LABEL) {
 const defStart = appJs.indexOf('comTemplate: {');
 ok(defStart > 0, 'app.js 里找不到 COM_SELECT_DEFS.comTemplate');
 const defBlock = appJs.slice(defStart, appJs.indexOf('comHlSource: {', defStart));
+ok(!/原创信息卡隔断\+剧情重排/.test(defBlock),
+  'COM_SELECT_DEFS.comTemplate 仍残留旧描述「原创信息卡隔断+剧情重排」');
 for (const [val] of TPL_LABEL) {
   ok(new RegExp(`\\['${val}',\\s*'[^']+'\\s*(?:,[^\\]]*)?\\]`).test(defBlock),
     `COM_SELECT_DEFS.comTemplate.options 缺少 ${val} 项（下拉与 radio 不一致会静默发错值）`);

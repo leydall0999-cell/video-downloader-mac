@@ -1114,6 +1114,7 @@ def create_script_only(payload: app.CommentaryRequest, request: app.Request) -> 
     app.executor.submit(app._commentary_run, job_id, src_path, payload.vertical, payload.voice or app.COMMENTARY_VOICE,
                     script_only=True, trim_start=payload.trim_start, trim_end=payload.trim_end,
                     template=getattr(payload, "template", "standard") or "standard",
+                    viewpoint_count=getattr(payload, "viewpoint_count", 0) or 0,
                     mode=payload.mode, commentary_type=payload.commentary_type,
                     highlight_source=payload.highlight_source,
                     intro_highlight=payload.intro_highlight,
@@ -1307,6 +1308,42 @@ def _restore_abs_drama(trim_start: float,
     return ds, de
 
 
+
+def _split_script_by_viewpoint(seg_data: dict, work_dir) -> list[tuple[str, dict]]:
+    """重构叙事二创：把一份多观点 script.json 按 note 里的「观点N」拆成多份独立脚本。
+
+    返回 [(观点短标题, script_dict), ...]。没有观点标记时返回 []（走单条渲染老行为）。
+    每份脚本保留外层 options/title，segments 只留该观点的段，order 重排从 0 开始。
+    """
+    import re as _re
+    segs = seg_data.get("segments") or []
+    groups: dict[str, list] = {}
+    titles: dict[str, str] = {}
+    for seg in segs:
+        note = str(seg.get("note") or "")
+        m = _re.match(r"\s*观点(\d+)\s*[:：]?\s*(.*)", note)
+        if not m:
+            continue
+        key = m.group(1)
+        groups.setdefault(key, []).append(seg)
+        if key not in titles and m.group(2).strip():
+            titles[key] = m.group(2).strip()[:24]
+    if len(groups) < 2:
+        return []          # 没有多观点标记 → 不拆
+    out = []
+    for key in sorted(groups, key=lambda k: int(k)):
+        d = dict(seg_data)              # 浅拷贝：外层 options/title 保留
+        parts = []
+        for i, seg in enumerate(groups[key]):
+            q = dict(seg)
+            q["order"] = i
+            parts.append(q)
+        d["segments"] = parts
+        d["title"] = titles.get(key, f"观点{key}")
+        out.append((d["title"], d))
+    return out
+
+
 @router.post("/api/commentary/render/{job_id}")
 def render_script(job_id: str, vertical: bool = app.Form(False), voice: str = app.Form(""),
                  crop_ratio: str = app.Form(""),
@@ -1405,6 +1442,50 @@ def render_script(job_id: str, vertical: bool = app.Form(False), voice: str = ap
     # 再交给 _commentary_run，否则区间被二次压缩（详见 _restore_abs_drama）。
     drama_start_sec, drama_end_sec = _restore_abs_drama(
         trim_start, drama_start_sec, drama_end_sec)
+
+    # 🔴 2026-11-27 重构叙事二创：一集多观点·每观点一条。
+    # 脚本里 note 标了「观点N：标题」且 ≥2 组时，按观点拆成多份脚本并行渲染，
+    # 每条独立成片（画面/文案都不同，不是同源切条），返回主 job_id + children 列表供前端轮询。
+    _viewpoint_split = []
+    if template == "reconstruct":
+        _viewpoint_split = _split_script_by_viewpoint(seg_data, app._commentary_root("work"))
+        if _viewpoint_split:
+            _vp_jobs = []
+            _v = voice or job.get("voice", "") or app.COMMENTARY_VOICE
+            _src_fn = (job.get("src_filename") or "").strip()
+            for _vp_title, _vp_data in _viewpoint_split:
+                _vp_id = app.uuid.uuid4().hex[:12]
+                _vp_path = app._commentary_root("work") / f"{_vp_id}.script.json"
+                app.atomic_io.atomic_write_json(_vp_path, _vp_data)
+                with app._commentary_lock:
+                    app.commentary_jobs[_vp_id] = {
+                        "status": "running", "error": "", "output_path": "", "progress": [],
+                        "parent_script_job": job_id, "viewpoint_title": _vp_title,
+                        "steps": [], "logs": [], "src_path": src_path,
+                        "title": f"{title}-{_vp_title}", "src_filename": _src_fn,
+                        "auto_adjusted": auto_adjusted, "over_limit": over_limit}
+                app.executor.submit(app._commentary_run, _vp_id, src_path, vertical, _v,
+                    edit_only=str(_vp_path), trim_start=trim_start, trim_end=trim_end,
+                    template=template, commentary_type=commentary_type,
+                    highlight_source=highlight_source, intro_highlight=intro_highlight,
+                    skip_intro_outro=skip_intro_outro, no_narrate_intro_outro=no_narrate_intro_outro,
+                    retain_pct=retain_pct, web=web, one_click=one_click,
+                    intro_sec=intro_sec, outro_sec=outro_sec,
+                    drama_start_sec=drama_start_sec, drama_end_sec=drama_end_sec,
+                    title=f"{title}-{_vp_title}", src_filename=_src_fn,
+                    bgm=bgm, bgm_file=bgm_file, bgm_volume=bgm_volume,
+                    subtitle_size=subtitle_size, subtitle_color=subtitle_color,
+                    subtitle_border=subtitle_border, subtitle_border_color=subtitle_border_color,
+                    subtitle_pos=subtitle_pos, max_chars=max_chars,
+                    feather_opt=feather_opt, export_jianying=export_jianying,
+                    tts_provider=tts_provider, crop_ratio=crop_ratio,
+                    original_speed=use_original_speed)
+                _vp_jobs.append({"job_id": _vp_id, "viewpoint": _vp_title})
+            with app._commentary_lock:
+                app.commentary_jobs[job_id]["viewpoint_children"] = _vp_jobs
+                app.commentary_jobs[job_id]["status"] = "rendering_series"
+            return {"job_id": job_id, "status": "rendering_series", "script_job": job_id,
+                    "viewpoints": _vp_jobs, "over_limit": over_limit, "auto_adjusted": auto_adjusted}
 
     # 用新的 job_id 提交渲染（保留原 script 关联）
     render_job_id = app.uuid.uuid4().hex[:12]
