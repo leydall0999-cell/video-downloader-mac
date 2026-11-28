@@ -100,6 +100,12 @@ class RetentionConfig:
     quota_enabled: bool = False
     quota_gb: float = 20.0
 
+    # 6) 下载任务成品（2026-11-28）：与上面「媒体本体」是两套独立机制——
+    #    这一档控制 tasks.purge_expired() 把 completed 任务降级（清工作目录）的时限。
+    #    此前写死 1 小时，用户关掉上面所有清理仍会被它删（界面关了却照删）。
+    #    单位天；<=0 视为永久保留（不降级）。默认 7 天。
+    task_days: float = 7.0
+
     # 媒体删除是否必须走回收站（强烈建议保持 True）
     media_use_trash: bool = True
 

@@ -443,6 +443,7 @@
     cleanMediaDays: $('cleanMediaDays'),
     cleanQuotaOn: $('cleanQuotaOn'),
     cleanQuotaGb: $('cleanQuotaGb'),
+    cleanTaskDays: $('cleanTaskDays'),
     cleanTrashWarn: $('cleanTrashWarn'),
     cleanSave: $('cleanSave'),
     cleanScan: $('cleanScan'),
@@ -21350,6 +21351,7 @@ el.dwVidPlayer.hidden = true;
     el.cleanMediaDays.value = cfg.media_days ?? 30;
     el.cleanQuotaOn.checked = !!cfg.quota_enabled;
     el.cleanQuotaGb.value = cfg.quota_gb ?? 20;
+    if (el.cleanTaskDays) el.cleanTaskDays.value = cfg.task_days ?? 7;
     applyTrashLock();
   };
 
@@ -21366,6 +21368,8 @@ el.dwVidPlayer.hidden = true;
     media_days: Number(el.cleanMediaDays.value) || 30,
     quota_enabled: el.cleanQuotaOn.checked,
     quota_gb: Number(el.cleanQuotaGb.value) || 20,
+    // 0 = 永久保留；不能用 || 7 兜底（会把用户明确填的 0 变成 7）
+    task_days: el.cleanTaskDays ? Math.max(0, Number(el.cleanTaskDays.value) || 0) : 7,
   });
 
   const paintUsage = (usage) => {

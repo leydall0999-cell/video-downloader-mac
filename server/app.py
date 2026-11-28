@@ -2568,7 +2568,15 @@ def _commentary_run_http(job_id: str, src_path: str, vertical: bool, voice: str,
 async def _cleanup_loop() -> None:
     while True:
         await asyncio.sleep(CLEANUP_INTERVAL_SECONDS)
-        demoted = store.purge_expired()
+        # 🔴 2026-11-28 统一清理：任务成品 TTL 从「时效自动清理」面板读取，
+        # 不再写死 1 小时（此前用户关掉面板所有开关，文件仍被这条独立规则删掉）。
+        # task_days <= 0 = 永久保留 → 传超大 TTL（100 年），等价于不降级。
+        try:
+            _task_days = float(retention_store.get().task_days)
+        except Exception:
+            _task_days = 7.0
+        _task_ttl = int(_task_days * 86400) if _task_days > 0 else 100 * 365 * 86400
+        demoted = store.purge_expired(ttl=_task_ttl)
         if demoted:
             # B5：完成任务到期不再是整条删除，而是降级为历史条目（文件清掉、记录保留）
             logger.info("已将 %s 个到期完成任务转为历史条目（文件已清理）", demoted)
@@ -3841,6 +3849,8 @@ class RetentionConfigRequest(BaseModel):
     media_days: float | None = Field(default=None, ge=1, le=3650)
     quota_enabled: bool | None = None
     quota_gb: float | None = Field(default=None, ge=1, le=100000)
+    # 下载任务成品保留天数（2026-11-28）：0=永久；与媒体清理独立
+    task_days: float | None = Field(default=None, ge=0, le=3650)
     media_use_trash: bool | None = None
 
 class RetentionRunRequest(BaseModel):

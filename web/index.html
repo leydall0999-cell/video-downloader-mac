@@ -4287,6 +4287,11 @@
         <label class="clean-days" data-page-node-id="bu7HvchasmpE4yrND9ADTO">上限 <input type="number" id="cleanQuotaGb" class="adv-input" min="1" max="100000" step="1" value="20" data-page-node-id="MF8OHpRqUNxJVWdnIW0Mgs"> GB</label>
         <p class="clean-hint" data-page-node-id="ukNZXaoYFRVTeWHGnFnVgg">⚠️ 超出后按「最旧优先」移入回收站，直到降回上限以内。</p>
       </div>
+      <div class="clean-rule clean-rule-danger">
+        <label class="clean-switch"><span>下载任务成品（独立于媒体库）</span></label>
+        <label class="clean-days">保留 <input type="number" id="cleanTaskDays" class="adv-input" min="0" max="3650" step="1" value="7"> 天 <span class="clean-hint-inline">0 = 永久保留</span></label>
+        <p class="clean-hint">⚠️ 到期后任务卡片会变成「成品已清理」（文件移入回收站、记录保留）。此前写死 1 小时、不受上面开关控制——现在归这一条管。</p>
+      </div>
     </div>
 
     <p class="clean-trash-warn" id="cleanTrashWarn" hidden data-page-node-id="7JwG51irZ2m2uJFZbt3d85">⚠️ 当前系统没有可用的回收站通道，「媒体文件」与「容量上限」两档已锁定 —— 不允许直接硬删你的资产。</p>
