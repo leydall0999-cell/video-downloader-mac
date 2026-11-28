@@ -592,6 +592,10 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
 .task-list { list-style: none; margin: .7rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .7rem; }
 .task { border: 1px solid var(--line); border-radius: var(--radius-md); padding: .85rem; background: #fcfcff; }
 .task-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .7rem; }
+/* 批量另存勾选框：只占一个小方块，视觉上不抢标题；[hidden] 时彻底不占位 */
+.task-pick { display: inline-flex; align-items: center; flex: 0 0 auto; margin-top: .15rem; cursor: pointer; }
+.task-pick[hidden] { display: none; }
+.task-pick input { width: 16px; height: 16px; cursor: pointer; accent-color: var(--accent, #ff3b7f); }
 .task-title-box { display: flex; flex-direction: column; min-width: 0; }
 .task-title {
   font-weight: 600; font-size: .92rem; overflow: hidden; text-overflow: ellipsis;

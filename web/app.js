@@ -171,6 +171,8 @@
     hideToDesktopBtn: $('hideToDesktopBtn'),
     tasksPanel: $('tasksPanel'),
     taskList: $('taskList'),
+    batchSaveBtn: $('batchSaveBtn'),
+    batchSaveCount: $('batchSaveCount'),
     badge: $('engineBadge'),
     engineBadge: $('engineBadge'),
     template: $('taskTemplate'),
@@ -2107,6 +2109,8 @@
     const refs = {
       root: node,
       fallbackTitle: meta.title,
+      pickWrap: node.querySelector('[data-pick-wrap]'),
+      pick: node.querySelector('[data-pick]'),
       title: node.querySelector('[data-title]'),
       platform: node.querySelector('[data-platform]'),
       quality: node.querySelector('[data-quality]'),
@@ -2144,6 +2148,12 @@
       extractSave: node.querySelector('[data-extract-save]'),
       extractRetry: node.querySelector('[data-extract-retry]'),
     };
+    // 批量另存：勾选变化 → 更新选中集合与工具条计数
+    if (refs.pick) {
+      refs.pick.addEventListener('change', () => {
+        _syncTaskPick(taskId, refs.pick.checked, refs);
+      });
+    }
     refs.cancel.addEventListener('click', async () => {
       // 2026-11-17：取消加乐观反馈——后端已就地落终态，但 SSE/轮询最多 1.5s 才刷新，
       // 先把按钮切到「取消中…」并禁用，避免用户觉得「点了没反应」；失败再回滚。
@@ -2568,6 +2578,86 @@
     });
   }
 
+  // ===== 批量另存（2026-11-28）：勾选多个已完成任务 → 选一个文件夹 → 按原文件名批量写入 =====
+  const _taskPicks = new Map();   // task_id -> { name, isDir, refs }
+
+  function _syncTaskPick(taskId, checked, refs) {
+    if (checked) {
+      _taskPicks.set(taskId, {
+        name: (refs && refs._pickName) || '',
+        isDir: !!(refs && refs._pickDir),
+        refs: refs || null,
+      });
+    } else {
+      _taskPicks.delete(taskId);
+    }
+    _updateBatchBar();
+  }
+
+  function _updateBatchBar() {
+    const btn = el.batchSaveBtn;
+    if (!btn) return;
+    const n = _taskPicks.size;
+    btn.hidden = n === 0;
+    if (el.batchSaveCount) el.batchSaveCount.textContent = `(${n})`;
+  }
+
+  function initBatchSaveBar() {
+    const btn = el.batchSaveBtn;
+    if (!btn || btn.dataset.bound) return;
+    btn.dataset.bound = '1';
+    btn.addEventListener('click', async () => {
+      const api = window.pywebview && window.pywebview.api;
+      if (!api || typeof api.save_task_files_to_folder !== 'function') {
+        showToast('当前版本不支持批量另存，请更新应用');
+        return;
+      }
+      if (btn.dataset.saving === '1') return;
+      const ids = Array.from(_taskPicks.keys());
+      if (!ids.length) { showToast('请先勾选要保存的任务'); return; }
+      const names = ids.map(id => {
+        const pick = _taskPicks.get(id) || {};
+        // 图文任务的成品是文件夹，后端 /file 会就地打包成 zip ⇒ 建议名必须带 .zip
+        let n = pick.name || '下载文件';
+        if (pick.isDir && !/\.zip$/i.test(n)) n = n.replace(/\.zip$/i, '') + '.zip';
+        return n;
+      });
+      btn.dataset.saving = '1';
+      const old = btn.textContent;
+      btn.textContent = '正在保存…';
+      btn.disabled = true;
+      try {
+        const raw = await api.save_task_files_to_folder(
+          ids, names, deviceId(), authBearerToken());
+        let res = {};
+        try { res = typeof raw === 'string' ? JSON.parse(raw) : (raw || {}); }
+        catch (_) { showToast('批量保存返回异常：' + String(raw).slice(0, 120), 8000); return; }
+        if (res.cancelled) {
+          showToast('已取消批量另存');
+        } else {
+          const okN = (res.ok || []).length;
+          const failN = (res.failed || []).length;
+          if (failN) {
+            const first = (res.failed[0] && res.failed[0].error) || '未知错误';
+            showToast(`批量另存：成功 ${okN} 个，失败 ${failN} 个（首个原因：${first}）`, 10000);
+          } else if (okN) {
+            const folder = (res.ok[0] || '').replace(/\/[^/]*$/, '');
+            showToast(`✅ 已把 ${okN} 个文件存到：${folder}`, 10000);
+            _taskPicks.clear();
+            document.querySelectorAll('[data-pick]').forEach(cb => { cb.checked = false; });
+            _updateBatchBar();
+          }
+        }
+      } catch (err) {
+        showToast('批量保存失败：' + ((err && err.message) || err), 8000);
+      } finally {
+        btn.dataset.saving = '';
+        btn.textContent = old;
+        btn.disabled = false;
+      }
+    });
+  }
+
   const paintTask = (refs, task, autoSave) => {    const active = ACTIVE_STATES.includes(task.status);
     refs.title.textContent = task.title || refs.fallbackTitle || '解析中…';
     refs.platform.textContent = task.platform;
@@ -2736,6 +2826,10 @@
       refs.save.hidden = true;
       refs.saveHint.hidden = true;
       refs.convertWrap.hidden = true;
+      if (refs.pickWrap) {
+        refs.pickWrap.hidden = true;
+        if (refs.pick && refs.pick.checked) _syncTaskPick(task.task_id, false, refs);
+      }
       return;
     }
     if (task.file_expired) {
@@ -2758,6 +2852,16 @@
       return;
     }
     refs.save.hidden = false;
+    // 批量另存：桌面版 + 有成品的任务才给勾选框（浏览器版无原生批量写盘能力）
+    if (refs.pickWrap) {
+      refs.pickWrap.hidden = !isDesktopShell();
+      if (refs.pickWrap.hidden && refs.pick && refs.pick.checked) {
+        refs.pick.checked = false;
+        _syncTaskPick(task.task_id, false, refs);
+      }
+      refs._pickName = task.filename || '';
+      refs._pickDir = !!task.is_directory;
+    }
     refs.save.setAttribute('download', task.filename || '');
     // 另存面板预填的文件名：每次重绘都刷新（重试后文件名会变），
     // 桥接回调读 dataset 而不是捕获闭包里的旧 task 对象。
@@ -11041,6 +11145,7 @@ el.dwVidPlayer.hidden = true;
       const tr = trackers.get(taskId);     // 停掉该任务的 SSE/轮询
       if (tr) { tr.source?.close(); clearInterval(tr.timer); trackers.delete(taskId); }
       await request(`/api/tasks/${taskId}`, { method: 'DELETE' }, refs.base || '');
+      if (typeof _taskPicks !== 'undefined') _syncTaskPick(taskId, false, refs);  // 批量另存选中态
       refs.root.remove();                // 从 DOM 移除
       // 保留在 _deletingIds 约 10 秒，覆盖可能的延迟轮询
       setTimeout(() => _deletingIds.delete(taskId), 10000);
@@ -19685,6 +19790,7 @@ el.dwVidPlayer.hidden = true;
   el.batchConcurrency.addEventListener('input', () => { el.batchConcVal.textContent = el.batchConcurrency.value; });
   el.cancelAllBtn.addEventListener('click', cancelAll);
   el.openFolderBtn.addEventListener('click', openDownloadFolder);
+  initBatchSaveBar();   // 批量另存工具条（桌面版勾选任务后可用）
   el.downloadBtn.addEventListener('click', handleDownload);
   // 在线观看：经后端 /api/stream/proxy 代理（带 Referer 绕开防盗链，原生 HLS 播放）
   el.watchBtn.addEventListener('click', () => openWatch({ url: el.watchBtn.dataset.url }));

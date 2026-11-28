@@ -698,6 +698,7 @@
       <span data-page-node-id="bDxGsaan2mIjTrtEdddZhq">下载任务</span>
       <span class="queue-bar" id="queueBar" data-page-node-id="dz3c0bgr2kN5JVm8bcZGG7">暂无任务</span>
       <button type="button" class="btn btn-ghost btn-sm" id="openFolderBtn" title="在 Finder 中打开下载目录" data-page-node-id="Rx4f4tEfOoIjcolJRrDGvV">📂 下载目录</button>
+      <button type="button" class="btn btn-accent btn-sm" id="batchSaveBtn" hidden title="把勾选的任务批量另存到一个文件夹">⬇ 批量另存 <span id="batchSaveCount">(0)</span></button>
       <button type="button" class="btn btn-ghost btn-sm" id="cancelAllBtn" hidden data-page-node-id="0wLUnbIoFGihgb3RHMwT82">全部取消</button>
     </div>
     <ul class="task-list" id="taskList" data-page-node-id="r1cWJXclnGPtjY708UvVvS"></ul>
@@ -4144,6 +4145,9 @@
 <template id="taskTemplate" data-page-node-id="rQeEg9mREAJlshjwUpiU0v">
   <li class="task" data-task data-page-node-id="OyogRPse7de0JinPCqDvLG">
     <div class="task-head" data-page-node-id="GfWTX7gCYDM0hQ12fUbitb">
+      <label class="task-pick" data-pick-wrap hidden title="勾选后可批量另存">
+        <input type="checkbox" data-pick aria-label="选中此任务以便批量另存" />
+      </label>
       <div class="task-title-box" data-page-node-id="OZH0J2GWX93HpDIMvQ12qL">
         <span class="task-title" data-title data-page-node-id="4a46MpBfhHrbJHVg5XoNC5">准备中…</span>
         <span class="task-sub" data-page-node-id="WsZBnasUAxwqF0gGtdCo73"><span data-platform data-page-node-id="ebxjS8sNKZa15Q5Kuposu3"></span> · <span data-quality data-page-node-id="UBy2FknTTJ2CPysOwO7kSl"></span></span>

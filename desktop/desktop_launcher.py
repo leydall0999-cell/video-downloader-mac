@@ -871,6 +871,32 @@ def _choose_save_path(prompt: str, suggested: str, log_path: str = "") -> str:
     return _choose_save_path_via_osascript(prompt, suggested, log_path)
 
 
+def _choose_dir_with_prompt(prompt: str) -> str:
+    """弹系统「选择文件夹」面板（提示语可指定），返回绝对路径；取消/失败返回空串。
+
+    2026-11-28 批量另存用：choose_folder()/choose_extension_dir() 的提示语都写死成
+    别的功能（剪映草稿/扩展目录），直接复用会让用户以为点错。这里独立一条，
+    与它们同源（osascript 子进程，绝不进 Tk 主线程 ⇒ 不触发 NSWindow SIGTRAP），
+    Windows 走原生 SHBrowseForFolder。
+    """
+    if sys.platform == "win32":
+        return _windows_choose_folder(prompt)
+    if sys.platform != "darwin":
+        return ""
+    try:
+        import subprocess as _sp
+        safe = str(prompt or "请选择文件夹").replace('"', '').replace("\\", "")
+        script = f'POSIX path of (choose folder with prompt "{safe}")'
+        p = _sp.run(["osascript", "-e", script], capture_output=True, timeout=300)
+        if p.returncode == 0:
+            out = p.stdout.decode("utf-8", "replace").strip()
+            if out and not out.startswith("execution error"):
+                return out.rstrip("/")
+    except Exception:
+        pass
+    return ""
+
+
 def _download_url_to_path(url: str, dest: str, *, headers: dict | None = None,
                           timeout=(10, 600)) -> str:
     """把 url 流式下载写入 dest，返回最终写入的绝对路径字符串。
@@ -1602,6 +1628,95 @@ class VdlApi:
             return f"ERROR: {exc}"
         _log(f"saved -> {saved}")
         return saved
+
+    def save_task_files_to_folder(self, task_ids, names=None,
+                                  device: str = "", token: str = "") -> str:
+        """把多个下载任务的成品批量另存到**同一个文件夹**（原生桥，2026-11-28）。
+
+        与 save_task_file 的区别：那个是单文件弹一次「另存为」面板；这个是
+        **只弹一次「选择文件夹」面板**，然后把选中的 N 个任务成品按各自原文件名
+        写进去 —— 用户一次下一堆视频要统一归档时，不必一个个弹窗选位置。
+
+        参数：
+          task_ids: 任务 id 字符串数组（前端从勾选的卡片收集）
+          names:    对应的建议文件名数组（与 task_ids 等长；缺省用 task_id）
+          device/token: 后端归属校验，与 save_task_file 同
+        返回 JSON 字符串：{"ok":[绝对路径...], "failed":[{"id":..,"error":..}], "cancelled":bool}
+        （pywebview 桥接只稳传基本类型，故用 JSON 字符串而非 list/dict）
+        """
+        import re as _re
+        import json as _json
+        import urllib.parse as _urlparse
+        import datetime as _dt
+        from pathlib import Path
+
+        def _log(msg: str) -> None:
+            try:
+                with open("/tmp/vdl_batch_save.log", "a") as f:
+                    f.write(f"[{_dt.datetime.now().isoformat()}] {msg}\n")
+            except Exception:
+                pass
+
+        def _result(ok, failed, cancelled=False):
+            return _json.dumps({"ok": ok, "failed": failed, "cancelled": cancelled},
+                               ensure_ascii=False)
+
+        try:
+            ids = [str(x).strip() for x in (task_ids or []) if str(x or "").strip()]
+        except Exception:
+            ids = []
+        if not ids:
+            return _result([], [], cancelled=False)
+        # 白名单校验：任务 id 只可能是 hex 短串，堵住拼进 URL 路径的口子
+        bad = [x for x in ids if not _re.fullmatch(r"[A-Za-z0-9_-]{4,64}", x)]
+        if bad:
+            return _result([], [{"id": x, "error": "无效的任务编号"} for x in bad])
+
+        try:
+            name_list = [str(x) for x in (names or [])]
+        except Exception:
+            name_list = []
+
+        # 只弹一次文件夹面板
+        try:
+            folder = _choose_dir_with_prompt(f"选择文件夹，把选中的 {len(ids)} 个文件存进去")
+        except Exception as exc:
+            _log(f"choose-dir exception: {exc!r}")
+            folder = ""
+        if not folder:
+            return _result([], [], cancelled=True)
+
+        dest_dir = Path(folder).expanduser()
+        try:
+            dest_dir.mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            return _result([], [{"id": "*", "error": f"无法写入所选文件夹：{exc}"}])
+
+        headers = {}
+        if device:
+            headers["X-Device-Id"] = str(device)
+        if token:
+            headers["Authorization"] = "Bearer " + str(token)
+        dev_q = ("&device=" + _urlparse.quote(str(device))) if device else ""
+
+        ok_paths, failed = [], []
+        for i, tid in enumerate(ids):
+            raw = name_list[i] if i < len(name_list) else ""
+            suggested = _re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(raw or "")).strip(" .")
+            if not suggested:
+                suggested = f"下载文件_{tid}"
+            if len(suggested) > 120:
+                stem, dot, suf = suggested.rpartition(".")
+                suggested = (stem[:110] + dot + suf) if dot else suggested[:120]
+            url = f"http://{HOST}:{PORT}/api/tasks/{tid}/file?download=1{dev_q}"
+            try:
+                saved = _download_url_to_path(url, str(dest_dir / suggested), headers=headers)
+                ok_paths.append(saved)
+            except Exception as exc:
+                _log(f"task {tid} failed: {exc!r}")
+                failed.append({"id": tid, "error": str(exc)[:200]})
+        _log(f"batch done: ok={len(ok_paths)} failed={len(failed)} folder={folder}")
+        return _result(ok_paths, failed)
 
     def save_doc_file(self, job_id: str, kind: str, suggested_name: str = "",
                       device: str = "", token: str = "") -> str:
