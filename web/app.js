@@ -726,6 +726,12 @@
     comHoldSec: $('comHoldSec'),
     comStampOn: $('comStampOn'),
     comLookFoldHint: $('comLookFoldHint'),
+    // 片头人物大字（2026-11-29）：开头 N 秒叠「人物背后大字」
+    comNameCardOn: $('comNameCardOn'),
+    comNameCardName: $('comNameCardName'),
+    comNameCardFont: $('comNameCardFont'),
+    comNameCardDur: $('comNameCardDur'),
+    comNameCardHint: $('comNameCardHint'),
     comFileInput: $('comFileInput'),
     comFileBtn: $('comFileBtn'),
     comFileStatus: $('comFileStatus'),
@@ -12490,6 +12496,20 @@ el.dwVidPlayer.hidden = true;
       const holdSec = el.comHoldSec ? (parseInt(el.comHoldSec.value, 10) || 0) : 0;
       if (holdSec >= 4) spec += `!hold=${holdSec}`;
       if (el.comStampOn && el.comStampOn.checked) spec += '!stamp=1';
+      // 片头人物大字（2026-11-29）：base64(JSON {n,f,d})，只走 render Form（crop_ratio 无限长），
+      // script-only 那条限长 32 不承载；未勾或没填人名＝不拼参数，保持老行为。
+      if (el.comNameCardOn && el.comNameCardOn.checked) {
+        const ncName = ((el.comNameCardName && el.comNameCardName.value) || '').trim();
+        if (ncName) {
+          const ncCfg = {
+            n: ncName.slice(0, 12),
+            f: (el.comNameCardFont && el.comNameCardFont.value) || 'noto_serif_black',
+            d: Math.max(1, Math.min(8, parseFloat((el.comNameCardDur && el.comNameCardDur.value) || 3) || 3)),
+          };
+          const ncB64 = comB64EncodeUnicode(JSON.stringify(ncCfg));
+          if (ncB64) spec += `!namecard=${ncB64}`;
+        }
+      }
       // 缩短成片时长（分钟）：>0 时下发 !dur=，管线剪掉空镜/停顿与没被解说的长段中段
       // （解说与片尾保留，不做结尾截断）；0=不拼，保持模板原有行为。仅 render 阶段带
       // （Form 无限长，script-only 的 crop_ratio 限长 32，仍只发 comGetAspect()）。

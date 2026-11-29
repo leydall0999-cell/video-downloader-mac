@@ -287,7 +287,7 @@ fi
 # 指向尚未上传完成的包的清单（patch_url 404 / zip 半截）。
 # ssh/scp 一律 BatchMode=yes：key 不可用时**立即报错**，而不是退化成密码提示静默空等。
 echo "▶ 上传到 $VPS_HOST:$VPS_DIR"
-SSH_OPTS="-o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=15"
+SSH_OPTS="-o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=6"
 ssh -n $SSH_OPTS "$VPS_HOST" "mkdir -p '$VPS_DIR'"
 
 # 大包优先用 rsync 续传：断管后重跑只补差额，不必从头再传 400+MB。

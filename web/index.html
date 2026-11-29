@@ -3696,6 +3696,40 @@
         </div>
       </details>
 
+      <!-- 组 4f：片头人物大字（2026-11-29）：成片开头 N 秒叠「人物背后大字」。
+           三层合成：背景原片 + 金色人名 + 本地 AI 抠出的人物（人挡字，纵向错觉），两端渐隐。 -->
+      <details class="com-fold-card" id="comNameCardFold">
+        <summary class="com-fold-head">
+          <span class="com-fold-title">🎴 片头人物大字</span>
+          <span class="com-fold-hint" id="comNameCardHint">未启用</span>
+        </summary>
+        <div class="com-opts">
+          <label class="com-checkbox-row">
+            <input id="comNameCardOn" type="checkbox" />
+            <span>开头叠加「人物背后大字」（人物挡住金字，形成纵深错觉）</span>
+          </label>
+          <div class="com-opt-row">
+            <input id="comNameCardName" type="text" class="adv-input" maxlength="12"
+                   placeholder="人物名，如：东北张作霖" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="com-opt-row">
+            <select id="comNameCardFont" class="adv-input">
+              <option value="noto_serif_black" selected>思源宋黑 · 厚重碑刻感</option>
+              <option value="noto_sans_black">思源黑体 · 硬朗大气</option>
+              <option value="mashanzheng">马善政 · 毛笔书法</option>
+              <option value="longcang">龙藏 · 行草飘逸</option>
+              <option value="zcool_qingke">站酷黄油 · 设计感</option>
+            </select>
+          </div>
+          <div class="com-opt-row">
+            <span>显示</span>
+            <input id="comNameCardDur" type="number" class="adv-input" min="1" max="8" step="0.5" value="3" style="width:88px;" />
+            <span>秒（渐入渐出，只出现一次）</span>
+          </div>
+          <span class="com-retain-note">只在成片最开头显示一次。人物用本地 AI 抠像逐帧抠出、压在金字之上，所以脸会挡住字；字体均为开源可商用字体。</span>
+        </div>
+      </details>
+
       <!-- 组 5：导出剪映草稿 -->
       <details class="com-fold-card" id="comExportFold">
         <summary class="com-fold-head">
