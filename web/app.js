@@ -12506,8 +12506,13 @@ el.dwVidPlayer.hidden = true;
             f: (el.comNameCardFont && el.comNameCardFont.value) || 'noto_serif_black',
             d: Math.max(1, Math.min(8, parseFloat((el.comNameCardDur && el.comNameCardDur.value) || 3) || 3)),
           };
+          // 片头取自第几秒（0/留空 = 自动挑「最激烈且有主角级人脸」的镜头）
+          const ncAt = parseFloat((el.comNameCardAt && el.comNameCardAt.value) || 0) || 0;
+          if (ncAt > 0) ncCfg.at = Math.min(7200, ncAt);
           const ncB64 = comB64EncodeUnicode(JSON.stringify(ncCfg));
           if (ncB64) spec += `!namecard=${ncB64}`;
+          // 审核模式：只导出候选图（总览九宫格）供人在 app 外挑，先不压字
+          if (el.comNameCardReview && el.comNameCardReview.checked) spec += '!nccand=1';
         }
       }
       // 缩短成片时长（分钟）：>0 时下发 !dur=，管线剪掉空镜/停顿与没被解说的长段中段

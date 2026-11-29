@@ -12,7 +12,7 @@
   // styles.css 缓存击穿：与 app.js 同机制（dev 用时间戳、打包用构建戳），
   // 否则 WKWebView 会缓存旧 CSS，导致改样式后界面不更新。放在 head 同步写入避免闪烁。
   (function () {
-    var fp = '__BUILD_FP__';
+    var fp = '261129021604';
     var isBuild = (fp && fp.indexOf('__BUILD_FP__') === -1);
     var v = isBuild ? fp : ('dev' + Date.now());
     document.write('<link rel="stylesheet" href="styles.css?v=' + encodeURIComponent(v) + '">');
@@ -3726,7 +3726,17 @@
             <input id="comNameCardDur" type="number" class="adv-input" min="1" max="8" step="0.5" value="3" style="width:88px;" />
             <span>秒（渐入渐出，只出现一次）</span>
           </div>
-          <span class="com-retain-note">只在成片最开头显示一次。人物用本地 AI 抠像逐帧抠出、压在金字之上，所以脸会挡住字；字体均为开源可商用字体。</span>
+          <div class="com-opt-row">
+            <span>取自第</span>
+            <input id="comNameCardAt" type="number" class="adv-input" min="0" step="1"
+                   placeholder="自动" style="width:96px;" />
+            <span>秒（留空=自动挑「画面最激烈且有主角级人脸」的镜头）</span>
+          </div>
+          <label class="com-checkbox-row">
+            <input id="comNameCardReview" type="checkbox" />
+            <span>先只出候选、不压字（我在总览图里挑好再压）</span>
+          </label>
+          <span class="com-retain-note">只在成片最开头显示一次。人物用本地 AI 抠像逐帧抠出、压在金字之上，所以脸会挡住字；多人镜头自动改成「字压人物前面」；字体均为开源可商用字体。</span>
         </div>
       </details>
 
@@ -5086,7 +5096,7 @@
   // 前端未做版本化，浏览器/WKWebView 易缓存旧 app.js 导致修复不生效。
   // 构建时由 build_mac.sh 把占位符替换为本次构建戳；开发模式（占位符未被替换）回退到时间戳，保证改动立即生效。
   (function () {
-    var fp = '__BUILD_FP__';
+    var fp = '261129021604';
     var isDesktopBuild = (fp && fp.indexOf('__BUILD_FP__') === -1);
     var v = isDesktopBuild ? fp : ('dev' + Date.now());
     var s = document.createElement('script');
