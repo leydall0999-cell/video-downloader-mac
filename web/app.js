@@ -15179,6 +15179,11 @@ el.dwVidPlayer.hidden = true;
   };
   el.comGenerateScript.addEventListener('click', comStartScriptGeneration);
   if (el.comRegenScript) el.comRegenScript.addEventListener('click', comStartScriptGeneration);
+  // 说话语气面板：「按当前语气重新生成脚本」。语气/风格强度是生成文案期的参数，只有走
+  // script-only 重写 script.json 才改文案；点「生成成片」是 --edit-only 吃旧脚本、文案不变。
+  // 绑定放在 comStartScriptGeneration 定义之后，避免初始化早期引用到未声明的 const（TDZ 历史事故）。
+  const comToneRegenBtn = document.getElementById('comToneRegenScript');
+  if (comToneRegenBtn) comToneRegenBtn.addEventListener('click', comStartScriptGeneration);
 
   /** 收起审核面板（2026-09-18 用户：「解说词页面没有退出按钮」）。
    *  只收起、不丢脚本：currentScriptJobId 留着，提示行的「📄 继续审核」可原样打开同一份，
