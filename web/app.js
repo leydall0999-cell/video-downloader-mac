@@ -22543,6 +22543,32 @@ el.dwVidPlayer.hidden = true;
     el.authHeaderBtn.title = '已登录，点击查看账号详情';
     el.authHeaderBtn.classList.add('is-logged');
   }
+  // === 会员积分实时刷新（2026-11-30 热更）===
+  // 超管在云端赠送积分后，/api/member/status 读的是本地账本，而本地同步云端被节流 30 分钟；
+  // 只有 /api/cloud/sync 是无节流的强同步。所以切前台/打开会员中心强制 sync，
+  // 平时 30s 只刷新本地状态（不打云端，避免频繁 heartbeat）。
+  let _memberRefreshing = false;
+  async function refreshMemberState(forceCloud = false) {
+    if (_memberRefreshing) return;
+    _memberRefreshing = true;
+    try {
+      if (forceCloud && authToken()) {
+        await request('/api/cloud/sync', { method: 'POST' });
+      }
+      await renderMemberStatus();
+      if (el.profileView && !el.profileView.hidden) await loadProfile();
+    } catch (_) {
+      // 静默：离线/未登录时不影响任何功能
+    } finally {
+      _memberRefreshing = false;
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && authToken()) refreshMemberState(true);
+  });
+  window.addEventListener('focus', () => { if (authToken()) refreshMemberState(true); });
+  setInterval(() => { if (authToken()) refreshMemberState(false); }, 30000);
+
   async function renderAccount() {
     const tok = authToken();
     _renderAuthHeader();
@@ -23750,7 +23776,8 @@ el.dwVidPlayer.hidden = true;
     try { el.memberModal.showModal(); } catch (_) { el.memberModal.setAttribute('open', ''); }
     switchMemberTab('dl');
     if (el.memberActMsg) el.memberActMsg.hidden = true;
-    await Promise.all([renderMemberStatus(), renderMemberPlans(), renderCloudAccount()]);
+    // 打开会员中心时强制同步云端，超管刚赠送的积分立刻可见（原来只刷本地旧值）
+    await Promise.all([refreshMemberState(true), renderMemberPlans(), renderCloudAccount()]);
   }
   if (el.sTabMember) el.sTabMember.addEventListener('click', openMemberCenter);
   // 跨文件挂载点（2026-10-02）：桌面壳的「媒体嗅探」面板在 web/js/desktop-app.js，
