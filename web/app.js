@@ -18279,8 +18279,8 @@ el.dwVidPlayer.hidden = true;
       '<input type="checkbox" id="comRandOn"><span>降低重复检测（改视频指纹）</span></label>' +
       '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #2a2f3a;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:12px;color:var(--text);white-space:nowrap;">' +
-      '<span>整片分辨率缩放</span><span id="comResVal">100%（不改）</span></div>' +
-      '<input type="range" id="comResScale" min="80" max="100" step="1" value="100" style="width:100%;">' +
+      '<span>整片分辨率缩放</span><span id="comResVal">98%</span></div>' +
+      '<input type="range" id="comResScale" min="80" max="100" step="1" value="98" style="width:100%;">' +
       '<div style="font-size:11px;color:#6b7280;line-height:1.45;">' +
       '等比缩放不裁画面</div></div>' +
       '<div class="com-rand-adv" style="display:none;margin-top:8px;">' +
@@ -18290,17 +18290,17 @@ el.dwVidPlayer.hidden = true;
       '<label><input type="radio" name="comRandMode" value="medium"> 中</label>' +
       '<label><input type="radio" name="comRandMode" value="strong"> 强</label></div>' +
       '<div style="margin-bottom:6px;">' +
-      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>加噪点</span><span id="comRandNoiseVal">0</span></div>' +
-      '<input type="range" id="comRandNoise" min="0" max="30" step="1" value="0" style="width:100%;"></div>' +
+      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>加噪点</span><span id="comRandNoiseVal">1</span></div>' +
+      '<input type="range" id="comRandNoise" min="0" max="30" step="1" value="1" style="width:100%;"></div>' +
       '<div style="margin-bottom:6px;">' +
-      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>色彩滤镜</span><span id="comRandFilterVal">0.00</span></div>' +
-      '<input type="range" id="comRandFilter" min="0" max="1" step="0.05" value="0" style="width:100%;"></div>' +
+      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>色彩滤镜</span><span id="comRandFilterVal">0.05</span></div>' +
+      '<input type="range" id="comRandFilter" min="0" max="1" step="0.05" value="0.05" style="width:100%;"></div>' +
       '<div style="margin-bottom:6px;">' +
-      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>变速</span><span id="comRandSpeedVal">1.00×</span></div>' +
-      '<input type="range" id="comRandSpeed" min="0.5" max="1.5" step="0.01" value="1" style="width:100%;"></div>' +
+      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>变速</span><span id="comRandSpeedVal">1.02×</span></div>' +
+      '<input type="range" id="comRandSpeed" min="0.5" max="1.5" step="0.01" value="1.02" style="width:100%;"></div>' +
       '<div style="margin-bottom:6px;">' +
-      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>音频变调（半音）</span><span id="comRandPitchVal">0.30</span></div>' +
-      '<input type="range" id="comRandPitch" min="0" max="0.5" step="0.05" value="0.3" style="width:100%;"></div>' +
+      '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>音频变调（半音）</span><span id="comRandPitchVal">0.05</span></div>' +
+      '<input type="range" id="comRandPitch" min="0" max="0.5" step="0.05" value="0.05" style="width:100%;"></div>' +
       '<hr style="border:none;border-top:1px dashed #2a2f3a;margin:10px 0;">' +
       '<div style="font-size:12px;color:#8a8f99;margin-bottom:4px;">水印（防盗 + 改指纹，可选）</div>' +
       '<label class="com-rand-row" style="display:flex;align-items:center;gap:6px;font-size:12px;color:#c7ccd6;cursor:pointer;margin-bottom:6px;">' +
