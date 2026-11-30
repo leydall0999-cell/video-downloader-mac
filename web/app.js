@@ -13979,6 +13979,7 @@ el.dwVidPlayer.hidden = true;
     suspense:    'zh-CN-YunjianNeural',   // 悬疑：沉稳男声（低沉神秘）
     healing:     'zh-CN-XiaoxiaoNeural',  // 治愈：温柔女声
     sarcastic:   'zh-CN-YunyangNeural',   // 毒舌：新闻腔男声（犀利冷幽默）
+    roast:       'zh-CN-YunxiaNeural',    // 吐槽：青年男声（轻松调侃、观众视角）
     short_drama: 'zh-CN-YunxiaNeural',    // 短剧解说（方式）：青年男声（节奏明快）
     movie:       'zh-CN-YunjianNeural',   // 影视深度（方式）：沉稳男声（厚重有分析感）
     viewpoint:   'zh-CN-YunjianNeural',   // 聊观点（方式）：沉稳男声（笃定、有判断感）
@@ -14159,13 +14160,13 @@ el.dwVidPlayer.hidden = true;
   };
 
   // ── 解说风格 = 说话语气 × 解说方式（两个正交维度，2026-11-18 重构）──────────────
-  //  语气 tone  ：怎么「说」——搞笑/严肃/霸道/愤青/悬疑/治愈/毒舌
+  //  语气 tone  ：怎么「说」——搞笑/严肃/霸道/愤青/悬疑/治愈/毒舌/吐槽
   //  方式 mode  ：整篇文案怎么「组织」——常规解说/短剧解说/影视深度/聊观点
   //  两者独立可选、自由组合；传给后端的 style 拼成 "tone|mode"，后端 llm_script.py
   //  用 _split_style() 拆开后分别生效（避免改冻结在 PYZ 里的 server/*.py，无需打包）。
   const TONE_LABELS = {
     none: '默认语气', funny: '搞笑', serious: '严肃', domineering: '霸道',
-    angry: '愤青', suspense: '悬疑', healing: '治愈', sarcastic: '毒舌',
+    angry: '愤青', suspense: '悬疑', healing: '治愈', sarcastic: '毒舌', roast: '吐槽',
   };
   const MODE_LABELS = {
     none: '常规解说', short_drama: '短剧解说', movie: '影视赏析', viewpoint: '聊观点',
@@ -17674,6 +17675,7 @@ el.dwVidPlayer.hidden = true;
       options: [
         ['none', '默认'], ['funny', '搞笑'], ['serious', '严肃'], ['domineering', '霸道'],
         ['angry', '愤青'], ['suspense', '悬疑'], ['healing', '治愈'], ['sarcastic', '毒舌'],
+        ['roast', '吐槽'],
       ],
     },
     comNarrationMode: {
