@@ -12459,6 +12459,11 @@ el.dwVidPlayer.hidden = true;
       if (filter > 0) suffix += `!filter=${filter.toFixed(2)}`;
       if (Math.abs(speed - 1.0) > 0.001) suffix += `!speed=${speed.toFixed(3)}`;
       if (Math.abs(pitch) > 0.001) suffix += `!pitch=${pitch.toFixed(2)}`;
+      // 整片分辨率缩放：2026-11-30 起跟其余四项一致——**勾了「降低重复检测」才生效**，
+      // 不再挂在 withExtra 里无条件下发（否则每条片子都被悄悄缩到 98%）。
+      const resElIn = document.getElementById('comResScale');
+      const resIn = resElIn ? (parseInt(resElIn.value, 10) || 100) : 100;
+      if (resIn >= 80 && resIn < 100) suffix += `!res=${resIn}`;
       // 水印：仅当用户勾选「叠加水印」时构造 wmcfg（后端：有文字→渲染文字；有 logo→用 logo；都无→静态默认）
       const wmOnEl = document.getElementById('comRandWmOn');
       if (wmOnEl && wmOnEl.checked) {
@@ -12476,12 +12481,9 @@ el.dwVidPlayer.hidden = true;
     }
     let spec = base + suffix;
     if (withExtra) {
-      const resEl = document.getElementById('comResScale');
       const fontEl = document.getElementById('comBarFont');
-      const res = resEl ? (parseInt(resEl.value, 10) || 100) : 100;
       const font = fontEl ? String(fontEl.value || '').trim() : '';
-      // 100% = 不改分辨率，不拼参数，保持老行为；80~99% = 整片等比缩小去指纹
-      if (res >= 80 && res < 100) spec += `!res=${res}`;
+      // 分辨率缩放已挪进「降低重复检测」勾选分支（上面），这里不再无条件拼 !res。
       if (font) spec += `!font=${font}`;
       // 平台合规·原片占比上限（2026-11-23）：只走 render（Form 无限长）。
       // 超出的部分管线把整段画面换成原创卡、旁白不动；0=不限制。
