@@ -3133,7 +3133,27 @@
           </details>
         </div>
       <!-- v2 十二轮：按语义分组，每组各自一张折叠卡（用户：「按之前的分类，每组折起来，不是折到一起」） -->
-      <!-- 组 1：解说参数（解说类型 / 高光 / 画幅 / 引擎） -->
+      <!-- 组 0：解说方式（整篇文案怎么组织）——纲，放在观点数量/讲解深度等目参数之前；
+           选「聊观点」会锁定讲解深度，故必须先于深度控件出现。2026-12-01 上移。 -->
+      <details class="com-fold-card com-style-fold" id="comNarrationModeFold" data-page-node-id="comNarrationModeFold">
+        <summary class="com-fold-head" data-page-node-id="comNarrationModeFoldHead">
+          <span class="com-fold-title" data-page-node-id="comNarrationModeFoldTitle">🧭 解说方式</span>
+          <span class="com-fold-hint" id="comModeFoldHint" data-page-node-id="comModeFoldHint">常规解说</span>
+        </summary>
+        <div class="com-opts com-style-section" data-page-node-id="comNarrationModeFoldBody">
+          <div class="com-opt-block com-opt-block-full" data-com-select="comNarrationMode" data-com-select-inline>
+            <div class="com-opt-title">整篇文案怎么组织</div>
+            <div class="com-opt-row com-opt-row-styles">
+              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="none" checked /><span><b>常规解说</b></span></label>
+              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="short_drama" /><span>短剧解说</span></label>
+              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="movie" /><span>影视赏析</span></label>
+              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="viewpoint" /><span>聊观点</span></label>
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <!-- 组 1：解说参数（剪辑模板 / 观点数量 / 讲解深度 / 高光 / 画幅 / 引擎） -->
       <details class="com-fold-card" id="comOptsFold">
         <summary class="com-fold-head">
           <span class="com-fold-title">🎬 解说参数</span>
@@ -3261,24 +3281,6 @@
         </div>
       </div>
 
-        </div>
-      </details>
-
-      <details class="com-fold-card com-style-fold" id="comNarrationModeFold" data-page-node-id="comNarrationModeFold">
-        <summary class="com-fold-head" data-page-node-id="comNarrationModeFoldHead">
-          <span class="com-fold-title" data-page-node-id="comNarrationModeFoldTitle">🧭 解说方式</span>
-          <span class="com-fold-hint" id="comModeFoldHint" data-page-node-id="comModeFoldHint">常规解说</span>
-        </summary>
-        <div class="com-opts com-style-section" data-page-node-id="comNarrationModeFoldBody">
-          <div class="com-opt-block com-opt-block-full" data-com-select="comNarrationMode" data-com-select-inline>
-            <div class="com-opt-title">整篇文案怎么组织</div>
-            <div class="com-opt-row com-opt-row-styles">
-              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="none" checked /><span><b>常规解说</b></span></label>
-              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="short_drama" /><span>短剧解说</span></label>
-              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="movie" /><span>影视赏析</span></label>
-              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="viewpoint" /><span>聊观点</span></label>
-            </div>
-          </div>
         </div>
       </details>
 
