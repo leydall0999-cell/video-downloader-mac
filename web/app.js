@@ -14271,15 +14271,19 @@ el.dwVidPlayer.hidden = true;
       el.comScriptVoice.value = v;
     }
     const hint = document.getElementById('comStyleHint');
-    if (hint) {
-      const parts = [];
-      if (t !== 'none') parts.push(TONE_LABELS[t] || t);
-      if (m !== 'none') parts.push(MODE_LABELS[m] || m);
-      if (!parts.length) {
-        hint.textContent = '默认语气 ＋ 常规解说：音色由下方「全局配音」决定。';
-      } else {
-        hint.textContent = `「${parts.join(' ＋ ')}」已联动音色：${comVoiceLabel(v)}（可在下方「全局配音」手动改）。`;
-      }
+    const parts = [];
+    if (t !== 'none') parts.push(TONE_LABELS[t] || t);
+    if (m !== 'none') parts.push(MODE_LABELS[m] || m);
+    const voiceLine = parts.length
+      ? `「${parts.join(' ＋ ')}」已联动音色：${comVoiceLabel(v)}（可在下方「全局配音」手动改）。`
+      : '默认语气 ＋ 常规解说：音色由下方「全局配音」决定。';
+    if (hint) hint.textContent = voiceLine;
+    // 2026-12-01：说明文字改成悬停提示后，动态的「联动音色」一行也要写进 tooltip，
+    // 否则收起说明后用户再也看不到当前音色联动结果。
+    const tipHost = document.getElementById('comStyleIntensityLabel');
+    if (tipHost) {
+      tipHost.setAttribute('data-tip',
+        `弱 → 强（默认 65）；调低更克制自然，调高风格表现力更强。\n${voiceLine}\n改语气/强度后要重新生成脚本才会生效；只点生成成片不会改文案。`);
     }
     comSyncStyleFoldHint();  // 折叠卡摘要跟着变（收起状态下也能看到当前选择）
   };
@@ -18058,14 +18062,15 @@ el.dwVidPlayer.hidden = true;
   };
   if (!window.__comHoverTipBound) {
     window.__comHoverTipBound = true;
-    document.addEventListener('mouseover', (e) => {
-      const t = e.target.closest && e.target.closest('[data-tip]');
-      if (!t) return;
+    let _tipDelayTimer = null;
+    let _tipShownOn = null;
+    const _tipShow = (t) => {
       const txt = t.getAttribute('data-tip');
       if (!txt) return;
       const tip = comTipEnsure();
       tip.textContent = txt;
       tip.classList.add('is-on');
+      _tipShownOn = t;
       const r = t.getBoundingClientRect();
       // 先显示再量尺寸；优先放选项右侧，右边放不下就翻到左侧，垂直居中对齐选项
       const tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -18076,12 +18081,36 @@ el.dwVidPlayer.hidden = true;
       if (top + th > window.innerHeight - 8) top = window.innerHeight - th - 8;
       tip.style.left = Math.round(left) + 'px';
       tip.style.top = Math.round(top) + 'px';
+    };
+    const _tipHide = () => {
+      if (_tipDelayTimer) { clearTimeout(_tipDelayTimer); _tipDelayTimer = null; }
+      _tipShownOn = null;
+      const tip = document.getElementById('comHoverTip');
+      if (tip) tip.classList.remove('is-on');
+    };
+    document.addEventListener('mouseover', (e) => {
+      const t = e.target.closest && e.target.closest('[data-tip]');
+      if (!t) return;
+      if (_tipShownOn === t) return;              // 同一元素上移动不重复触发
+      const txt = t.getAttribute('data-tip');
+      if (!txt) return;
+      // data-tip-delay：鼠标需停留该毫秒数才显示（未设=立即显示，保持既有行为）
+      const delay = parseInt(t.getAttribute('data-tip-delay') || '0', 10) || 0;
+      if (_tipDelayTimer) { clearTimeout(_tipDelayTimer); _tipDelayTimer = null; }
+      if (delay > 0) {
+        _tipDelayTimer = setTimeout(() => { _tipDelayTimer = null; _tipShow(t); }, delay);
+      } else {
+        _tipShow(t);
+      }
     });
     document.addEventListener('mouseout', (e) => {
       const t = e.target.closest && e.target.closest('[data-tip]');
       if (!t) return;
-      const tip = document.getElementById('comHoverTip');
-      if (tip) tip.classList.remove('is-on');
+      // 还在延迟等待期（尚未显示）也要取消
+      if (_tipShownOn !== t && _tipDelayTimer) {
+        clearTimeout(_tipDelayTimer); _tipDelayTimer = null; return;
+      }
+      _tipHide();
     });
   }
 

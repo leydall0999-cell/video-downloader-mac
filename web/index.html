@@ -3553,16 +3553,17 @@
           </div>
           <div class="com-fold-card com-style-card" data-page-node-id="comStyleIntensityWrap">
             <div class="com-style-card-head">
-              <label class="com-fold-title" for="comStyleIntensity" data-page-node-id="comStyleIntensityLabel">🎚 风格强度</label>
-              <input type="range" id="comStyleIntensity" class="com-style-range" min="0" max="100" value="65" step="5" title="默认 65：口吻鲜明但不夸张，全片保持一致调性；调低更克制自然，调高风格表现力更强" data-page-node-id="comStyleIntensity" />
+              <label class="com-fold-title" for="comStyleIntensity" id="comStyleIntensityLabel" data-page-node-id="comStyleIntensityLabel" data-tip-delay="2000" data-tip="弱 → 强（默认 65）；调低更克制自然，调高风格表现力更强。&#10;默认语气 ＋ 常规解说：音色由下方「全局配音」决定。&#10;改语气/强度后要重新生成脚本才会生效；只点生成成片不会改文案。">🎚 风格强度</label>
+              <input type="range" id="comStyleIntensity" class="com-style-range" min="0" max="100" value="65" step="5" data-page-node-id="comStyleIntensity" />
               <span class="com-style-val" id="comStyleIntensityVal" data-page-node-id="comStyleIntensityVal">65</span>
             </div>
-            <p class="com-style-note" data-page-node-id="comStyleIntensityHint">弱 → 强（默认 65）；调低更克制自然</p>
+            <!-- 2026-12-01 用户：「解释文字改为悬停在风格强度 2 秒显示」——下面三行说明已收进标题的悬停提示，
+                 DOM 保留（JS 动态写 #comStyleHint 的联动音色文案），但视觉上隐藏。 -->
+            <p class="com-style-note" id="comStyleNote" hidden data-page-node-id="comStyleIntensityHint">弱 → 强（默认 65）；调低更克制自然</p>
           </div>
-          <p class="com-style-hint" id="comStyleHint" data-page-node-id="dCUvaY0nB7rEDAZ0uBfsG9">默认语气：音色由下方「全局配音」决定。</p>
+          <p class="com-style-hint" id="comStyleHint" hidden data-page-node-id="dCUvaY0nB7rEDAZ0uBfsG9">默认语气：音色由下方「全局配音」决定。</p>
           <div class="com-style-hint" style="display:flex; align-items:center; gap:.5rem; flex-wrap:wrap;" data-page-node-id="comToneRegenRow">
-            <span style="flex:1 1 180px;">改语气/强度后要重新生成脚本才会生效；只点生成成片不会改文案</span>
-            <button type="button" class="btn btn-sm btn-ghost" id="comToneRegenScript" data-page-node-id="comToneRegenScript">按当前语气重新生成脚本</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="comToneRegenScript" data-page-node-id="comToneRegenScript" title="改语气/强度后要重新生成脚本才会生效；只点生成成片不会改文案">按当前语气重新生成脚本</button>
           </div>
         </div>
       </details>
