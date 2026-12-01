@@ -107,7 +107,10 @@ for sub in Resources Frameworks; do
   IDX="$APP/Contents/$sub/web/index.html"
   [ -f "$IDX" ] || continue
   perl -0pi -e "s{var fp = '__BUILD_FP__';}{var fp = '$BUILD_STAMP';}g" "$IDX"
-  perl -0pi -e "s{<span id=\"buildTag\" class=\"build-tag\">.*?</span>}{<span id=\"buildTag\" class=\"build-tag\">$BUILD_INFO</span>}" "$IDX" 2>/dev/null || true
+  # 2026-12-01 修：原来写死 `<span id="buildTag" class="build-tag">`，但真实节点还带
+  # data-page-node-id 等属性 ⇒ 正则匹配不上，热更后页脚构建标签一直是空的（静默失败）。
+  # 改成「保留开标签的所有属性 + 只换正文」，用捕获组 \$1/\$2。
+  perl -0pi -e "s{(<span id=\"buildTag\"[^>]*>).*?(</span>)}{\$1$BUILD_INFO\$2}g" "$IDX" 2>/dev/null || true
 done
 # build_version.txt 必须每次变化：自动接管逻辑靠它判断"本进程是新版"，不变会拒绝接管旧实例
 echo "$BUILD_INFO #$BUILD_STAMP" > "$APP/Contents/Resources/build_version.txt"
