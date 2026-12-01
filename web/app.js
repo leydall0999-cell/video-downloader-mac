@@ -18271,6 +18271,9 @@ el.dwVidPlayer.hidden = true;
     };
     window.addEventListener('resize', _reposition, { passive: true });
     document.addEventListener('scroll', _reposition, { capture: true, passive: true });
+    // 2026-12-01：解说方式从内联胶囊改成下拉后，初始值「常规解说」必须显示出来，
+    // 而不是栏名「解说方式」。它本来就有默认选中项，等价于用户已选，故初始就置 dirty。
+    if (key === 'comNarrationMode' && block.querySelector('input:checked')) dirty = true;
     syncUI();
   };
 
