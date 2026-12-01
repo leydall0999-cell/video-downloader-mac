@@ -17677,6 +17677,7 @@ el.dwVidPlayer.hidden = true;
     comTone: {
       kind: 'radio',
       title: '说话语气',
+      alwaysTitle: true,   // 2026-12-01 收起时始终显示栏名
       hide: '.com-opt-row-styles',
       options: [
         ['none', '默认'], ['funny', '搞笑'], ['serious', '严肃'], ['domineering', '霸道'],
