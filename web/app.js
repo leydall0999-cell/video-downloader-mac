@@ -17704,7 +17704,10 @@ el.dwVidPlayer.hidden = true;
     comTone: {
       kind: 'radio',
       title: '说话语气',
-      alwaysTitle: true,   // 2026-12-01 收起时始终显示栏名
+      // 🔴 2026-12-02 用户「我选择了霸道，收起应该也显示霸道」：这里**不能**用 alwaysTitle
+      //（那会让收起后永远显示栏名，选什么都被吃掉）。改成 valueWhenSet：选了非默认项就回显该项，
+      // 只有默认项（none＝默认）才显示栏名「说话语气」。
+      valueWhenSet: true,
       hide: '.com-opt-row-styles',
       options: [
         ['none', '默认'], ['funny', '搞笑'], ['serious', '严肃'], ['domineering', '霸道'],
@@ -18272,7 +18275,15 @@ el.dwVidPlayer.hidden = true;
       // 成片生成完成后 reset() 恢复标题 + 默认值。
       // 🔴 2026-12-01：def.alwaysTitle=true 的下拉（剪辑模板/解说方式）收起时始终显示栏名，
       // 不随选择变成当前值——用户明确要求「编辑/展开前显示栏名」，避免栏位名被值顶掉。
-      const _showTitle = def.alwaysTitle || !dirty;
+      // 🔴 2026-12-02：def.valueWhenSet=true 的下拉（说话语气）反过来——**选中的只要不是默认项
+      // 就回显该值**（收起后要能看见「霸道」），只有默认项才显示栏名。
+      // 与 alwaysTitle 的分工：alwaysTitle＝永远栏名；valueWhenSet＝按「是否默认值」判。
+      // ⚠️ 这里刻意不用 dirty 判：dirty 只记「本次会话点过没」，刷新后值仍是上次选的但 dirty=false
+      // ⇒ 会重新退回栏名，用户会报「选了还是不显示」。
+      let _showTitle;
+      if (def.alwaysTitle) _showTitle = true;
+      else if (def.valueWhenSet) _showTitle = (cur === defaultVal);
+      else _showTitle = !dirty;
       label.textContent = _showTitle ? (def.title || '') : (optionTextMap.get(cur) || def.title || '');
       panel.querySelectorAll('.com-mode-dropdown-option').forEach((b) => {
         b.classList.toggle('is-selected', b.getAttribute('data-value') === cur);
