@@ -62,8 +62,15 @@ ok(!/原创信息卡隔断\+剧情重排/.test(tplBlock),
 // 「观点数量」控件：默认 5、范围 2-10，且已接线到下发与显隐逻辑。
 const vcInput = (html.match(/<input[^>]*id="comViewpointCount"[^>]*>/) || [])[0];
 ok(!!vcInput, 'index.html 缺少 #comViewpointCount 观点数量输入框');
-ok(!!vcInput && /value="5"/.test(vcInput) && /min="2"/.test(vcInput) && /max="10"/.test(vcInput),
-  '观点数量默认值/范围应为 5 / 2-10');
+// 2026-12-02：用户要求框里不再预填数字、只留占位文字「输入观点数量」。
+// 因此这里不再死要求 value="5"，改为「显式 5 或 占位文字」二选一，
+// 同时把默认值 5 与范围 2-10 锁到 JS 兜底上（空值/越界值都不该下发非法数）。
+ok(/min="2"/.test(vcInput) && /max="10"/.test(vcInput),
+  '观点数量范围应为 2-10');
+ok(/value="5"/.test(vcInput) || /placeholder="输入观点数量"/.test(vcInput),
+  '观点数量既没有默认值 5、也没有占位文字 —— 用户会看到空框不知道填什么');
+ok(/Number\.isFinite\(raw\)\s*\?\s*Math\.min\(10,\s*Math\.max\(2,\s*raw\)\)\s*:\s*5/.test(appJs),
+  'app.js 里观点数量的范围兜底/默认 5 被改动（空值与越界值都不该原样下发）');
 ok(/viewpoint_count/.test(appJs) && /comViewpointCountRow/.test(appJs),
   'app.js 未接线 viewpoint_count 下发或显隐逻辑');
 
