@@ -4354,6 +4354,27 @@ details[open].com-vol-card > .com-vol-card-head::after { content: "▾"; }
 .com-fold-card[open] > .com-fold-head::after { content: "▾"; }
 .com-fold-card .com-fold-title { font-size: .84rem; font-weight: 700; color: var(--text); white-space: nowrap; }
 .com-fold-card .com-fold-hint { flex: 1 1 auto; min-width: 0; font-size: .68rem; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 2026-12-01 解说参数卡内的轻量折叠行（解说方式）：收起只显一行「标题 + 当前值」，
+   点开铺四个胶囊。比外层 .com-fold-card 更淡更紧凑，避免「卡套卡」太重。 */
+.com-inline-fold {
+  border: 1px solid color-mix(in srgb, var(--accent) 14%, var(--line));
+  background: transparent;
+  border-radius: var(--radius-sm);
+  margin-bottom: .4rem; min-width: 0;
+}
+.com-inline-fold > .com-inline-fold-head {
+  display: flex; align-items: center; gap: .4rem;
+  padding: .28rem .55rem; cursor: pointer; list-style: none; user-select: none;
+}
+.com-inline-fold > .com-inline-fold-head::-webkit-details-marker { display: none; }
+.com-inline-fold > .com-inline-fold-head::after {
+  content: "▸"; margin-left: auto; flex: none;
+  font-size: .78rem; color: var(--text-mute);
+}
+.com-inline-fold[open] > .com-inline-fold-head::after { content: "▾"; }
+.com-inline-fold .com-fold-title { font-size: .8rem; font-weight: 700; color: var(--accent); white-space: nowrap; }
+.com-inline-fold .com-fold-hint { flex: 1 1 auto; min-width: 0; font-size: .72rem; color: var(--text-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.com-inline-fold-body { padding: .2rem .55rem .5rem; }
 /* 2026-09-17 晚（用户：「这边 tab 再矮一点，往上走」）：
    右栏折叠卡改**标题一行 + 摘要独占第二行（整卡宽）**：摘要用 `flex: 1 1 100%` 强制换行，
    而不是靠 flex-wrap 碰运气（窄栏换行 / 宽栏挤一行，卡高忽高忽低）——也避免 grid 轨道在

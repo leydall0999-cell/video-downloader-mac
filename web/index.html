@@ -3165,10 +3165,16 @@
           </div>
         </div>
       </div>
-      <!-- 解说方式：整篇文案怎么组织（纲，必须在讲解深度之前——聊观点会锁定深度） -->
-      <div class="com-row com-row-narration">
+      <!-- 解说方式：整篇文案怎么组织（纲，必须在讲解深度之前——聊观点会锁定深度）。
+           2026-12-01 做成卡内轻量折叠：收起只显一行「解说方式 · 当前值」，点开才铺四个胶囊。
+           当前值由 comModeFoldHint 实时回显（app.js comSyncStyleFoldHint）。 -->
+      <details class="com-inline-fold" id="comNarrationModeFold">
+        <summary class="com-inline-fold-head">
+          <span class="com-fold-title">🧭 解说方式</span>
+          <span class="com-fold-hint" id="comModeFoldHint">常规解说</span>
+        </summary>
+        <div class="com-inline-fold-body">
           <div class="com-opt-block com-opt-block-full" data-com-select="comNarrationMode" data-com-select-inline>
-            <div class="com-opt-title">🧭 解说方式 · 整篇文案怎么组织</div>
             <div class="com-opt-row com-opt-row-styles">
               <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="none" checked /><span><b>常规解说</b></span></label>
               <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="short_drama" /><span>短剧解说</span></label>
@@ -3176,7 +3182,8 @@
               <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="viewpoint" /><span>聊观点</span></label>
             </div>
           </div>
-      </div>
+        </div>
+      </details>
 
       <!-- 重构叙事二创专属（2026-11-27）：一集电视剧拆几个差异化观点，每个观点独立成一条 4-5 分钟视频。
            默认 5，范围 2-10；只在 template=reconstruct 时显示（见 app.js applyComSelectEnabled）。 -->
