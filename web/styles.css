@@ -3943,6 +3943,10 @@ html.theme-dark .com-hover-tip {
 .com-vol-ctrl input[type="range"] { flex: 1 1 auto; min-width: 52px; accent-color: var(--accent, #2563eb); height: 4px; }
 .com-vol-val { flex: 0 0 auto; min-width: 58px; text-align: right; font-size: .78rem; color: var(--accent, #2563eb); font-variant-numeric: tabular-nums; font-weight: 600; }
 .com-vol-off { font-size: .74rem; color: var(--text-mute); display: flex; align-items: center; gap: .3rem; cursor: pointer; }
+/* 2026-12-01 响度标准化行：滑杆 + 「关闭」复选框并排一行（滑杆占满剩余宽度、复选框不换行）。 */
+.com-vol-slider-line { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.com-vol-slider-line > input[type="range"] { flex: 1 1 auto; min-width: 0; }
+.com-vol-slider-line > .com-vol-off { flex: 0 0 auto; white-space: nowrap; margin-top: 0; }
 .com-vol-hint { font-size: .72rem; color: var(--text-mute); line-height: 1.35; }
 /* 「试听设置」格：标题 + 按钮行（自动换行防止按钮挤）+ 状态提示 */
 .com-vol-actions .com-vol-buttons {
