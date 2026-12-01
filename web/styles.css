@@ -1834,8 +1834,11 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
   color: var(--brand); border-color: var(--brand);
   background: color-mix(in srgb, var(--brand) 9%, transparent);
 }
-/* 2026-12-01 观点数量行：与其它下拉同款——标题隐藏、数字框撑满整行。
-   说明文字靠 data-tip 悬停框本身显示（不再放问号按钮）。 */
+/* 2026-12-01 观点数量行：标题「观点数量」显示在框外上方（其它下拉标题仍隐藏），
+   数字框撑满整行；说明文字靠 data-tip 悬停框本身显示（不再放问号按钮）。 */
+.com-col-right .com-opts#comOpts .com-vp-count-cell > .com-opt-title {
+  display: block !important; margin-bottom: .25rem;
+}
 .com-vp-count-wrap { display: flex; align-items: center; width: 100%; min-width: 0; }
 .com-vp-count-wrap .adv-input { flex: 1 1 auto; min-width: 0; }
 /* 标题文字包一层 span，长标题也不会把右侧按钮挤掉或换行 */
