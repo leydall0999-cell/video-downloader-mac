@@ -3593,7 +3593,7 @@
               </select>
               <input id="comViewRoleCustom" type="text" maxlength="24" placeholder="输入角色名，如：少帅" style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px;" />
             </div>
-            <p class="com-style-hint" style="margin-top:6px;">下拉里的角色来自剧情分析——先「生成脚本」一次，这里才会列出本剧角色；没有就选手填或直接在框里输入。选了角色后解说用第一人称「我是…」讲，只写他当时知道的事（天然防剧透）。</p>
+            <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comRoleTip" aria-label="解说角色说明" data-tip="下拉里的角色来自剧情分析——先「生成脚本」一次，这里才会列出本剧角色；没有就选手填或直接在框里输入。选了角色后解说用第一人称「我是…」讲，只写他当时知道的事（天然防剧透）。">?</button></div>
           </div>
         </div>
       </details>
@@ -3617,7 +3617,7 @@
             <span class="com-vol-val" id="comTargetMinVal">不缩短</span>
           </div>
           <span class="com-retain-level" id="comTargetMinLevel"></span>
-          <span class="com-retain-note">只做缩短：数值＝目标成片分钟数，上限就是起点→终点算出的整片时长，不会出现比原片更长的时间。拖到最右≈完整整片，往左越短；到剧情断点收尾，绝不切断剧情，无解说处为原片自己播放。0＝不启用，跟随剪辑模板原行为。</span>
+          <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comTargetTip" aria-label="成片时长说明" data-tip="只做缩短：数值＝目标成片分钟数，上限就是起点→终点算出的整片时长，不会出现比原片更长的时间。拖到最右≈完整整片，往左越短；到剧情断点收尾，绝不切断剧情，无解说处为原片自己播放。0＝不启用，跟随剪辑模板原行为。">?</button></div>
         </div>
       </details>
 
@@ -3652,7 +3652,7 @@
               <option value="3">1 集切 15 条（约 3 分钟/条，纪录片/动漫）</option>
             </select>
           </div>
-          <span class="com-retain-note">只在「解说段边界」切，绝不按秒硬切——每条开头都是一句完整解说。本模板下不加任何卡片，就是抖音授权剧切成几条。全片没超过上限时不拆（只出正片）。正片仍会保留，仅供预览。</span>
+          <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comSplitTip" aria-label="拆成多条说明" data-tip="只在「解说段边界」切，绝不按秒硬切——每条开头都是一句完整解说。本模板下不加任何卡片，就是抖音授权剧切成几条。全片没超过上限时不拆（只出正片）。正片仍会保留，仅供预览。">?</button></div>
         </div>
       </details>
 
@@ -3678,7 +3678,7 @@
               <option value="30">原片占比 ≤30%（原片只当配角，最稳）</option>
             </select>
           </div>
-          <span class="com-retain-note">占比按「原片时长 ÷ 成片时长」算，超出的部分把整段画面换成原创卡，旁白照念、时长不变。选 30% 时约三分之二的段落会变成图卡（这是「原片当配角」的代价，不是 bug）。观点型文案只影响新生成的稿子；已生成的老稿需要在审核面板手动改。</span>
+          <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comSafeTip" aria-label="平台合规说明" data-tip="占比按「原片时长 ÷ 成片时长」算，超出的部分把整段画面换成原创卡，旁白照念、时长不变。选 30% 时约三分之二的段落会变成图卡（这是「原片当配角」的代价，不是 bug）。观点型文案只影响新生成的稿子；已生成的老稿需要在审核面板手动改。">?</button></div>
         </div>
       </details>
 
@@ -3704,7 +3704,7 @@
             <input id="comStampOn" type="checkbox" />
             <span>左侧剧名印章角标（红章竖排剧名，按片名自动生成）</span>
           </label>
-          <span class="com-retain-note">留原声＝全片只把「最长的一处无解说空档」完整放原声，其余空档照旧压到 7 秒——就是在情绪最高点闭嘴，让原片自己喊。前提是文案在那处确实留了空档；句子写得满满当当就没有地方可留。印章取片名，最多 4 字。</span>
+          <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comLookTip" aria-label="观感增强说明" data-tip="留原声＝全片只把「最长的一处无解说空档」完整放原声，其余空档照旧压到 7 秒——就是在情绪最高点闭嘴，让原片自己喊。前提是文案在那处确实留了空档；句子写得满满当当就没有地方可留。印章取片名，最多 4 字。">?</button></div>
         </div>
       </details>
 
@@ -3748,7 +3748,7 @@
             <input id="comNameCardReview" type="checkbox" />
             <span>先只出候选、不压字（我在总览图里挑好再压）</span>
           </label>
-          <span class="com-retain-note">只在成片最开头显示一次。人物用本地 AI 抠像逐帧抠出、压在金字之上，所以脸会挡住字；多人镜头自动改成「字压人物前面」；字体均为开源可商用字体。</span>
+          <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comNameCardTip" aria-label="片头人物大字说明" data-tip="只在成片最开头显示一次。人物用本地 AI 抠像逐帧抠出、压在金字之上，所以脸会挡住字；多人镜头自动改成「字压人物前面」；字体均为开源可商用字体。">?</button></div>
         </div>
       </details>
 

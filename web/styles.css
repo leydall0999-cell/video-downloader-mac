@@ -1834,6 +1834,18 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
   color: var(--brand); border-color: var(--brand);
   background: color-mix(in srgb, var(--brand) 9%, transparent);
 }
+/* 2026-12-02 折叠卡头里的问号（解说角色/成片时长/拆成多条/平台合规/观感增强/片头人物大字）：
+   右栏卡头是单行 flex（标题 + 当前值摘要 + 三角），22px 的圆会挤掉摘要宽度，
+   这里收成 16px 小号；双类选择器保证稳定压过 `.com-tip-q` 的 22px，不受声明顺序影响。 */
+.com-tip-q.com-tip-q-sm {
+  width: 16px; height: 16px; font-size: 10px;
+  border-width: 1px;
+}
+/* 2026-12-02 卡内静态说明改成问号后所在的行：右对齐、贴卡片右下，
+   占位约 16px（原来是 4~6 行灰字），控件顺序不变。
+   🔴 width:100% 不能省：父级 .com-opt-block 是收缩宽度，只写 justify-content:flex-end
+   时这一行只有 16px 宽，问号会跑到左边（实测）。 */
+.com-tip-row { display: flex; justify-content: flex-end; width: 100%; margin: 0; }
 /* 2026-12-01 观点数量行：标题「观点数量」显示在框外上方（其它下拉标题仍隐藏），
    数字框撑满整行；说明文字靠 data-tip 悬停框本身显示（不再放问号按钮）。 */
 /* 2026-12-01 用户「不要了」：观点数量不再显示标题文字，只留占位框（占位文字已说明用途）。 */
