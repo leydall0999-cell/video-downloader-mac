@@ -1838,6 +1838,7 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
    数字框撑满整行；说明文字靠 data-tip 悬停框本身显示（不再放问号按钮）。 */
 .com-col-right .com-opts#comOpts .com-vp-count-cell > .com-opt-title {
   display: block !important; margin-bottom: .25rem;
+  color: var(--text-mute); font-weight: 400;
 }
 .com-vp-count-wrap { display: flex; align-items: center; width: 100%; min-width: 0; }
 .com-vp-count-wrap .adv-input { flex: 1 1 auto; min-width: 0; }
