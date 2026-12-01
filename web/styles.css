@@ -1834,6 +1834,11 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
   color: var(--brand); border-color: var(--brand);
   background: color-mix(in srgb, var(--brand) 9%, transparent);
 }
+/* 2026-12-01 观点数量行：与其它下拉同款——标题隐藏、整体一个撑满的框，
+   尾部挂问号提示。数字框 flex:1 铺满，问号固定尺寸不挡上下箭头。 */
+.com-vp-count-wrap { display: flex; align-items: center; gap: .35rem; width: 100%; min-width: 0; }
+.com-vp-count-wrap .adv-input { flex: 1 1 auto; min-width: 0; }
+.com-vp-count-q { flex: 0 0 22px; }
 /* 标题文字包一层 span，长标题也不会把右侧按钮挤掉或换行 */
 .guide-title-text { min-width: 0; overflow-wrap: anywhere; }
 /* lib-head 场景：让 h2 吃掉左侧剩余空间，右侧的按钮组与「?」才会一起靠右

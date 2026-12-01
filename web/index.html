@@ -3183,10 +3183,14 @@
 
       <!-- 重构叙事二创专属（2026-11-27）：一集电视剧拆几个差异化观点，每个观点独立成一条 4-5 分钟视频。
            默认 5，范围 2-10；只在 template=reconstruct 时显示（见 app.js applyComSelectEnabled）。 -->
-      <div class="com-opt-row" id="comViewpointCountRow" hidden>
-        <span class="com-opt-title">观点数量</span>
-        <button type="button" class="com-tip-q" aria-label="观点数量说明" data-tip="一集提炼几个观点就出几条视频：论点驱动（判断先行·导演视角·现实隐喻·深挖为什么·结尾升华），画面跨集混剪，无卡片、解说精简、原声可闻。">?</button>
-        <input type="number" id="comViewpointCount" class="adv-input" value="5" min="2" max="10" step="1" />
+      <div class="com-row com-row-1" id="comViewpointCountRow" hidden>
+        <div class="com-cell com-cell-trigger com-vp-count-cell">
+          <div class="com-opt-title">观点数量</div>
+          <div class="com-vp-count-wrap">
+            <input type="number" id="comViewpointCount" class="adv-input" value="5" min="2" max="10" step="1" />
+            <button type="button" class="com-tip-q com-vp-count-q" aria-label="观点数量说明" data-tip="一集提炼几个观点就出几条视频：论点驱动（判断先行·导演视角·现实隐喻·深挖为什么·结尾升华），画面跨集混剪，无卡片、解说精简、原声可闻。">?</button>
+          </div>
+        </div>
       </div>
       <!-- ===== 第 1 行：5 个下拉 trigger 横排 ===== -->
       <div class="com-row com-row-1" data-page-node-id="VawhqAxHpo1erBvfgcHNVF">
