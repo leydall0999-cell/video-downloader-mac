@@ -14227,14 +14227,32 @@ el.dwVidPlayer.hidden = true;
   (() => {
     const sel = document.getElementById('comViewRole');
     const custom = document.getElementById('comViewRoleCustom');
-    const sync = () => {
+    // 🔴 2026-12-01 用户要求：下拉选「不启用（第三人称）」且框里没字时，隐藏下方手填输入框；
+    // 选了具体角色 / 选了「手填」/ 框里已有内容 → 显示。避免不启用时留一个空框占位。
+    const isDisabledPick = () => { const v = (sel && sel.value) || ''; return v === '' || v === 'none'; };
+    const applyVisibility = () => {
+      if (custom) custom.hidden = isDisabledPick();
+    };
+    const syncHint = () => {
       const hint = document.getElementById('comRoleFoldHint');
       if (!hint) return;
       const v = comCurrentViewRole();
       hint.textContent = v ? ('解说角色：' + v) : '第三人称解说';
     };
-    if (sel) sel.addEventListener('change', sync);
-    if (custom) custom.addEventListener('input', sync);
+    if (sel) sel.addEventListener('change', () => {
+      // 只有「用户主动把下拉切回不启用」才清空手填内容——否则 comCurrentViewRole
+      // 会优先读残留的字，导致「不启用」实际仍带着角色（静默生效）。
+      if (isDisabledPick() && custom) custom.value = '';
+      applyVisibility();
+      syncHint();
+    });
+    if (custom) custom.addEventListener('input', () => {
+      // 打字时只更新摘要，绝不隐藏/清空（允许不选「手填」直接在框里输入）
+      if (custom.value.trim()) custom.hidden = false;
+      syncHint();
+    });
+    applyVisibility();
+    syncHint();
   })();
   /** 联动音色：方式优先、语气兜底 —— 与后端 llm_script.py 的取值顺序完全一致。 */
   const comCurrentVoice = () => {
