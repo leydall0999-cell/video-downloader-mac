@@ -17635,6 +17635,7 @@ el.dwVidPlayer.hidden = true;
     comTemplate: {
       kind: 'radio',
       title: '剪辑模板',
+      alwaysTitle: true,   // 2026-12-01 收起时始终显示栏名，不显示当前模板值
       hide: '.com-opt-row-fixed',
       // 2026-11-23 用户改：推荐标签写「哔哩」（该档＝B 站长视频形态）
       // 文案去掉括号描述（括号内容移到悬停提示，见第三项 opt[2]）。
@@ -17686,6 +17687,7 @@ el.dwVidPlayer.hidden = true;
     comNarrationMode: {
       kind: 'radio',
       title: '解说方式',
+      alwaysTitle: true,   // 2026-12-01 收起时始终显示栏名，不显示当前值
       hide: '.com-opt-row-styles',
       options: [
         ['none', '常规解说'], ['short_drama', '短剧解说'], ['movie', '影视赏析'], ['viewpoint', '聊观点'],
@@ -18215,7 +18217,10 @@ el.dwVidPlayer.hidden = true;
       const cur = comSelectRead(def, key);
       // 用户未选择时显示组名（功能标题），选择后显示具体参数；
       // 成片生成完成后 reset() 恢复标题 + 默认值。
-      label.textContent = dirty ? (optionTextMap.get(cur) || def.title || '') : (def.title || '');
+      // 🔴 2026-12-01：def.alwaysTitle=true 的下拉（剪辑模板/解说方式）收起时始终显示栏名，
+      // 不随选择变成当前值——用户明确要求「编辑/展开前显示栏名」，避免栏位名被值顶掉。
+      const _showTitle = def.alwaysTitle || !dirty;
+      label.textContent = _showTitle ? (def.title || '') : (optionTextMap.get(cur) || def.title || '');
       panel.querySelectorAll('.com-mode-dropdown-option').forEach((b) => {
         b.classList.toggle('is-selected', b.getAttribute('data-value') === cur);
       });
