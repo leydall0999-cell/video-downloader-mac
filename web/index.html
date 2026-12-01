@@ -3264,6 +3264,25 @@
         </div>
       </details>
 
+      <details class="com-fold-card com-style-fold" id="comNarrationModeFold" data-page-node-id="comNarrationModeFold">
+        <summary class="com-fold-head" data-page-node-id="comNarrationModeFoldHead">
+          <span class="com-fold-title" data-page-node-id="comNarrationModeFoldTitle">🧭 解说方式</span>
+          <span class="com-fold-hint" id="comModeFoldHint" data-page-node-id="comModeFoldHint">常规解说</span>
+        </summary>
+        <div class="com-opts com-style-section" data-page-node-id="comNarrationModeFoldBody">
+          <div class="com-opt-block com-opt-block-full" data-com-select="comNarrationMode" data-com-select-inline>
+            <div class="com-opt-title">整篇文案怎么组织</div>
+            <div class="com-opt-row com-opt-row-styles">
+              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="none" checked /><span><b>常规解说</b></span></label>
+              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="short_drama" /><span>短剧解说</span></label>
+              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="movie" /><span>影视赏析</span></label>
+              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="viewpoint" /><span>聊观点</span></label>
+            </div>
+          </div>
+        </div>
+      </details>
+
+
       <!-- 组 2：字幕样式 -->
       <details class="com-fold-card" id="comSubFold">
         <summary class="com-fold-head">
@@ -3508,7 +3527,7 @@
 
       <!-- ============ 说话语气（2026-11-18 用户：「分开，分为两个，不要放一个里面」）============
            comTone＝旁白用什么口吻说话（搞笑/严肃/霸道/愤青/悬疑/治愈/毒舌/吐槽）。
-           与下面「解说方式」是两张各自独立、可分别收起的折叠卡，互不混装。
+           与上面「解说方式」是两张各自独立、可分别收起的折叠卡，互不混装。
            默认收起；摘要实时显示「当前语气 · 强度 n」，收起时也能一眼看清。 -->
       <details class="com-fold-card com-style-fold" id="comToneFold" data-page-node-id="comToneFold">
         <summary class="com-fold-head" data-page-node-id="comToneFoldHead">
@@ -3550,24 +3569,6 @@
            comNarrationMode＝整篇文案怎么组织（常规解说/短剧解说/影视深度/聊观点）。
            与「说话语气」两个维度正交、自由组合、各自真正生效；
            data-com-select-inline＝保持内联胶囊、不下拉化。 -->
-      <details class="com-fold-card com-style-fold" id="comNarrationModeFold" data-page-node-id="comNarrationModeFold">
-        <summary class="com-fold-head" data-page-node-id="comNarrationModeFoldHead">
-          <span class="com-fold-title" data-page-node-id="comNarrationModeFoldTitle">🧭 解说方式</span>
-          <span class="com-fold-hint" id="comModeFoldHint" data-page-node-id="comModeFoldHint">常规解说</span>
-        </summary>
-        <div class="com-opts com-style-section" data-page-node-id="comNarrationModeFoldBody">
-          <div class="com-opt-block com-opt-block-full" data-com-select="comNarrationMode" data-com-select-inline>
-            <div class="com-opt-title">整篇文案怎么组织</div>
-            <div class="com-opt-row com-opt-row-styles">
-              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="none" checked /><span><b>常规解说</b></span></label>
-              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="short_drama" /><span>短剧解说</span></label>
-              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="movie" /><span>影视赏析</span></label>
-              <label class="com-mode-option"><input type="radio" name="comNarrationMode" value="viewpoint" /><span>聊观点</span></label>
-            </div>
-          </div>
-        </div>
-      </details>
-
       <!-- ============ 解说角色（2026-11-19）============
            站在某个角色立场上解说：AI 列角色给你点（方案1）为主，没抽到就手填（方案2兜底）。
            角色清单来自 Stage1 剧情分析的「人物」，由 script.json 的 roles 字段回填；
