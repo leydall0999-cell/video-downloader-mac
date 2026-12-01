@@ -18381,10 +18381,13 @@ el.dwVidPlayer.hidden = true;
       '<input type="checkbox" id="comRandOn"><span>降低重复检测（改视频指纹）</span></label>' +
       '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #2a2f3a;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:12px;color:var(--text);white-space:nowrap;">' +
-      '<span>整片分辨率缩放</span><span id="comResVal">98%</span></div>' +
+      '<span>整片分辨率缩放</span>' +
+      // 2026-12-02 用户「把解释文字改为问号放在整片分辨率缩放后面」：两段说明合并进悬停提示。
+      '<button type="button" class="com-tip-q" style="width:16px;height:16px;font-size:10px;margin-left:4px;" aria-label="分辨率缩放与降重说明" ' +
+      'data-tip="等比缩放不裁画面。改分辨率/取景/编码/metadata/音频可让平台难判搬运；音频变调 0.05~0.5 半音内几乎听不出（语速不变），却打在平台最狠的音频指纹上；加噪点、色彩滤镜、变调均随包可用，无需完整版 ffmpeg。">?</button>' +
+      '<span id="comResVal" style="margin-left:auto;">98%</span></div>' +
       '<input type="range" id="comResScale" min="80" max="100" step="1" value="98" style="width:100%;">' +
-      '<div style="font-size:11px;color:#6b7280;line-height:1.45;">' +
-      '等比缩放不裁画面</div></div>' +
+      '</div>' +
       '<div class="com-rand-adv" style="display:none;margin-top:8px;">' +
       '<div style="font-size:12px;color:#8a8f99;margin-bottom:4px;">随机强度（分辨率/取景/编码/metadata）</div>' +
       '<div style="display:flex;gap:10px;margin-bottom:8px;font-size:12px;color:#c7ccd6;">' +
@@ -18425,8 +18428,6 @@ el.dwVidPlayer.hidden = true;
       '<input type="range" id="comRandWmOp" min="0.1" max="0.8" step="0.05" value="0.35" style="width:100%;"></div>' +
       '</div></div>' +
       '</div>' +
-      '<div style="font-size:11px;color:#6b7280;line-height:1.45;">改分辨率/取景/编码/metadata/音频让平台难判搬运。' +
-      '音频变调 0.05~0.5 半音内几乎听不出（语速不变），却打在平台最狠的音频指纹上；加噪点、色彩滤镜、变调均随包可用，无需完整版 ffmpeg。</div>' +
       '</div>';
     anchor.insertAdjacentElement('afterend', panel);
     const onEl = panel.querySelector('#comRandOn');
