@@ -1818,6 +1818,22 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
   color: var(--brand); border-color: var(--brand);
   background: color-mix(in srgb, var(--brand) 14%, transparent);
 }
+/* 2026-12-01 观点数量旁的问号：纯悬停提示（data-tip 自绘浮层），
+   独立 class 不走 .howto-btn 的"点击开引导条"逻辑，避免误触发。 */
+.com-tip-q {
+  flex: 0 0 auto; margin: 0;
+  width: 22px; height: 22px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: .76rem; font-weight: 700; line-height: 1;
+  color: var(--text-mute);
+  background: transparent;
+  border: 1px solid var(--line); border-radius: 50%; cursor: help;
+  transition: color .15s, border-color .15s, background .15s;
+}
+.com-tip-q:hover {
+  color: var(--brand); border-color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 9%, transparent);
+}
 /* 标题文字包一层 span，长标题也不会把右侧按钮挤掉或换行 */
 .guide-title-text { min-width: 0; overflow-wrap: anywhere; }
 /* lib-head 场景：让 h2 吃掉左侧剩余空间，右侧的按钮组与「?」才会一起靠右
