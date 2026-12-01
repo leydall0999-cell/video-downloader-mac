@@ -17662,7 +17662,8 @@ el.dwVidPlayer.hidden = true;
     comTemplate: {
       kind: 'radio',
       title: '剪辑模板',
-      alwaysTitle: true,   // 2026-12-01 收起时始终显示栏名，不显示当前模板值
+      // 2026-12-02：原先这里是 alwaysTitle:true（收起后永远显示「剪辑模板」），
+      // 用户反馈「选了不变」，已摘掉——回显改由 syncUI 统一按「是否等于初始值」判。
       hide: '.com-opt-row-fixed',
       // 2026-11-23 用户改：推荐标签写「哔哩」（该档＝B 站长视频形态）
       // 文案去掉括号描述（括号内容移到悬停提示，见第三项 opt[2]）。
@@ -17704,10 +17705,8 @@ el.dwVidPlayer.hidden = true;
     comTone: {
       kind: 'radio',
       title: '说话语气',
-      // 🔴 2026-12-02 用户「我选择了霸道，收起应该也显示霸道」：这里**不能**用 alwaysTitle
-      //（那会让收起后永远显示栏名，选什么都被吃掉）。改成 valueWhenSet：选了非默认项就回显该项，
-      // 只有默认项（none＝默认）才显示栏名「说话语气」。
-      valueWhenSet: true,
+      // 2026-12-02 起回显走 syncUI 的统一规则（非初始值就回显该项文案），
+      // 这里不再需要 alwaysTitle / valueWhenSet 之类的开关。
       hide: '.com-opt-row-styles',
       options: [
         ['none', '默认'], ['funny', '搞笑'], ['serious', '严肃'], ['domineering', '霸道'],
@@ -17718,7 +17717,7 @@ el.dwVidPlayer.hidden = true;
     comNarrationMode: {
       kind: 'radio',
       title: '解说方式',
-      alwaysTitle: true,   // 2026-12-01 收起时始终显示栏名，不显示当前值
+      // 2026-12-02：原 alwaysTitle:true 已摘掉（同上，选了要能看见当前值）。
       hide: '.com-opt-row-styles',
       options: [
         ['none', '常规解说'], ['short_drama', '短剧解说'], ['movie', '影视赏析'], ['viewpoint', '聊观点'],
@@ -18178,6 +18177,11 @@ el.dwVidPlayer.hidden = true;
     title.insertAdjacentElement('afterend', wrap);
 
     let dirty = false;
+    // 🔴 2026-12-02 回显基准：初始化那一刻的值（HTML 默认，或已载入的保存设置）。
+    // 收起后「只要当前值 ≠ 这个基准」就回显当前选中项文案，等于基准才显示栏名。
+    // 不用 dirty 判的原因：dirty 只记「本次会话点过没」，刷新后值还在但 dirty=false
+    // ⇒ 又退回栏名，用户会再次报「选了不显示」。
+    const initVal = comSelectRead(def, key);
     // 禁用态：当前「解说类型」下这一项不参与计算时，整格灰化 + 不可点开（值原样保留）。
     let disabled = false;
     const setDisabled = (flag, reason, fixedLabel) => {
@@ -18203,7 +18207,9 @@ el.dwVidPlayer.hidden = true;
       if (disabled) label.textContent = fixedLabel || def.title || label.textContent;
       else syncUI();
     };
-    const defaultVal = def.kind === 'checkbox' ? 'off' : (def.options[0] || [''])[0];
+    // 值被程序改动时也要刷新回显（读设置 / 模板联动 / comSelectWrite 派发的 change 都会走这里），
+    // 否则触发器上的文案会停在旧值，看起来像「选了没反应」。
+    block.addEventListener('change', () => { syncUI(); });
     // ---- 展开定位（2026-09-21 修复"风格选择不了 / 拉不下去"）----
     // 面板原本常驻在 trigger 旁边（absolute），被两层东西挡住：
     //   ① 右栏 .com-right 是 overflow:auto 的滚动容器 → 面板伸出容器底部就被**裁掉**，
@@ -18273,17 +18279,10 @@ el.dwVidPlayer.hidden = true;
       const cur = comSelectRead(def, key);
       // 用户未选择时显示组名（功能标题），选择后显示具体参数；
       // 成片生成完成后 reset() 恢复标题 + 默认值。
-      // 🔴 2026-12-01：def.alwaysTitle=true 的下拉（剪辑模板/解说方式）收起时始终显示栏名，
-      // 不随选择变成当前值——用户明确要求「编辑/展开前显示栏名」，避免栏位名被值顶掉。
-      // 🔴 2026-12-02：def.valueWhenSet=true 的下拉（说话语气）反过来——**选中的只要不是默认项
-      // 就回显该值**（收起后要能看见「霸道」），只有默认项才显示栏名。
-      // 与 alwaysTitle 的分工：alwaysTitle＝永远栏名；valueWhenSet＝按「是否默认值」判。
-      // ⚠️ 这里刻意不用 dirty 判：dirty 只记「本次会话点过没」，刷新后值仍是上次选的但 dirty=false
-      // ⇒ 会重新退回栏名，用户会报「选了还是不显示」。
-      let _showTitle;
-      if (def.alwaysTitle) _showTitle = true;
-      else if (def.valueWhenSet) _showTitle = (cur === defaultVal);
-      else _showTitle = !dirty;
+      // 🔴 2026-12-02 统一规则（用户「很多也是选择了没有变」）：
+      // 收起后**当前值只要不等于初始值，就回显该项文案**；等于初始值才显示栏名。
+      // 原来三个下拉带的 alwaysTitle（永远栏名）已全部摘掉——那等于选什么都看不见。
+      const _showTitle = def.alwaysTitle ? true : (cur === initVal);
       label.textContent = _showTitle ? (def.title || '') : (optionTextMap.get(cur) || def.title || '');
       panel.querySelectorAll('.com-mode-dropdown-option').forEach((b) => {
         b.classList.toggle('is-selected', b.getAttribute('data-value') === cur);

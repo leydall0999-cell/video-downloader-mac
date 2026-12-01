@@ -3230,9 +3230,16 @@
         <div class="com-cell com-cell-trigger" data-com-select="comAspect" data-page-node-id="N5dCBd5yZWtxEOXmByPmpD">
           <div class="com-opt-title" data-page-node-id="zFJekhCVE34S39tLW1N3pO">画幅</div>
           <div class="com-opt-row" data-page-node-id="mHtiChqYPE6xfcaKXSHSfn">
+            <!-- 🔴 2026-12-02 修：这组原生单选只剩 auto/landscape/vertical 三个老值，而
+                 COM_SELECT_DEFS.comAspect 早已扩成「自动 / 16:9 / 4:3 / 1:1 / 9:16 / 自定义」六档，
+                 comSelectWrite 按 value 找单选找不到 ⇒ 选了 16:9、1:1、9:16、自定义全都不生效
+                 （下拉回显也不变，用户报「选择了没有变」）。value 必须与 def.options 逐字一致。 -->
             <label class="com-mode-option" data-page-node-id="E15RLI1aIj6GHDNpuKLu0Y"><input type="radio" name="comAspect" value="auto" checked data-page-node-id="I2FQzUA8i4itRIMBi08gV3" /><span data-page-node-id="xxU4AVXyrPBDh5Evb7Ff5S"><b data-page-node-id="R4UYT5naxULYM89jWEK6lj">自动（跟视频走）</b></span></label>
-            <label class="com-mode-option" data-page-node-id="0rHvYVrfFhgTwHnFmplCSS"><input type="radio" name="comAspect" value="landscape" data-page-node-id="ELwsK1FXLKGPpQhdtgEDnw" /><span data-page-node-id="F70RV1Ber4qM2tqR6wupft">横屏 16:9</span></label>
-            <label class="com-mode-option" data-page-node-id="yLklpiWVce3GQ9zqPg49ap"><input type="radio" name="comAspect" value="vertical" data-page-node-id="OAABOvIHIWW4waDKEFJ4xk" /><span data-page-node-id="Yw3iRLjdzVQDZgtc1L7gSw">竖屏 9:16（抖音/视频号）</span></label>
+            <label class="com-mode-option" data-page-node-id="0rHvYVrfFhgTwHnFmplCSS"><input type="radio" name="comAspect" value="16:9" data-page-node-id="ELwsK1FXLKGPpQhdtgEDnw" /><span data-page-node-id="F70RV1Ber4qM2tqR6wupft">横屏 16:9</span></label>
+            <label class="com-mode-option" data-page-node-id="aspRatio43"><input type="radio" name="comAspect" value="4:3" data-page-node-id="aspRatio43Input" /><span data-page-node-id="aspRatio43Label">4:3 传统屏</span></label>
+            <label class="com-mode-option" data-page-node-id="aspRatio11"><input type="radio" name="comAspect" value="1:1" data-page-node-id="aspRatio11Input" /><span data-page-node-id="aspRatio11Label">方形 1:1</span></label>
+            <label class="com-mode-option" data-page-node-id="yLklpiWVce3GQ9zqPg49ap"><input type="radio" name="comAspect" value="9:16" data-page-node-id="OAABOvIHIWW4waDKEFJ4xk" /><span data-page-node-id="Yw3iRLjdzVQDZgtc1L7gSw">竖屏 9:16（抖音/视频号）</span></label>
+            <label class="com-mode-option" data-page-node-id="aspRatioCustom"><input type="radio" name="comAspect" value="custom" data-page-node-id="aspRatioCustomInput" /><span data-page-node-id="aspRatioCustomLabel">自定义比例…</span></label>
           </div>
         </div>
       </div>
