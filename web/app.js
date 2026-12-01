@@ -17782,6 +17782,8 @@ el.dwVidPlayer.hidden = true;
           : (comTypeDirty ? el.comTypeBtnLabel.textContent : '讲解深度');
       }
     }
+    // 2026-12-01：解说方式切换会改讲解深度的灰化状态，同步刷新重构模板下的灰项隐藏
+    if (typeof applyReconstructHideDisabled === 'function') applyReconstructHideDisabled();
   };
   /**
    * 授权剧固定模式（2026-11-23）：template=standard 即「抖音授权剧」档。
@@ -17912,6 +17914,30 @@ el.dwVidPlayer.hidden = true;
     if (splitFold) splitFold.hidden = isReconstruct;
     if (el.comSplitOn) el.comSplitOn.disabled = isReconstruct;
     if (el.comSplitMin) el.comSplitMin.disabled = isReconstruct;
+    applyReconstructHideDisabled();
+  };
+
+  // 🔴 2026-12-01：重构叙事二创下，把所有「灰了不能选」的设置格整格隐藏；
+  // 切回其它模板自动恢复。做法是扫描 .is-disabled（灰化逻辑统一打这个 class），
+  // 不硬编码清单——以后新增灰化项也会自动被隐藏，避免界面留一堆点不动的灰控件。
+  // 只处理解说参数区（#comOptsFold 内的 .com-cell），不碰其它面板的同名 class。
+  const applyReconstructHideDisabled = () => {
+    const t = document.querySelector('input[name="comTemplate"]:checked');
+    const isReconstruct = !!t && t.getAttribute('value') === 'reconstruct';
+    const scope = document.getElementById('comOptsFold') || document;
+    scope.querySelectorAll('.com-cell').forEach((cell) => {
+      // 讲解深度的灰化 class 打在内层 .com-mode-dropdown 上，其余打在 .com-cell 自身
+      const greyed = cell.classList.contains('is-disabled')
+        || !!cell.querySelector('.com-mode-dropdown.is-disabled')
+        || !!cell.querySelector('[data-com-select].is-disabled');
+      if (isReconstruct && greyed) {
+        cell.dataset.vdlHideByTpl = '1';
+        cell.hidden = true;
+      } else if (cell.dataset.vdlHideByTpl === '1') {
+        delete cell.dataset.vdlHideByTpl;
+        cell.hidden = false;
+      }
+    });
   };
 
   const applyComSelectEnabled = () => {
