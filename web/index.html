@@ -3420,8 +3420,7 @@
                选「本地语音克隆」时下方露出「📇 我的音色」；JS 全按 id 引用，搬家零逻辑改动。 -->
           <div class="com-vol-row com-vol-row-engine" id="comTtsEngineRow">
             <div class="com-vol-item">
-              <span class="com-vol-label">配音引擎</span>
-              <select id="comTtsProvider" class="com-select" data-page-node-id="3mp9ZAEGQP307usX9ScbaA">
+              <select id="comTtsProvider" class="com-select" aria-label="配音引擎" data-page-node-id="3mp9ZAEGQP307usX9ScbaA">
                 <option value="edge" selected data-base="系统音色" data-page-node-id="6zxXakxowB9wTuIaNbcEzd">系统音色</option>
                 <option value="qwen3tts" data-base="TTS语音克隆" data-page-node-id="NcAdMKfdC1iVhJUHED8GHS">TTS语音克隆</option>
               </select>
@@ -3438,11 +3437,9 @@
                右侧「✏️ 改名」只在当前选的是克隆音色时出现，改完两处下拉同时更新。 -->
           <div class="com-vol-row com-vol-row-voice" id="comVoicePickRow">
             <div class="com-vol-item">
-              <span class="com-vol-label">音色</span>
-              <select id="comVoicePick" class="com-select" data-page-node-id="comVoicePick"></select>
+              <select id="comVoicePick" class="com-select" aria-label="音色" data-page-node-id="comVoicePick"></select>
               <button type="button" class="btn btn-sm btn-ghost" id="comVoiceNameEdit" title="给当前克隆音色改个名字，方便区分多个音色" data-page-node-id="comVoiceNameEdit" hidden>✏️ 改名</button>
             </div>
-            <span class="com-retain-note" data-page-node-id="comVoicePickHint">选「🎤 我的音色」用你录的克隆声（需先配好下方样本），其余为系统音色。</span>
           </div>
           <!-- ===== 我的音色（本地克隆源）：Qwen3-TTS 克隆真正生效的前提 =====
                2026-09-18 新增；2026-09-19 用户要求从「解说参数」卡搬进「配音与音量」（配音相关设置聚一处）。
