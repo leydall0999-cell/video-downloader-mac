@@ -16829,6 +16829,17 @@ el.dwVidPlayer.hidden = true;
     return out;
   }
 
+  /** 「预览擦除效果」的说明已收成问号（2026-12-01 用户「这里也一样」）。
+   *  动态状态文案（探测命中/未命中、自适应是否跟幕、拖动偏移反馈）仍写进隐藏的 #comFeatherHint，
+   *  并同步合并进问号的 data-tip —— 悬停问号即可看到当前真实状态：
+   *  既不占版面，也不会因为「说明被藏起来」而让用户丢掉状态反馈。 */
+  const COM_FEATHER_TIP_BASE = '勾选后在带内预览擦除结果（近似模拟，成片以渲染为准）。';
+  function comFeatherHintSet(text) {
+    if (el.comFeatherHint) el.comFeatherHint.textContent = text || '';
+    const tip = document.getElementById('comFeatherSimTip');
+    if (tip) tip.setAttribute('data-tip', COM_FEATHER_TIP_BASE + (text ? ' ' + text : ''));
+  }
+
   /** 抽帧 → 后端探测 → 回填带位置。force=true 时忽略缓存（用户点「重新探测」）。 */
   async function comFeatherDetect(force) {
     const vid = el.comPreview;
@@ -16901,11 +16912,9 @@ el.dwVidPlayer.hidden = true;
         }
         comFeatherSetState('miss', (res && res.note) || '未探测到原字幕');
       }
-      if (el.comFeatherHint) {
-        el.comFeatherHint.textContent = comFeather.found
-          ? '虚线框＝成片里会被擦除的原字幕位置；拖动可微调（改这里＝手动指定，覆盖自动探测）。'
-          : '未探测到原字幕（画面较干净或字幕不是白色）。如确有原字幕，请在此手动指定带位置后拖动微调。';
-      }
+      comFeatherHintSet(comFeather.found
+        ? '虚线框＝成片里会被擦除的原字幕位置；拖动可微调（改这里＝手动指定，覆盖自动探测）。'
+        : '未探测到原字幕（画面较干净或字幕不是白色）。如确有原字幕，请在此手动指定带位置后拖动微调。');
     } catch (err) {
       comFeather.found = false;
       comFeather.segs = [];   // 探测失败：段表也要清，免得拿上一次的带继续跟幕
@@ -16976,13 +16985,11 @@ el.dwVidPlayer.hidden = true;
     const tuneUsable = comFeather.dynamic && comFeather.tune;
     if (el.comFeatherDy) el.comFeatherDy.disabled = !tuneUsable;
     if (el.comFeatherDh) el.comFeatherDh.disabled = !tuneUsable;
-    if (el.comFeatherHint) {
-      el.comFeatherHint.textContent = comFeather.dynamic
-        ? (comFeather.segs.length
-            ? '自适应已开：预览会跟着播放头切到「这一幕」探测到的字幕位置；拖框＝给每段加偏移（自动打开「手动微调补救」），残字漏出就把带高再加一点。'
-            : '自适应已开（渲染时每个解说段单独探测）。预览还没取到逐帧结果 —— 点「重新探测」后即可在这里跟着每一幕预览。')
-        : '虚线框＝成片里会被擦除的原字幕位置；拖动可微调（改这里＝手动指定，覆盖自动探测）。';
-    }
+    comFeatherHintSet(comFeather.dynamic
+      ? (comFeather.segs.length
+          ? '自适应已开：预览会跟着播放头切到「这一幕」探测到的字幕位置；拖框＝给每段加偏移（自动打开「手动微调补救」），残字漏出就把带高再加一点。'
+          : '自适应已开（渲染时每个解说段单独探测）。预览还没取到逐帧结果 —— 点「重新探测」后即可在这里跟着每一幕预览。')
+      : '虚线框＝成片里会被擦除的原字幕位置；拖动可微调（改这里＝手动指定，覆盖自动探测）。');
     // 跟幕靠逐帧重绘驱动：tick 在「未开模拟且无跟幕」时会早退，这里补一次调度
     if (comFeather.dynamic && comFeather.segs.length && !_comFeatherRaf) {
       _comFeatherRaf = requestAnimationFrame(comFeatherTick);
@@ -17199,10 +17206,8 @@ el.dwVidPlayer.hidden = true;
         box.removeEventListener('pointerup', onUp);
         box.removeEventListener('pointercancel', onUp);
         if (dyn) {
-          if (el.comFeatherHint) {
-            el.comFeatherHint.textContent = '已按拖动量设了「带顶偏移 ' + (comFeather.dy * 100).toFixed(1)
-              + '%」：偏移叠加在每段探测出的带上，自适应仍然有效（想要更大范围直接改「带顶 ±%」）。';
-          }
+          comFeatherHintSet('已按拖动量设了「带顶偏移 ' + (comFeather.dy * 100).toFixed(1)
+            + '%」：偏移叠加在每段探测出的带上，自适应仍然有效（想要更大范围直接改「带顶 ±%」）。');
         } else {
           comFeatherMarkManual();
         }

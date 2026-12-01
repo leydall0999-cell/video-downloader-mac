@@ -4171,11 +4171,17 @@ html.theme-dark .com-hover-tip {
 }
 /* 带太薄时标签会糊住画面，直接隐藏（阈值与 app.js 的 is-tiny 判定一致） */
 .com-feather-band.is-tiny .com-feather-band-tag { display: none; }
-/* 「预览擦除效果」开关后面的说明文字（关＝只画范围框） */
+/* 「预览擦除效果」开关后面的说明文字（关＝只画范围框）
+   2026-12-01 已收成问号（.com-tip-q）＋悬停浮层，本类保留仅作历史兼容，当前无节点使用。 */
 .com-feather-note {
   font-size: .7rem; line-height: 1.5;
   color: var(--text-dim, #6b7280);
 }
+/* 2026-12-01 该行只剩「开关 + 问号」两个元素：row 默认列间距 1.1rem 会把问号推得过远，
+   单独收紧到 .4rem，让问号紧贴标签文字（其它行间距不变）。
+   🔴 必须用 .com-feather-row.com-feather-sim-row 双类：本段位于 .com-feather-row 定义之前，
+   单类选择器会被后面的 gap:.5rem 1.1rem 覆盖。 */
+.com-feather-row.com-feather-sim-row { gap: .4rem; }
 
 /* 卡片：与「字幕样式卡」同风格（强调色淡底 + 细边），整行独占 */
 /* 🔴 2026-11-03：右列本来就窄，原生 select 不肯收缩会戳穿卡片右边界（实测溢出）；

@@ -12,7 +12,7 @@
   // styles.css 缓存击穿：与 app.js 同机制（dev 用时间戳、打包用构建戳），
   // 否则 WKWebView 会缓存旧 CSS，导致改样式后界面不更新。放在 head 同步写入避免闪烁。
   (function () {
-    var fp = '261129021604';
+    var fp = '__BUILD_FP__';
     var isBuild = (fp && fp.indexOf('__BUILD_FP__') === -1);
     var v = isBuild ? fp : ('dev' + Date.now());
     document.write('<link rel="stylesheet" href="styles.css?v=' + encodeURIComponent(v) + '">');
@@ -3400,14 +3400,18 @@
                2026-09-18 三轮反馈：① 默认画出来被判"乱码"（真凶是当时带子位置偏，不是模拟本身）；
                ② 改成默认不画 ⇒ "羽化看不到预览效果"；③ 选了「高斯模糊」却什么都看不到 ⇒ "没有一点效果"。
                ⇒ 最终口径：**默认打开**（选了方式就该看到那种方式的效果），开关留给嫌它挡视线的人。 -->
-          <div class="com-feather-row" data-page-node-id="comFeatherSimRow">
+          <!-- 2026-12-01 用户「这里也一样」：说明文字收成一个问号，鼠标悬停才显示。
+               注意 #comFeatherHint 不能删——探测命中/未命中、自适应开关、拖动反馈的动态文案
+               都写在这里；改由 comFeatherHintSet() 同步写进问号的 data-tip（见 app.js），
+               元素本身用 hidden 只做数据载体，不再占版面。 -->
+          <div class="com-feather-row com-feather-sim-row" data-page-node-id="comFeatherSimRow">
             <label class="com-feather-field" data-page-node-id="comFeatherSimField">
               <input type="checkbox" id="comFeatherSim" checked data-page-node-id="comFeatherSimCheck" />
               <span class="com-feather-label" data-page-node-id="comFeatherSimLabel">预览擦除效果</span>
             </label>
-            <span class="com-feather-note" data-page-node-id="comFeatherSimNote">勾选后在带内预览擦除结果（近似模拟；未探测到时按当前带位置估算，成片以渲染为准）</span>
+            <button type="button" class="com-tip-q" id="comFeatherSimTip" data-page-node-id="comFeatherSimTip" aria-label="预览擦除效果说明" data-tip="勾选后在带内预览擦除结果（近似模拟，成片以渲染为准）。虚线框＝成片里会被擦除的原字幕位置；拖动可微调（改这里＝手动指定，覆盖自动探测）。">?</button>
           </div>
-          <p class="com-feather-hint" id="comFeatherHint" data-page-node-id="comFeatherHint">虚线框＝成片里会被擦除的原字幕位置；拖动可微调（改这里＝手动指定，覆盖自动探测）。</p>
+          <p class="com-feather-hint" id="comFeatherHint" data-page-node-id="comFeatherHint" hidden>虚线框＝成片里会被擦除的原字幕位置；拖动可微调（改这里＝手动指定，覆盖自动探测）。</p>
         </details>
 
       <!-- ===== 配音与音量整卡（合并含试听按钮；details 默认折起） ===== -->
@@ -5104,7 +5108,7 @@
   // 前端未做版本化，浏览器/WKWebView 易缓存旧 app.js 导致修复不生效。
   // 构建时由 build_mac.sh 把占位符替换为本次构建戳；开发模式（占位符未被替换）回退到时间戳，保证改动立即生效。
   (function () {
-    var fp = '261129021604';
+    var fp = '__BUILD_FP__';
     var isDesktopBuild = (fp && fp.indexOf('__BUILD_FP__') === -1);
     var v = isDesktopBuild ? fp : ('dev' + Date.now());
     var s = document.createElement('script');
