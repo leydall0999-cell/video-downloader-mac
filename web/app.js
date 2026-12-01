@@ -12531,8 +12531,13 @@ el.dwVidPlayer.hidden = true;
       }
       // 拆成多条（2026-11-23）：任意模板都可拆；非 douyin 模板后端不加卡（纯切分）。
       // 只在 render Form 下发（script-only 那条 crop_ratio 限长 32 不承载）。
+      // 🔴 2026-12-01 互斥：重构叙事二创已按「观点数量」在渲染前拆成 N 条独立视频，
+      // 若再下发 !part 会二次切条（每观点再切一刀→碎片化）。这里做数据层兜底：
+      // 即使旧状态残留勾选，reconstruct 也不下发 !part。
+      const _tplForPart = document.querySelector('input[name="comTemplate"]:checked');
+      const _isReconstructForPart = !!_tplForPart && _tplForPart.getAttribute('value') === 'reconstruct';
       const splitOnEl = document.getElementById('comSplitOn');
-      if (splitOnEl && splitOnEl.checked) {
+      if (splitOnEl && splitOnEl.checked && !_isReconstructForPart) {
         const smEl = document.getElementById('comSplitMin');
         const sm = smEl ? (parseInt(smEl.value, 10) || 8) : 8;
         spec += `!part=${sm}`;
@@ -17901,6 +17906,12 @@ el.dwVidPlayer.hidden = true;
     const isReconstruct = !!t && t.getAttribute('value') === 'reconstruct';
     if (el.comViewpointCountRow) el.comViewpointCountRow.hidden = !isReconstruct;
     if (el.comViewpointCount) el.comViewpointCount.disabled = !isReconstruct;
+    // 🔴 2026-12-01 互斥：重构叙事二创靠「观点数量」在渲染前拆条（每观点一条），
+    // 「拆成多条」是渲染后再切，两者同开会二次切条→碎片化。选重构时整组隐藏+禁用。
+    const splitFold = document.getElementById('comSplitFold');
+    if (splitFold) splitFold.hidden = isReconstruct;
+    if (el.comSplitOn) el.comSplitOn.disabled = isReconstruct;
+    if (el.comSplitMin) el.comSplitMin.disabled = isReconstruct;
   };
 
   const applyComSelectEnabled = () => {
