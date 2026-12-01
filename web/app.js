@@ -17917,20 +17917,21 @@ el.dwVidPlayer.hidden = true;
     applyReconstructHideDisabled();
   };
 
-  // 🔴 2026-12-01：重构叙事二创下，把所有「灰了不能选」的设置格整格隐藏；
-  // 切回其它模板自动恢复。做法是扫描 .is-disabled（灰化逻辑统一打这个 class），
-  // 不硬编码清单——以后新增灰化项也会自动被隐藏，避免界面留一堆点不动的灰控件。
-  // 只处理解说参数区（#comOptsFold 内的 .com-cell），不碰其它面板的同名 class。
+  // 🔴 2026-12-01：任何模板下，把所有「灰了不能选」的设置项整块隐藏；
+  // 切到能用它的模板自动恢复。做法是扫描 .is-disabled（灰化逻辑统一打这个 class），
+  // 不硬编码清单——每个模板只显示用得上的，用不上的灰项直接藏掉。
+  // 覆盖解说设置右栏(#comInspector)内的三种灰化容器：
+  //   讲解深度=内层 .com-mode-dropdown.is-disabled；
+  //   讲解深度/挑高光/开头高光的格=.com-cell / [data-com-select].is-disabled；
+  //   授权剧固定项(解说方式/角色/观点型/原片占比/缩短时长)=.com-opt-row / .com-checkbox-row.is-disabled。
   const applyReconstructHideDisabled = () => {
-    const t = document.querySelector('input[name="comTemplate"]:checked');
-    const isReconstruct = !!t && t.getAttribute('value') === 'reconstruct';
-    const scope = document.getElementById('comOptsFold') || document;
-    scope.querySelectorAll('.com-cell').forEach((cell) => {
-      // 讲解深度的灰化 class 打在内层 .com-mode-dropdown 上，其余打在 .com-cell 自身
+    const scope = document.getElementById('comInspector') || document;
+    scope.querySelectorAll('.com-cell, .com-opt-row, .com-checkbox-row').forEach((cell) => {
+      // 灰化可能打在块自身、内层下拉、或内层 label（lockPair/lockEl 打在 label 上）
       const greyed = cell.classList.contains('is-disabled')
         || !!cell.querySelector('.com-mode-dropdown.is-disabled')
-        || !!cell.querySelector('[data-com-select].is-disabled');
-      if (isReconstruct && greyed) {
+        || !!cell.querySelector('label.is-disabled, .com-mode-option.is-disabled');
+      if (greyed) {
         cell.dataset.vdlHideByTpl = '1';
         cell.hidden = true;
       } else if (cell.dataset.vdlHideByTpl === '1') {
