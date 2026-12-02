@@ -111,9 +111,11 @@ def main():
         key,
         ExtraArgs=extra,
         Config=TransferConfig(
-            multipart_threshold=64 * 1024 * 1024,
-            multipart_chunksize=64 * 1024 * 1024,
-            max_concurrency=4,
+            # 2026-11-20 实测：默认 64MB 分片 + 4 并发在大包（DMG 400MB+）上必撞
+            # SSL EOF / ConnectionClosedError；16MB + 2 并发实测 ~2.5MB/s 一次过。
+            multipart_threshold=16 * 1024 * 1024,
+            multipart_chunksize=16 * 1024 * 1024,
+            max_concurrency=2,
         ),
     )
     dt = time.time() - t0
