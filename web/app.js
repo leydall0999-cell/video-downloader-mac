@@ -14958,8 +14958,11 @@ el.dwVidPlayer.hidden = true;
     if (api && typeof api.reveal_path === 'function') {
       Promise.resolve(api.reveal_path(dir)).then((r) => {
         if (typeof r === 'string' && r.indexOf('ERROR:') === 0) {
-          // 目录不存在（这条没拆条）时的兜底提示
-          showToast('这条没有分段目录（未拆条）；路径：' + dir);
+          // 目录不存在时的兜底提示。
+          // 2026-12-02 用户看到「这条没有分段目录（未拆条）」以为没拆条：重构叙事二创是
+          // **每个观点各出一条视频**，本来就不生成「_分段」合集目录，原话容易误导。
+          showToast('没有「_分段」合集目录：重构叙事二创按观点各出一条，'
+            + '本来就不生成合集目录；成片路径：' + dir);
         }
       }).catch(() => {});
     } else {
