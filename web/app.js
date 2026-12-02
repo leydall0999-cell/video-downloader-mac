@@ -652,6 +652,7 @@
     // 「🎬 渲染完成」弹窗
     comDoneModal: $('comDoneModal'),
     comDoneClose: $('comDoneClose'),
+    comDoneTitle: $('comDoneTitle'),
     comDoneLead: $('comDoneLead'),
     comDoneName: $('comDoneName'),
     comDonePath: $('comDonePath'),
@@ -11286,6 +11287,11 @@ el.dwVidPlayer.hidden = true;
     if (!dlg) return;
     const o = opts || {};
     const where = o.folder || '';
+    // 2026-12-02 多观点批次：一次出 N 条，标题/正文与单条成片不同 → 允许调用方覆盖，
+    // 不传则完全沿用原来的单条成片文案（行为零变化）。
+    if (el.comDoneTitle) {
+      el.comDoneTitle.textContent = o.title || '🎬 解说成片已渲染完成';
+    }
     if (el.comDoneName) {
       el.comDoneName.textContent = o.name || '解说成片.mp4';
       el.comDoneName.title = o.name || '';
@@ -11307,13 +11313,13 @@ el.dwVidPlayer.hidden = true;
       }
     }
     if (el.comDoneLead) {
-      el.comDoneLead.textContent = o.savedFull
+      el.comDoneLead.textContent = o.lead || (o.savedFull
         ? '成片已生成，并已自动另存到「下载」文件夹。想放到别的位置，就到「📂 解说历史」里点「💾 保存」。'
-        : '成片已渲染完成。请到「📂 解说历史」里点「💾 保存」，把成片存到你要的文件夹。';
+        : '成片已渲染完成。请到「📂 解说历史」里点「💾 保存」，把成片存到你要的文件夹。');
     }
     if (el.comDoneNote) {
-      el.comDoneNote.innerHTML = '解说历史里的成片存在 App 自己的成片归档目录，'
-        + '<b>不一定在你平时放视频的文件夹</b>；要放进自己的文件夹，就点那条的「💾 保存」。';
+      el.comDoneNote.innerHTML = o.note || ('解说历史里的成片存在 App 自己的成片归档目录，'
+        + '<b>不一定在你平时放视频的文件夹</b>；要放进自己的文件夹，就点那条的「💾 保存」。');
     }
     if (typeof dlg.showModal === 'function') { if (!dlg.open) dlg.showModal(); }
     else dlg.setAttribute('open', '');
@@ -13566,30 +13572,96 @@ el.dwVidPlayer.hidden = true;
       // 返回 viewpoints=[{job_id,viewpoint}...]，主 job 停在 rendering_series 不会 completed。
       // 这里轮询所有子 job，全部完成后一次性提示（成片各自进解说历史）。
       if (_rr.viewpoints && _rr.viewpoints.length) {
-        const kids = _rr.viewpoints.map(v => v.job_id);
-        el.comStatus.hidden = false;
-        el.comStatus.textContent = `已拆成 ${kids.length} 个观点，正在并行渲染 ${kids.length} 条视频…`;
-        let _done = 0, _failed = 0;
-        const _checkOne = (kid) => new Promise((resolve) => {
+        // 🔴 2026-12-02 用户：「现在好了也没提示做完了？只能在解说完成里面看时间」。
+        //    旧实现的两个致命点：① 完成句写进状态行后**才**调 loadCommentary()，那一行
+        //    立刻被重置隐藏，等于零提示；② loadCommentary() 先清掉 currentScriptJobId，
+        //    后面 `if (currentScriptJobId)` 恒假 →「📄 继续审核」入口也没露出来。
+        //    这里整段重做：边轮询边报进度，全部结束后按「刷新列表 → 恢复任务号 → 写完成态
+        //    → toast → 模态窗」的正确顺序收尾，让用户一定看得见。
+        const _vps = _rr.viewpoints;
+        const _total = _vps.length;
+        const _keepScriptId = currentScriptJobId;   // loadCommentary() 会清空，先留住
+        const _saySeries = (txt) => {
+          if (!el.comStatus) return;
+          el.comStatus.hidden = false;
+          el.comStatus.textContent = txt;
+        };
+        _saySeries(`已拆成 ${_total} 个观点，正在并行渲染 ${_total} 条视频…`);
+        el.comProgress.hidden = false;
+        el.comPhase.textContent = '并行渲染观点成片';
+        el.comPercent.textContent = `0/${_total}`;
+        const _results = [];
+        const _checkOne = (vp) => new Promise((resolve) => {
+          let _settled = false;
           const _t = setInterval(async () => {
+            if (_settled) return;
             try {
-              const st = await request(`/api/commentary/${kid}`);
-              if (st && st.status === 'completed') { clearInterval(_t); _done++; resolve(); }
-              else if (st && (st.status === 'error' || st.status === 'failed')) { clearInterval(_t); _failed++; resolve(); }
+              const st = await request(`/api/commentary/${vp.job_id}`);
+              if (!st) return;
+              const _st = String(st.status || '');
+              if (_st !== 'completed' && _st !== 'failed' && _st !== 'error') return;
+              _settled = true;
+              clearInterval(_t);
+              const _okOne = _st === 'completed';
+              _results.push({
+                viewpoint: vp.viewpoint || '',
+                ok: _okOne,
+                error: _okOne ? '' : _plainError(st.error || '渲染失败'),
+              });
+              const _okN = _results.filter((r) => r.ok).length;
+              _saySeries(`${_total} 条观点成片渲染中：已结束 ${_results.length}/${_total}（成功 ${_okN} 条）…`);
+              el.comPercent.textContent = `${_okN}/${_total}`;
+              resolve();
             } catch (_) { /* 轮询抖动忽略，继续等 */ }
           }, 3000);
         });
-        Promise.all(kids.map(_checkOne)).then(() => {
-          el.comStatus.hidden = false;
-          el.comStatus.textContent = `全部完成：${_done} 条成片已加入解说历史${_failed ? `（${_failed} 条失败）` : ''}`;
-          el.comScriptRender.disabled = false;
-          el.comScriptRender.textContent = '🎬 生成成片';
-          loadCommentary();
-          if (currentScriptJobId) {
+        Promise.all(_vps.map(_checkOne)).then(async () => {
+          const _okList = _results.filter((r) => r.ok);
+          const _badList = _results.filter((r) => !r.ok);
+          // 🔴 顺序不可反：loadCommentary() 会把状态行 hidden、进度条收起、任务号清空，
+          //    所以必须「先刷新列表 → 再恢复任务号 → 最后写完成态」，否则提示一秒都看不见。
+          try { await loadCommentary(); } catch (_) { /* 列表刷新失败不影响完成播报 */ }
+          if (_keepScriptId) {
+            currentScriptJobId = _keepScriptId;
             if (el.comScriptReopen) el.comScriptReopen.hidden = false;
             el.comReviewActions.hidden = false;
             el.comGenerateRow.hidden = false;
           }
+          el.comScriptRender.disabled = false;
+          el.comScriptRender.textContent = '🎬 生成成片';
+          el.comScriptSave.disabled = false;
+          el.comProgress.hidden = true;
+          el.comEta.hidden = true;
+          if (_badList.length) {
+            _saySeries(`观点成片完成 ${_okList.length} 条，失败 ${_badList.length} 条：`
+              + _badList.map((r) => `${r.viewpoint || '某观点'}（${r.error}）`).join('；'));
+            try { showToast(`⚠️ 完成 ${_okList.length} 条，失败 ${_badList.length} 条`, 10000, 'err'); } catch (_) {}
+          } else {
+            _saySeries(`🎬 ${_okList.length} 条观点成片已全部生成，已加入下方解说历史`);
+            try { showToast(`🎬 ${_okList.length} 条观点成片已全部生成`, 10000); } catch (_) {}
+          }
+          // 聚合目录：1.1.39+ 服务端会把同批观点聚成「<剧名>-解说完成<戳>_分段」，
+          // list 里带 parts_dir 就直接指给用户；老版本没有该字段则留空走通用文案。
+          let _partsDir = '';
+          try {
+            const _hit = (commentaryItems || []).find((it) => it && it.parts_dir);
+            if (_hit) _partsDir = String(_hit.parts_dir);
+          } catch (_) {}
+          try {
+            comDoneShow({
+              title: _badList.length
+                ? `🎬 观点成片：完成 ${_okList.length} 条 · 失败 ${_badList.length} 条`
+                : `🎬 ${_okList.length} 条观点成片已全部生成`,
+              name: `共 ${_total} 条（每个观点一条）`,
+              folder: _partsDir,
+              lead: _badList.length
+                ? `成功的 ${_okList.length} 条已进入「📂 解说历史」；失败的 ${_badList.length} 条可以回审核面板再渲染一次。`
+                : '每个观点各自成片、已全部进入「📂 解说历史」；在那里能逐条「💾 保存」，也能点「分条」打开整批目录。',
+              note: _badList.length
+                ? '失败原因：' + _badList.map((r) => `${r.viewpoint || '某观点'} — ${r.error}`).join('；')
+                : '成片存在 App 自己的归档目录，<b>不一定在你平时放视频的文件夹</b>；要放进自己的文件夹，就点那条的「💾 保存」。',
+            });
+          } catch (_) { /* 模态失败不影响成片 */ }
         });
         return;
       }
