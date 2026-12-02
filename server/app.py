@@ -1994,6 +1994,92 @@ def _commentary_charge_on_success(job_id: str) -> None:
         logger.exception("解说产出后扣费异常（不影响成片交付）job=%s", job_id)
 
 
+def _safe_parts_name(s: str) -> str:
+    """合集目录/分条文件名里不能出现的字符一律换成 -（Finder/Windows 都能开）。"""
+    return re.sub(r'[\\/:*?"<>|]+', "-", (s or "").strip()) or "分条"
+
+
+def _maybe_build_viewpoint_parts(child_job_id: str) -> None:
+    """多观点批次（重构二创）**全部渲染结束**后，把各条成片聚进「<剧名>-解说完成<戳>_分段/」。
+
+    背景（2026-12-02 用户「怎么还是没有分段」）：重构二创每个观点各出一条成片，散落在输出目录，
+    而前端「分条」按钮按 `<本成片名>_分段` 找合集目录 ⇒ 永远找不到（那是抖音按时间切条才有的）。
+    这里在最后一条子任务结束时统一聚合：
+
+      · 目录名 = 父任务剧名 + 「-解说完成<戳>」+「_分段」（与成片命名同源，用户一眼认得）；
+      · 每条按观点顺序编号：`01_<观点短标题>.mp4`，同卷用**硬链接**（零拷贝、不额外占盘），
+        跨卷/不支持时退回复制；
+      · 顺手带上每条的 `<成片名>_标题.txt` 与一份 `发布清单.md`；
+      · 给每条成片写 sidecar `<成片名>.parts.json`（parts_dir/index/total），
+        `/api/commentary/list` 读它把 parts_dir 返回给前端，按钮就能直接打开。
+    """
+    try:
+        with _commentary_lock:
+            child = commentary_jobs.get(child_job_id) or {}
+            parent_id = child.get("parent_script_job") or ""
+            parent = commentary_jobs.get(parent_id) or {}
+            children = list(parent.get("viewpoint_children") or [])
+        if not children:
+            return
+        outs: list[tuple[str, str]] = []
+        for ch in children:
+            j = commentary_jobs.get(ch.get("job_id")) or {}
+            st = j.get("status")
+            if st not in ("completed", "failed"):
+                return                     # 还有在跑的 → 等最后一条完成时再统一聚
+            if st == "completed" and j.get("output_path"):
+                outs.append((str(ch.get("viewpoint") or ""), str(j["output_path"])))
+        if len(outs) < 2:
+            return
+        parent_title = (parent.get("title") or "").strip()
+        first_name = os.path.basename(outs[0][1])
+        m = re.search(r"-解说完成(\d{6,})\.", first_name)
+        stamp = m.group(1) if m else ""
+        stem_base = (f"{parent_title}-解说完成{stamp}" if (parent_title and stamp)
+                     else os.path.splitext(first_name)[0])
+        out_dir = os.path.dirname(outs[0][1])
+        parts_dir = os.path.join(out_dir, _safe_parts_name(stem_base) + "_分段")
+        os.makedirs(parts_dir, exist_ok=True)
+        lines = ["# 发布清单（重构叙事二创 · 每个观点一条）", ""]
+        for i, (vp, p) in enumerate(outs, 1):
+            name = _safe_parts_name(vp) or f"第{i}条"
+            dst = os.path.join(parts_dir, f"{i:02d}_{name}.mp4")
+            if not os.path.exists(dst):
+                try:
+                    os.link(p, dst)        # 同卷硬链接：不占额外空间，两处都是完整文件
+                except OSError:
+                    shutil.copy2(p, dst)
+            title = ""
+            tsrc = os.path.join(out_dir, os.path.splitext(os.path.basename(p))[0] + "_标题.txt")
+            if os.path.isfile(tsrc):
+                try:
+                    with open(tsrc, encoding="utf-8", errors="replace") as f:
+                        title = (f.read().strip().splitlines() or [""])[0][:60]
+                except OSError:
+                    title = ""
+                try:
+                    shutil.copy2(tsrc, os.path.join(parts_dir, f"{i:02d}_标题.txt"))
+                except OSError:
+                    pass
+            lines.append(f"{i:02d}. {name} — {title}" if title else f"{i:02d}. {name}")
+            try:
+                atomic_io.atomic_write_json(
+                    os.path.splitext(p)[0] + ".parts.json",
+                    {"parts_dir": parts_dir, "index": i, "total": len(outs)})
+            except Exception:  # noqa: BLE001 — sidecar 失败不影响合集目录本身
+                pass
+        lines += ["", "用法：按顺序上传，抖音/视频号用「合集」连播。"]
+        with open(os.path.join(parts_dir, "发布清单.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        with _commentary_lock:
+            if parent_id and parent_id in commentary_jobs:
+                commentary_jobs[parent_id]["parts_dir"] = parts_dir
+                commentary_jobs[parent_id]["parts_total"] = len(outs)
+        _commentary_log(child, f"[分条] 已聚合成合集目录：{parts_dir}（共 {len(outs)} 条）")
+    except Exception:  # noqa: BLE001 — 聚合失败绝不能影响成片交付
+        logger.exception("生成多观点合集目录失败（不影响成片）job=%s", child_job_id)
+
+
 def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit_only: str | None = None, script_only: bool = False, trim_start: float = 0.0, trim_end: float = 0.0, mode: str | None = None, template: str = "standard", commentary_type: str = "deep_hl", highlight_source: str = "ai", intro_highlight: bool = False, skip_intro_outro: bool = False, no_narrate_intro_outro: bool = True, retain_pct: float | None = None, web: bool = False, one_click: bool = False, title: str = "", style: str = "none", style_intensity: int = 65, src_filename: str = "", vision: bool = False, tts_provider: str = "", correct_transcript: str = "", ocr_subtitles: bool = True, intro_sec: float | None = None, outro_sec: float | None = None, drama_start_sec: float | None = None, drama_end_sec: float | None = None, export_jianying: str = "", bgm: str = "off", bgm_file: str = "", bgm_volume: float = 0.18, bgm_clip_start: float | None = None, bgm_clip_end: float | None = None, bgm_offset: float | None = None, subtitle_size: float = 1.0, subtitle_color: str = "FFFFFF", subtitle_border: float = 1.0, subtitle_border_color: str = "000000", subtitle_pos: str = "bottom", max_chars: int = 0, original_speed: bool = True, feather_opt: str = "", crop_ratio: str = "", viewpoint_count: int = 0) -> None:
     """后台线程：把下载好的视频喂给 commentary-pipeline，等成片回传。
 
@@ -2425,6 +2511,9 @@ def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit
                 job.update(status="completed", output_path=str(out))
             # 成片已落盘 ⇒ 此时才扣积分（失败路径根本走不到这里，自然不扣）
             _commentary_charge_on_success(job_id)
+            # 2026-12-02：重构二创多观点的最后一条完成后，把整批聚进「_分段」合集目录
+            #（前端「分条」按钮据此打开；单条任务里 children 为空，直接返回）
+            _maybe_build_viewpoint_parts(job_id)
             # 写入 BGM 状态 manifest：bgm=off 视为待配乐（draft），否则视为已成片（final）
             try:
                 _write_bgm_state(str(out), bgm=bgm or "off", volume=bgm_volume, source="render",

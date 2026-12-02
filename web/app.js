@@ -14942,7 +14942,14 @@ el.dwVidPlayer.hidden = true;
   /** 2026-11-23：从历史条目 id（成片绝对路径的 URL-safe base64）解出路径，
    *  拼出同名「_分段」目录，交给桌面桥在访达里打开。纯前端、不动 server。 */
   const comOpenPartsFolder = (film) => {
-    let dir = '';
+    // 2026-12-02：多观点批次由服务端聚合成「<剧名>-解说完成<戳>_分段/」，路径随列表下发
+    // （film.parts_dir）。服务端还没升版时列表没有该字段，这里再按命名规则**推算几个候选**逐个试：
+    //   ① <本成片名>_分段         —— 抖音按时间切条的老成片就是这种
+    //   ② <剧名>-解说完成<戳>_分段 —— 多观点批次的合集目录（剧名 = 成片名去掉「-<观点短标题>」）
+    const api = window.pywebview && window.pywebview.api;
+    const cands = [];
+    const push = (d) => { if (d && !cands.includes(d)) cands.push(d); };
+    push(String(film.parts_dir || ''));
     try {
       const b64 = String(film.id || '').replace(/-/g, '+').replace(/_/g, '/');
       const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
@@ -14951,21 +14958,28 @@ el.dwVidPlayer.hidden = true;
       for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
       const full = new TextDecoder('utf-8').decode(bytes);   // 成片绝对路径
       const noExt = full.replace(/\.[^./\\]+$/, '');
-      dir = noExt + '_分段';
-    } catch (_e) { dir = ''; }
-    const api = window.pywebview && window.pywebview.api;
-    if (!dir) { showToast('读不到成片路径，请在成片目录手动找「_分段」文件夹'); return; }
+      push(noExt + '_分段');
+      const m = noExt.match(/^(.*)-解说完成(\d{6,})$/);
+      if (m && m[1].includes('-')) {
+        const ep = m[1].slice(0, m[1].lastIndexOf('-'));     // 去掉末尾「-<观点短标题>」
+        push(ep + '-解说完成' + m[2] + '_分段');
+      }
+    } catch (_e) { /* 解不出路径就走下面的兜底提示 */ }
+    if (!cands.length) { showToast('读不到成片路径，请在成片目录手动找「_分段」文件夹'); return; }
     if (api && typeof api.reveal_path === 'function') {
-      Promise.resolve(api.reveal_path(dir)).then((r) => {
-        if (typeof r === 'string' && r.indexOf('ERROR:') === 0) {
-          // 目录不存在时的兜底提示。
-          // 2026-12-02 用户看到「这条没有分段目录（未拆条）」以为没拆条：重构叙事二创是
-          // **每个观点各出一条视频**，本来就不生成「_分段」合集目录，原话容易误导。
-          showToast('没有「_分段」合集目录：重构叙事二创按观点各出一条，'
-            + '本来就不生成合集目录；成片路径：' + dir);
+      const tryOpen = () => {
+        const dir = cands.shift();
+        if (!dir) {
+          showToast('这批还没生成合集目录（所有观点渲染完成后会自动生成 _分段）');
+          return;
         }
-      }).catch(() => {});
+        Promise.resolve(api.reveal_path(dir)).then((r) => {
+          if (typeof r === 'string' && r.indexOf('ERROR:') === 0) tryOpen();
+        }).catch(() => tryOpen());
+      };
+      tryOpen();
     } else {
+      const dir = cands[0];
       try {
         if (navigator.clipboard) navigator.clipboard.writeText(dir);
         showToast('Web 版：分段目录路径已复制：' + dir);

@@ -844,6 +844,18 @@ def commentary_ad_probe(path: str = app.Form("")) -> dict:
         return {"ok": False, "kind": "", "duration": 0.0}
 
 
+def _read_parts_dir(path: str) -> str:
+    """成片旁的 `<成片名>.parts.json` → 多观点合集目录（没有就返回空，前端按老规则找）。"""
+    try:
+        p = os.path.splitext(path)[0] + ".parts.json"
+        if os.path.isfile(p):
+            with open(p, encoding="utf-8") as f:
+                return str(app.json.load(f).get("parts_dir") or "")
+    except Exception:  # noqa: BLE001 — sidecar 坏了当作没有
+        pass
+    return ""
+
+
 @router.get("/api/commentary/list")
 def commentary_list() -> dict:
     """按修改时间倒序列出所有已生成的解说成片。
@@ -891,6 +903,8 @@ def commentary_list() -> dict:
                 "name": p.name,
                 "size": p.stat().st_size,
                 "mtime": int(p.stat().st_mtime),
+                # 2026-12-02：多观点批次的合集目录（前端「分条」按钮直接打开它）
+                "parts_dir": _read_parts_dir(key),
                 "bgm_state": {
                     "bgm": state.get("bgm", "off"),
                     "volume": float(state.get("volume", 0.18) or 0.18),
