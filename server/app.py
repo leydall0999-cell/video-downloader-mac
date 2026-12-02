@@ -2103,7 +2103,11 @@ def _maybe_build_viewpoint_parts(child_job_id: str) -> None:
                             except OSError:
                                 pass
             title = ""
-            tsrc = os.path.join(out_dir, os.path.splitext(os.path.basename(p))[0] + "_标题.txt")
+            _pstem = os.path.splitext(os.path.basename(p))[0]
+            tsrc = os.path.join(out_dir, _pstem + "_标题.txt")
+            if not os.path.isfile(tsrc) and _pstem.endswith(".nomusic"):
+                # 历史任务的 output_path 可能误指向 nomusic 版本 ⇒ 退回正式成片名找标题
+                tsrc = os.path.join(out_dir, _pstem[:-len(".nomusic")] + "_标题.txt")
             if os.path.isfile(tsrc):
                 try:
                     with open(tsrc, encoding="utf-8", errors="replace") as f:
@@ -2551,16 +2555,8 @@ def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit
             # 成片命名：优先按 --out-name（剧名/标题）清洗后的前缀查找；
             # 找不到再退回 job_id(base) 兜底（旧任务或标题为空时）。
             out_stem = _safe_output_stem(title) or base
-            candidates = sorted(
-                (p for p in out_dir.glob(f"{out_stem}*.mp4") if p.name != in_file.name),
-                key=lambda p: p.stat().st_mtime, reverse=True,
-            )
-            if not candidates:
-                candidates = sorted(
-                    (p for p in out_dir.glob(f"{base}*.mp4") if p.name != in_file.name),
-                    key=lambda p: p.stat().st_mtime, reverse=True,
-                )
-            out = next(iter(candidates), None)
+            # 🔴 2026-12-02：必须排除 `.nomusic.mp4` sidecar（详见 _pick_commentary_output 注释）
+            out = _pick_commentary_output(out_dir, (out_stem, base), in_file.name)
             if not out:
                 _refund_quota_if(True)
                 tail = "\n".join(last_lines[-20:]) or "无输出"
@@ -3376,6 +3372,31 @@ class ScriptUpdateRequest(BaseModel):
 # 同名只差后缀，若一起列进「解说历史」会出现两条同名记录、数量翻倍。
 # 列表接口按 stem 后缀统一剔除（未来若新增其它 sidecar，只在此追加即可）。
 _COMMENTARY_SIDECAR_STEMS = (".nomusic",)
+
+
+def _pick_commentary_output(out_dir: Path, stems: tuple[str, ...], exclude_name: str) -> Path | None:
+    """从渲染产物里挑**正式成片**，绝不能挑到 `.nomusic.mp4` 这类 sidecar。
+
+    2026-12-02 实测事故：`glob(f"{stem}*.mp4")` 会把 `<成片>.nomusic.mp4` 一起匹配进来，
+    而它与正式片是**同一份内容的硬链接**（大小、mtime 完全相同）⇒ mtime 排序不稳定，
+    4 条观点视频里 3 条被选中了 nomusic 路径。后果：
+      · output_path 带 `.nomusic`，标题文件按正式片名存 ⇒ 合集里 3 条找不到标题；
+      · sidecar/bgm manifest 也写到 nomusic 名旁，前端列表名变丑。
+    这里统一按 `_COMMENTARY_SIDECAR_STEMS` 过滤，并用 st_mtime_ns（纳秒）避免同秒平手。
+    """
+    for stem in stems:
+        if not stem:
+            continue
+        candidates = sorted(
+            (p for p in out_dir.glob(f"{stem}*.mp4")
+             if p.name != exclude_name
+             and not any(p.name.endswith(s + ".mp4") for s in _COMMENTARY_SIDECAR_STEMS)),
+            key=lambda p: p.stat().st_mtime_ns, reverse=True,
+        )
+        if candidates:
+            return candidates[0]
+    return None
+
 
 def _commentary_roots() -> list[Path]:
     """扫描两个可能的输出目录：HTTP 模式落地到 COMMENTARY_LOCAL_OUTPUT，

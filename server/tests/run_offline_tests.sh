@@ -1455,6 +1455,9 @@ run_node test_commentary_series_ui.mjs
 # 审查发现两个线程可能同时聚合，落进 copy2 兜底时会覆写刚 link 出来的源成片 inode
 # （静默数据损坏）；同剧同分钟两批还会混进同一目录。这条钉住不许回归。
 run_one test_viewpoint_parts_aggregate.py
+# 成片挑选排除 `.nomusic.mp4` sidecar + 历史 nomusic 路径的标题兜底（2026-12-02 用户截图：
+# 4 条都有标题但合集只复制出 1 个 —— mtime 相同的硬链接让 glob 随机选中了 nomusic 版本）。
+run_one test_commentary_output_pick.py
 
 echo ""
 echo "========================================="
