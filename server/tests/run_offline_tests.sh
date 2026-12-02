@@ -1451,6 +1451,10 @@ run_one test_commentary_audio_preview.py
 # 第三个独立解说模块（series_deep）UI 接线守卫（2026-11-15）：
 # 旧两族 4 档逐字不变、option/radio 一一对应、单独成组、comGetOptions→后端透传链完整。
 run_node test_commentary_series_ui.mjs
+# 多观点「_分段」合集聚合的并发/兜底守卫（2026-12-02 发 1.1.39 前：
+# 审查发现两个线程可能同时聚合，落进 copy2 兜底时会覆写刚 link 出来的源成片 inode
+# （静默数据损坏）；同剧同分钟两批还会混进同一目录。这条钉住不许回归。
+run_one test_viewpoint_parts_aggregate.py
 
 echo ""
 echo "========================================="
