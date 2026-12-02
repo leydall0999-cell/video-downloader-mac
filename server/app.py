@@ -2013,6 +2013,8 @@ def _maybe_build_viewpoint_parts(child_job_id: str) -> None:
       · 给每条成片写 sidecar `<成片名>.parts.json`（parts_dir/index/total），
         `/api/commentary/list` 读它把 parts_dir 返回给前端，按钮就能直接打开。
     """
+    _claimed = False          # 本线程是否抢到了「聚合权」（抢到才负责在 finally 释放）
+    parent_id = ""
     try:
         with _commentary_lock:
             child = commentary_jobs.get(child_job_id) or {}
@@ -2021,6 +2023,21 @@ def _maybe_build_viewpoint_parts(child_job_id: str) -> None:
             children = list(parent.get("viewpoint_children") or [])
         if not children:
             return
+        # 🔴 2026-12-02 并发闸门（代码审查发现的两个真实缺陷，必须在发版前堵掉）：
+        #   ① 最后两条子任务几乎同时收尾时，两个线程会**同时**通过下面「全部结束」的检查，
+        #      各自聚合一遍：一个 os.link 成功、另一个撞 FileExistsError 落进 copy2 兜底，
+        #      而 copy2 的目标 dst 正是刚 link 出来的**同一个 inode**（= 源成片），
+        #      等于当场把用户的成片覆写成另一条内容 —— 静默数据损坏。
+        #   ② 同一批被重复调用（重试 / 二次渲染）会重写清单、重写 .parts.json。
+        #   用 parent 上的状态做「只允许一个线程聚合一次」的 check-and-set。
+        with _commentary_lock:
+            _p = commentary_jobs.get(parent_id) or {}
+            if not _p:
+                return
+            if _p.get("parts_dir") or _p.get("_parts_building"):
+                return                     # 已聚合过 / 另一个线程正在聚合 → 幂等退出
+            commentary_jobs[parent_id]["_parts_building"] = True
+        _claimed = True
         outs: list[tuple[str, str]] = []
         for ch in children:
             j = commentary_jobs.get(ch.get("job_id")) or {}
@@ -2039,7 +2056,25 @@ def _maybe_build_viewpoint_parts(child_job_id: str) -> None:
                      else os.path.splitext(first_name)[0])
         out_dir = os.path.dirname(outs[0][1])
         parts_dir = os.path.join(out_dir, _safe_parts_name(stem_base) + "_分段")
+        # 成片名里的戳只到分钟 ⇒ 同一部剧同一分钟内跑过两批时目录名会撞。
+        # 已被**别的批次**占用就退一个带批次号的名字，免得多批混进同一目录、清单互相覆盖。
+        owner_f = os.path.join(parts_dir, ".parts_owner")
+        if os.path.isdir(parts_dir):
+            try:
+                with open(owner_f, encoding="utf-8") as f:
+                    _owner = f.read().strip()
+            except OSError:
+                _owner = ""
+            if _owner and _owner != parent_id:
+                parts_dir = os.path.join(
+                    out_dir, f"{_safe_parts_name(stem_base)}_{parent_id[:6]}_分段")
+                owner_f = os.path.join(parts_dir, ".parts_owner")
         os.makedirs(parts_dir, exist_ok=True)
+        try:
+            with open(owner_f, "w", encoding="utf-8") as f:
+                f.write(parent_id)          # 记住这份目录属于哪个批次，供上面判重名
+        except OSError:
+            pass
         lines = ["# 发布清单（重构叙事二创 · 每个观点一条）", ""]
         for i, (vp, p) in enumerate(outs, 1):
             name = _safe_parts_name(vp) or f"第{i}条"
@@ -2048,7 +2083,25 @@ def _maybe_build_viewpoint_parts(child_job_id: str) -> None:
                 try:
                     os.link(p, dst)        # 同卷硬链接：不占额外空间，两处都是完整文件
                 except OSError:
-                    shutil.copy2(p, dst)
+                    # 🔴 2026-12-02 实测定案：不能靠异常类型区分「目标已存在」和「跨卷」。
+                    #    本机（含部分注入 sitecustomize 的环境）os.link 对已存在目标抛的是
+                    #    PermissionError 而不是 FileExistsError，写 `except FileExistsError: pass`
+                    #    会落进拷贝分支，把刚 link 出来的**源片 inode** 覆写成别的观点
+                    #    —— 用户两条成片变一样/损坏，且全程无报错。
+                    #    改为「拷贝到临时名 → 仅当目标仍不存在才改名」：任何情况下都不覆写已存在的 dst。
+                    if not os.path.exists(dst):
+                        _tmp = f"{dst}.tmp-{os.getpid()}"
+                        try:
+                            shutil.copy2(p, _tmp)
+                            if not os.path.exists(dst):
+                                os.replace(_tmp, dst)   # rename 只换目录项，不碰已有文件字节
+                            else:
+                                os.remove(_tmp)         # 别人已经建好同一份内容 → 丢弃临时副本
+                        except OSError:
+                            try:
+                                os.remove(_tmp)
+                            except OSError:
+                                pass
             title = ""
             tsrc = os.path.join(out_dir, os.path.splitext(os.path.basename(p))[0] + "_标题.txt")
             if os.path.isfile(tsrc):
@@ -2069,8 +2122,14 @@ def _maybe_build_viewpoint_parts(child_job_id: str) -> None:
             except Exception:  # noqa: BLE001 — sidecar 失败不影响合集目录本身
                 pass
         lines += ["", "用法：按顺序上传，抖音/视频号用「合集」连播。"]
-        with open(os.path.join(parts_dir, "发布清单.md"), "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+        _mf = os.path.join(parts_dir, "发布清单.md")
+        _mtmp = f"{_mf}.tmp-{os.getpid()}"
+        try:
+            with open(_mtmp, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            os.replace(_mtmp, _mf)          # 原子替换：并发/重跑都不会留下半截清单
+        except OSError:
+            logger.warning("写发布清单失败（不影响成片）：%s", _mf)
         with _commentary_lock:
             if parent_id and parent_id in commentary_jobs:
                 commentary_jobs[parent_id]["parts_dir"] = parts_dir
@@ -2078,6 +2137,12 @@ def _maybe_build_viewpoint_parts(child_job_id: str) -> None:
         _commentary_log(child, f"[分条] 已聚合成合集目录：{parts_dir}（共 {len(outs)} 条）")
     except Exception:  # noqa: BLE001 — 聚合失败绝不能影响成片交付
         logger.exception("生成多观点合集目录失败（不影响成片）job=%s", child_job_id)
+    finally:
+        if _claimed:
+            with _commentary_lock:
+                _j = commentary_jobs.get(parent_id)
+                if isinstance(_j, dict):
+                    _j.pop("_parts_building", None)
 
 
 def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit_only: str | None = None, script_only: bool = False, trim_start: float = 0.0, trim_end: float = 0.0, mode: str | None = None, template: str = "standard", commentary_type: str = "deep_hl", highlight_source: str = "ai", intro_highlight: bool = False, skip_intro_outro: bool = False, no_narrate_intro_outro: bool = True, retain_pct: float | None = None, web: bool = False, one_click: bool = False, title: str = "", style: str = "none", style_intensity: int = 65, src_filename: str = "", vision: bool = False, tts_provider: str = "", correct_transcript: str = "", ocr_subtitles: bool = True, intro_sec: float | None = None, outro_sec: float | None = None, drama_start_sec: float | None = None, drama_end_sec: float | None = None, export_jianying: str = "", bgm: str = "off", bgm_file: str = "", bgm_volume: float = 0.18, bgm_clip_start: float | None = None, bgm_clip_end: float | None = None, bgm_offset: float | None = None, subtitle_size: float = 1.0, subtitle_color: str = "FFFFFF", subtitle_border: float = 1.0, subtitle_border_color: str = "000000", subtitle_pos: str = "bottom", max_chars: int = 0, original_speed: bool = True, feather_opt: str = "", crop_ratio: str = "", viewpoint_count: int = 0) -> None:
