@@ -15062,7 +15062,9 @@ el.dwVidPlayer.hidden = true;
       const tryOpen = () => {
         const dir = cands.shift();
         if (!dir) {
-          showToast('这批还没生成合集目录（所有观点渲染完成后会自动生成 _分段）');
+          // 2026-12-03 原文案「这批还没生成合集目录」让人以为出错了 ⇒ 说人话：
+          // 单条成片本来就没有合集，只有重构叙事二创拆成多条才会有 _分段。
+          showToast('这条是单独成片，没有分段合集；只有「重构叙事二创」拆成多条时才会生成 _分段 目录');
           return;
         }
         Promise.resolve(api.reveal_path(dir)).then((r) => {
