@@ -1262,6 +1262,10 @@
   const _deletingIds = new Set();
 
   // 解说成片列表视图状态
+  // 🔴 2026-12-03：正在渲染的任务快照。switchView 每次进解说页都会调 loadCommentary()，
+  //   而它原来的第一件事是把进度条/状态行隐藏、currentScriptJobId 清空 ⇒ 用户渲染中切去
+  //   别的视图再回来，看到的是「空面板」，以为渲染没了、只能重渲。这里给渲染期加保护。
+  let _comRenderActive = null;       // { scriptId, jobId, series, startedAt }
   let commentaryItems = [];
   let commentaryViewMode = 'list';   // grid | list | timeline | gallery
   let commentarySort = 'mtime-desc'; // 只留时间维度：mtime-desc（最新在前，默认）| mtime-asc（最早在前）
@@ -11456,6 +11460,7 @@ el.dwVidPlayer.hidden = true;
         }
         if (st.status === 'completed') {
           clearInterval(poll);
+          _comRenderActive = null;      // 渲染结束，解除切视图保护
           // 成片名用真实产物名，别一律叫「解说成片.mp4」——用户下载/保存到下载夹后要能分辨是哪一条
           const outName = await comFinishedName(job_id, base);
           refs.commentaryStatus.textContent = '解说成片已生成';
@@ -11471,6 +11476,7 @@ el.dwVidPlayer.hidden = true;
           comAnnounceFinished(job_id, outName, refs, jobBill);
         } else if (st.status === 'failed') {
           clearInterval(poll);
+          _comRenderActive = null;      // 失败也要解除保护
           refs.commentaryStatus.textContent = `生成失败：${_plainError(st.error)}`;
           if (refs.commentary) {
             refs.commentary.disabled = false;
@@ -13506,6 +13512,8 @@ el.dwVidPlayer.hidden = true;
     el.comScriptRender.textContent = '渲染中…';
     el.comScriptSave.disabled = true;
     el.comProgress.hidden = false;
+    // 渲染期快照：切走再回来 / 手动刷新时靠它跳过面板重置（详见 loadCommentary 顶部）
+    _comRenderActive = { scriptId: currentScriptJobId, jobId: '', series: false, startedAt: Date.now() };
     el.comPhase.textContent = '渲染成片';
     el.comPercent.textContent = '0%';
     el.comStatus.hidden = false;
@@ -13568,10 +13576,12 @@ el.dwVidPlayer.hidden = true;
         method: 'POST', body: form,
       });
       const job_id = _rr.job_id;
+      if (_comRenderActive) _comRenderActive.jobId = job_id;
       // 2026-11-27 重构叙事二创：一集多观点每观点一条。后端按 note「观点N」拆条后
       // 返回 viewpoints=[{job_id,viewpoint}...]，主 job 停在 rendering_series 不会 completed。
       // 这里轮询所有子 job，全部完成后一次性提示（成片各自进解说历史）。
       if (_rr.viewpoints && _rr.viewpoints.length) {
+        if (_comRenderActive) _comRenderActive.series = true;
         // 🔴 2026-12-02 用户：「现在好了也没提示做完了？只能在解说完成里面看时间」。
         //    旧实现的两个致命点：① 完成句写进状态行后**才**调 loadCommentary()，那一行
         //    立刻被重置隐藏，等于零提示；② loadCommentary() 先清掉 currentScriptJobId，
@@ -13619,7 +13629,8 @@ el.dwVidPlayer.hidden = true;
           const _okList = _results.filter((r) => r.ok);
           const _badList = _results.filter((r) => !r.ok);
           // 🔴 顺序不可反：loadCommentary() 会把状态行 hidden、进度条收起、任务号清空，
-          //    所以必须「先刷新列表 → 再恢复任务号 → 最后写完成态」，否则提示一秒都看不见。
+          //    所以必须「先清渲染保护 → 再刷新列表 → 再恢复任务号 → 最后写完成态」。
+          _comRenderActive = null;
           try { await loadCommentary(); } catch (_) { /* 列表刷新失败不影响完成播报 */ }
           if (_keepScriptId) {
             currentScriptJobId = _keepScriptId;
@@ -13696,6 +13707,7 @@ el.dwVidPlayer.hidden = true;
           }
         });
     } catch (err) {
+      _comRenderActive = null;          // 启动失败也要解除保护，否则以后刷新都被跳过
       el.comStatus.textContent = `渲染启动失败：${err.message}`;
       el.comScriptRender.disabled = false;
       el.comScriptRender.textContent = '🎬 生成成片';
@@ -14470,6 +14482,16 @@ el.dwVidPlayer.hidden = true;
   };
 
   async function loadCommentary() {
+    // 🔴 2026-12-03 渲染期保护：只刷新成片列表，绝不重置进度条/状态行/任务号/审核面板。
+    //    轮询仍在原闭包里跑，完成后会自行收束并弹提示（见 renderFromScript）。
+    if (_comRenderActive) {
+      try {
+        const data = await request('/api/commentary/list');
+        commentaryItems = data.items || [];
+        renderCommentaryList();
+      } catch (e) { /* 列表刷新失败不影响渲染 */ }
+      return;
+    }
     // 重置生成区状态
     el.comGenerateScript.disabled = false;
     el.comGenerateScript.textContent = '生成脚本';
