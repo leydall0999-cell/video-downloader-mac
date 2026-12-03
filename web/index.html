@@ -3598,7 +3598,7 @@
                 <option value="">不启用（第三人称）</option>
                 <option value="__custom__">✎ 手填角色…</option>
               </select>
-              <input id="comViewRoleCustom" type="text" maxlength="24" placeholder="输入角色名，如：少帅" style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px;" />
+              <input id="comViewRoleCustom" type="text" maxlength="24" placeholder="输入角色名如:张三" style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px;" />
             </div>
             <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comRoleTip" aria-label="解说角色说明" data-tip="下拉里的角色来自剧情分析——先「生成脚本」一次，这里才会列出本剧角色；没有就选手填或直接在框里输入。选了角色后解说用第一人称「我是…」讲，只写他当时知道的事（天然防剧透）。">?</button></div>
           </div>
@@ -3636,12 +3636,12 @@
       <details class="com-fold-card" id="comSplitFold">
         <summary class="com-fold-head">
           <span class="com-fold-title">📱 拆成多条</span>
-          <span class="com-fold-hint" id="comSplitFoldHint">不拆</span>
+          <span class="com-fold-hint" id="comSplitFoldHint">不切</span>
         </summary>
         <div class="com-opts">
           <label class="com-checkbox-row">
             <input id="comSplitOn" type="checkbox" checked />
-            <span>拆成多条输出（每条一个完整解说段，供平台「合集」连播）</span>
+            <span>拆成多条输出</span>
           </label>
           <div class="com-opt-row" id="comSplitMinWrap" hidden>
             <!-- 2026-11-25 用户「多给几个档次，改为一集切为几集这种」：显示成「1 集切 N 条」，
@@ -3659,7 +3659,7 @@
               <option value="3">1 集切 15 条（约 3 分钟/条，纪录片/动漫）</option>
             </select>
           </div>
-          <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comSplitTip" aria-label="拆成多条说明" data-tip="只在「解说段边界」切，绝不按秒硬切——每条开头都是一句完整解说。本模板下不加任何卡片，就是抖音授权剧切成几条。全片没超过上限时不拆（只出正片）。正片仍会保留，仅供预览。">?</button></div>
+          <div class="com-tip-row"><button type="button" class="com-tip-q com-tip-q-sm" id="comSplitTip" aria-label="拆成多条说明" data-tip="每条一个完整解说段，供平台「合集」连播。只在「解说段边界」切，绝不按秒硬切——每条开头都是一句完整解说。本模板下不加任何卡片，就是抖音授权剧切成几条。全片没超过上限时不拆（只出正片）。正片仍会保留，仅供预览。">?</button></div>
         </div>
       </details>
 

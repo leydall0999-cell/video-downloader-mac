@@ -17418,7 +17418,7 @@ el.dwVidPlayer.hidden = true;
       const cut = optTxt.match(/1\s*集切\s*(\d+)\s*条/);
       el.comSplitFoldHint.textContent = on
         ? (cut ? ('约 ' + cut[1] + ' 条') : ('每 ' + m + ' 分钟一条'))
-        : '不拆';
+        : '不切';
     }
   };
   if (el.comSplitOn) el.comSplitOn.addEventListener('change', comSplitSync);
@@ -18482,7 +18482,8 @@ el.dwVidPlayer.hidden = true;
     panel.style.cssText = 'margin-top:8px;border-top:1px dashed #2a2f3a;padding-top:8px;';
     panel.innerHTML =
       '<label class="com-rand-row" style="display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text);cursor:pointer;white-space:nowrap;">' +
-      '<input type="checkbox" id="comRandOn"><span>降低重复检测（改视频指纹）</span></label>' +
+      // 2026-12-03 用户「改为默认开启」：默认勾选降重复检测（!rand/!noise/!filter/!speed 等随包生效）。
+      '<input type="checkbox" id="comRandOn" checked><span>降低重复检测（改视频指纹）</span></label>' +
       '<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #2a2f3a;">' +
       '<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;font-size:12px;color:var(--text);white-space:nowrap;">' +
       '<span>整片分辨率缩放</span>' +
@@ -18582,6 +18583,8 @@ el.dwVidPlayer.hidden = true;
       reader.readAsDataURL(f);
     });
     [noiseEl, filterEl, speedEl, pitchEl, wmOpEl, resEl].forEach((el) => { if (el) el.addEventListener('input', refresh); });
+    // 默认勾选后必须同步展开高级项，否则会出现「勾上了但下面的滑块没出来」
+    if (adv && onEl) adv.style.display = onEl.checked ? 'block' : 'none';
     refresh();
   })();
   // 成片字体选择器（comBarFont）已迁到 index.html 的「字幕样式」区块（静态写死），
