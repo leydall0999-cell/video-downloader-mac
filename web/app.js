@@ -12547,12 +12547,11 @@ el.dwVidPlayer.hidden = true;
       // 即使旧状态残留勾选，reconstruct 也不下发 !part。
       const _tplForPart = document.querySelector('input[name="comTemplate"]:checked');
       const _isReconstructForPart = !!_tplForPart && _tplForPart.getAttribute('value') === 'reconstruct';
-      const splitOnEl = document.getElementById('comSplitOn');
-      if (splitOnEl && splitOnEl.checked && !_isReconstructForPart) {
-        const smEl = document.getElementById('comSplitMin');
-        const sm = smEl ? (parseInt(smEl.value, 10) || 8) : 8;
-        spec += `!part=${sm}`;
-      }
+      // 2026-12-03：独立 checkbox 已删，开关由下拉的「不拆」(value=0) 承担。
+      //    选 0 就完全不下发 !part（发 !part=0 会被后端当异常档位）。
+      const smEl = document.getElementById('comSplitMin');
+      const sm = smEl ? (parseInt(smEl.value, 10) || 0) : 0;
+      if (sm > 0 && !_isReconstructForPart) spec += `!part=${sm}`;
     }
     return spec;
   };
@@ -17427,20 +17426,9 @@ el.dwVidPlayer.hidden = true;
   // 拆成多条（2026-11-23）：勾选才下发 !part=N。只在解说段边界切，不按秒硬切；
   // 非 douyin 模板下后端 head_card=False ⇒ 一条卡都不加，就是普通解说切成几条。
   const comSplitSync = () => {
-    const on = !!(el.comSplitOn && el.comSplitOn.checked);
-    if (el.comSplitMinWrap) el.comSplitMinWrap.hidden = !on;
-    if (el.comSplitFoldHint) {
-      // 2026-11-25「一集切为几条」：优先取 option 的文本（如「1 集切 6 条（约 8 分钟/条，默认）」），
-      // 取「1 集切 N 条」这段显示，保持与新下拉一致；取不到时回退旧的分钟说法。
-      const sel = el.comSplitMin;
-      const optTxt = sel && sel.selectedOptions && sel.selectedOptions[0]
-        ? (sel.selectedOptions[0].textContent || '') : '';
-      const m = sel ? (parseInt(sel.value, 10) || 8) : 8;
-      const cut = optTxt.match(/1\s*集切\s*(\d+)\s*条/);
-      el.comSplitFoldHint.textContent = on
-        ? (cut ? ('约 ' + cut[1] + ' 条') : ('每 ' + m + ' 分钟一条'))
-        : '不切';
-    }
+    // 2026-12-03：独立 checkbox 与折叠头「约 N 条」提示都按用户要求删掉了，
+    // 开关完全由下拉的「不拆」(0) 承担 ⇒ 下拉常显，这里已无需同步任何 UI。
+    // 保留函数与 change 监听，避免其它模板切换逻辑找不到引用。
   };
   if (el.comSplitOn) el.comSplitOn.addEventListener('change', comSplitSync);
   if (el.comSplitMin) el.comSplitMin.addEventListener('change', comSplitSync);
@@ -17983,7 +17971,7 @@ el.dwVidPlayer.hidden = true;
           viewpoint: !!(el.comViewpointOn && el.comViewpointOn.checked),
           srcCap: el.comSrcCap ? el.comSrcCap.value : '0',
           splitOn: !!(el.comSplitOn && el.comSplitOn.checked),
-          splitMin: el.comSplitMin ? el.comSplitMin.value : '8',
+          splitMin: el.comSplitMin ? el.comSplitMin.value : '0',
           targetMin: el.comTargetMin ? el.comTargetMin.value : '0',
         };
       }
