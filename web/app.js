@@ -1266,6 +1266,47 @@
   //   而它原来的第一件事是把进度条/状态行隐藏、currentScriptJobId 清空 ⇒ 用户渲染中切去
   //   别的视图再回来，看到的是「空面板」，以为渲染没了、只能重渲。这里给渲染期加保护。
   let _comRenderActive = null;       // { scriptId, jobId, series, startedAt }
+
+  // ═══════════ 2026-12-03 统一参数偏好（单一真值源）═══════════
+  // 病灶：同一参数被 4 个真值源互相覆盖 —— DOM 现值、_authPreSnapshot 内存快照、
+  // localStorage 单个 key、授权剧固定值。用户选了「1集切2条」被快照改回 8 就是这么来的。
+  // 规则：只有**用户真实操作**写这里；程序赋值（授权剧固定 / 恢复 / 初始化）一律不写。
+  // 优先级：用户本次实时选择 > comPrefs（上次真实选择）> 服务端配置（仅音量三项）> HTML 默认。
+  const COM_PREFS_KEY = 'vdl_com_prefs_v1';
+  let comPrefs = {};
+  try { comPrefs = JSON.parse(localStorage.getItem(COM_PREFS_KEY) || '{}') || {}; }
+  catch (_e) { comPrefs = {}; }
+  const comPrefsGet = (k, fb) => (Object.prototype.hasOwnProperty.call(comPrefs, k)
+    ? comPrefs[k] : fb);
+  const comPrefsSet = (k, v) => {
+    if (comPrefs[k] === v) return;
+    comPrefs[k] = v;
+    try { localStorage.setItem(COM_PREFS_KEY, JSON.stringify(comPrefs)); } catch (_e) {}
+  };
+  const COM_PREF_KEYS = ['template', 'type', 'mode', 'viewRole', 'viewRoleCustom',
+    'viewpoint', 'srcCap', 'splitMin', 'targetMin', 'holdSec', 'stampOn', 'ttsProvider', 'voiceChoice'];
+
+  // 唯一写入口：捕获阶段统一记录用户真实操作。
+  // 程序赋值不触发原生 change；comPickTypeSilently 的 btn.click() 由 _comTypeAutoSwitching 拦掉，
+  // 授权剧固定值由 _authApplying 拦掉 —— 两者都不会污染用户偏好。
+  document.addEventListener('change', (e) => {
+    if (_authApplying || _comTypeAutoSwitching) return;
+    const t = e.target;
+    if (!t) return;
+    let key = '';
+    if (t.name === 'comTemplate') key = 'template';
+    else if (t.name === 'comType') key = 'type';
+    else if (t.id === 'comNarrationMode') key = 'mode';
+    else if (t.id === 'comViewRole') key = 'viewRole';
+    else if (t.id === 'comViewRoleCustom') key = 'viewRoleCustom';
+    else if (t.id === 'comViewpointOn') key = 'viewpoint';
+    else if (t.id === 'comSrcCap') key = 'srcCap';
+    else if (t.id === 'comTargetMin') key = 'targetMin';
+    else if (t.id === 'comHoldSec') key = 'holdSec';
+    else if (t.id === 'comStampOn') key = 'stampOn';
+    if (key) comPrefsSet(key, t.type === 'checkbox' ? t.checked : t.value);
+  }, true);
+
   let commentaryItems = [];
   let commentaryViewMode = 'list';   // grid | list | timeline | gallery
   let commentarySort = 'mtime-desc'; // 只留时间维度：mtime-desc（最新在前，默认）| mtime-asc（最早在前）
@@ -17436,12 +17477,10 @@ el.dwVidPlayer.hidden = true;
   // 🔴 2026-12-03：拆分选择必须跨重载保留。实测用户生成脚本时选了「1集切2条」，
   //    到渲染时下拉已回到默认「不拆」⇒ !part 没下发、只出一条成片。
   //    授权剧模板随后由 comAuthFixedValues 强制写回 8（程序赋值不触发 change，不会污染这里）。
-  try {
-    const _savedSplit = localStorage.getItem('vdl_com_split_min');
-    if (_savedSplit != null && el.comSplitMin) el.comSplitMin.value = _savedSplit;
-  } catch (_e) { /* 隐私模式忽略 */ }
+  const _savedSplit = comPrefsGet('splitMin', null);
+  if (_savedSplit != null && el.comSplitMin) el.comSplitMin.value = _savedSplit;
   if (el.comSplitMin) el.comSplitMin.addEventListener('change', () => {
-    try { localStorage.setItem('vdl_com_split_min', el.comSplitMin.value); } catch (_e) {}
+    comPrefsSet('splitMin', el.comSplitMin.value);   // 只有用户真实操作才写偏好
     comSplitSync();
   });
   comSplitSync();
@@ -17952,7 +17991,17 @@ el.dwVidPlayer.hidden = true;
 
     // ---- 切出授权剧档：恢复用户进入前的原值 ----
     if (!isAuth && _authPreSnapshot) {
-      const s = _authPreSnapshot;
+      // 快照只兜底「从未改过」的参数；用户真实选择以 comPrefs 为准，避免快照存到强制值。
+      const s = {
+        type: comPrefsGet('type', _authPreSnapshot.type),
+        mode: comPrefsGet('mode', _authPreSnapshot.mode),
+        viewRole: comPrefsGet('viewRole', _authPreSnapshot.viewRole),
+        viewRoleCustom: comPrefsGet('viewRoleCustom', _authPreSnapshot.viewRoleCustom),
+        viewpoint: comPrefsGet('viewpoint', _authPreSnapshot.viewpoint),
+        srcCap: comPrefsGet('srcCap', _authPreSnapshot.srcCap),
+        splitMin: comPrefsGet('splitMin', _authPreSnapshot.splitMin),
+        targetMin: comPrefsGet('targetMin', _authPreSnapshot.targetMin),
+      };
       _authPreSnapshot = null;
       _authApplying = true;
       try {
@@ -17965,17 +18014,8 @@ el.dwVidPlayer.hidden = true;
         if (el.comViewpointOn) el.comViewpointOn.checked = s.viewpoint;
         if (el.comSrcCap) el.comSrcCap.value = s.srcCap;
         if (el.comSplitOn) el.comSplitOn.checked = s.splitOn;
-        if (el.comSplitMin) {
-          // 🔴 2026-12-03：切出授权剧档时，旧快照的 splitMin 往往是进入时抓到的 8，
-          //    会把用户在剧集深度解说下选的「1集切2条」覆盖回 8（甚至默认不拆）。
-          //    用户真实选择已记在 localStorage，优先恢复它。
-          let _restoreSplit = s.splitMin;
-          try {
-            const _ls = localStorage.getItem('vdl_com_split_min');
-            if (_ls != null) _restoreSplit = _ls;
-          } catch (_e) { /* 隐私模式忽略 */ }
-          el.comSplitMin.value = _restoreSplit;
-        }
+        // 统一从 comPrefs 恢复（用户上次真实选择）；快照只作为「从未选过」的兜底。
+        if (el.comSplitMin) el.comSplitMin.value = comPrefsGet('splitMin', s.splitMin);
         if (el.comTargetMin) el.comTargetMin.value = s.targetMin;
       } finally { _authApplying = false; }
     }
@@ -18010,7 +18050,8 @@ el.dwVidPlayer.hidden = true;
         const roleSel = document.getElementById('comViewRole');
         const roleCustom = document.getElementById('comViewRoleCustom');
         if (roleSel) roleSel.value = f.viewRole;
-        if (roleCustom) roleCustom.value = f.viewRoleCustom;
+        // comAuthFixedValues 没有 viewRoleCustom 键，旧代码会赋 undefined ⇒ 输入框显示「undefined」
+        if (roleCustom) roleCustom.value = f.viewRoleCustom || '';
         if (el.comViewpointOn) el.comViewpointOn.checked = f.viewpoint;
         if (el.comSrcCap) el.comSrcCap.value = f.srcCap;
         if (el.comSplitOn) el.comSplitOn.checked = f.splitOn;
