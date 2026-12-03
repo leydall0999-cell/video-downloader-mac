@@ -1272,6 +1272,11 @@
   // localStorage 单个 key、授权剧固定值。用户选了「1集切2条」被快照改回 8 就是这么来的。
   // 规则：只有**用户真实操作**写这里；程序赋值（授权剧固定 / 恢复 / 初始化）一律不写。
   // 优先级：用户本次实时选择 > comPrefs（上次真实选择）> 服务端配置（仅音量三项）> HTML 默认。
+  // 🔴 TDZ：这两个标志原来定义在文件后段（17703/17704），但本文件约 2965 行就会派发
+  //    change 事件，早期监听若读它们会抛「Cannot access uninitialized variable」⇒
+  //    必须在这里（所有监听之前）先声明。原处声明一并删除。
+  let _comTypeAutoSwitching = false;
+  let _authApplying = false;
   const COM_PREFS_KEY = 'vdl_com_prefs_v1';
   let comPrefs = {};
   try { comPrefs = JSON.parse(localStorage.getItem(COM_PREFS_KEY) || '{}') || {}; }
@@ -17721,8 +17726,8 @@ el.dwVidPlayer.hidden = true;
   // 原声明散落在 17416/17593~17598，晚于调用点 ⇒ ReferenceError / TDZ。
   let comTypeDirty = false;
   let _comTypeUserValue = 'deep_hl';
-  let _comTypeAutoSwitching = false;
-  let _authApplying = false;
+  // _comTypeAutoSwitching / _authApplying 已提前到文件顶部（1278/1279）声明，
+  // 供统一偏好监听在初始化早期安全读取；此处不再重复声明。
   let _authPreSnapshot = null;
   // 解说类型自定义下拉：点开/点外面收起；点选项更新 label + 隐藏 radio + 关 panel
   if (el.comTypeBtn && el.comTypePanel) {
