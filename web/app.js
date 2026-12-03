@@ -17433,7 +17433,17 @@ el.dwVidPlayer.hidden = true;
     // 保留函数与 change 监听，避免其它模板切换逻辑找不到引用。
   };
   if (el.comSplitOn) el.comSplitOn.addEventListener('change', comSplitSync);
-  if (el.comSplitMin) el.comSplitMin.addEventListener('change', comSplitSync);
+  // 🔴 2026-12-03：拆分选择必须跨重载保留。实测用户生成脚本时选了「1集切2条」，
+  //    到渲染时下拉已回到默认「不拆」⇒ !part 没下发、只出一条成片。
+  //    授权剧模板随后由 comAuthFixedValues 强制写回 8（程序赋值不触发 change，不会污染这里）。
+  try {
+    const _savedSplit = localStorage.getItem('vdl_com_split_min');
+    if (_savedSplit != null && el.comSplitMin) el.comSplitMin.value = _savedSplit;
+  } catch (_e) { /* 隐私模式忽略 */ }
+  if (el.comSplitMin) el.comSplitMin.addEventListener('change', () => {
+    try { localStorage.setItem('vdl_com_split_min', el.comSplitMin.value); } catch (_e) {}
+    comSplitSync();
+  });
   comSplitSync();
 
   // 平台合规（2026-11-23）：折叠头实时回显「观点型 / 原片≤N%」，收起时也能一眼看到。
@@ -17955,7 +17965,17 @@ el.dwVidPlayer.hidden = true;
         if (el.comViewpointOn) el.comViewpointOn.checked = s.viewpoint;
         if (el.comSrcCap) el.comSrcCap.value = s.srcCap;
         if (el.comSplitOn) el.comSplitOn.checked = s.splitOn;
-        if (el.comSplitMin) el.comSplitMin.value = s.splitMin;
+        if (el.comSplitMin) {
+          // 🔴 2026-12-03：切出授权剧档时，旧快照的 splitMin 往往是进入时抓到的 8，
+          //    会把用户在剧集深度解说下选的「1集切2条」覆盖回 8（甚至默认不拆）。
+          //    用户真实选择已记在 localStorage，优先恢复它。
+          let _restoreSplit = s.splitMin;
+          try {
+            const _ls = localStorage.getItem('vdl_com_split_min');
+            if (_ls != null) _restoreSplit = _ls;
+          } catch (_e) { /* 隐私模式忽略 */ }
+          el.comSplitMin.value = _restoreSplit;
+        }
         if (el.comTargetMin) el.comTargetMin.value = s.targetMin;
       } finally { _authApplying = false; }
     }
