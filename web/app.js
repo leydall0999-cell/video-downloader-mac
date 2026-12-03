@@ -6736,10 +6736,9 @@
     for (const [elRef, m] of [[el.dwModeImg, 'img'], [el.dwModePdf, 'pdf'], [el.dwModeVideo, 'video'], [el.dwModeMatting, 'matting']]) {
       if (elRef) elRef.classList.toggle('is-active', mode === m);
     }
-    el.dwImgStatus.textContent = '';
-    el.dwPdfStatus.textContent = '';
-    el.dwVidStatus.textContent = '';
-    if (el.matStatus) el.matStatus.textContent = '';
+    // 🔴 2026-12-03：不再在这里清状态文字。switchView 进入 dw 任一子页都会调本函数，
+    //    原来四行清空会把「处理完成 / 失败」的提示抹掉且定时器已结束 ⇒ 永远看不到结果。
+    //    状态由各任务自己更新；切视图只切面板，不动提示。
   };
 
   // 兜底保险：任何一个装着 <video> 的容器被 hidden，就把里面的播放器停掉。
@@ -20506,12 +20505,14 @@ el.dwVidPlayer.hidden = true;
       // 这里直接改 class（不调 setHistOpen），避免依赖它在本文件中的初始化顺序。
       document.body.classList.remove('com-hist-open');
     }
-    if (isUp) { el.ucStatus.textContent = ''; }
+    // 🔴 2026-12-03：切视图不再清空上传转换 / 去水印的状态回执。
+    //    这些文字是任务的「进行中 / 已完成」提示，清掉等于把结果抹了；状态由任务自己更新。
     if (isProfileGroup) loadProfile();
     if (isProfileAbout) loadAboutPanel();
     if (isProfileSupport) loadSupportAdmin();
     else _psStopPoll();
-    if (isDw) { el.dwImgStatus.textContent = ''; el.dwPdfStatus.textContent = ''; }
+    // loadQueue 在下载视图 hidden 时会早退 ⇒ 切回来补刷一次，队列概览不至于滞后
+    if (_isDefault && typeof loadQueue === 'function') loadQueue();
     // dw 系侧栏入口直达对应子面板（视图内 dw-tabs 按钮行已删，切换只经侧栏）
     const _dwPaneOf = { dw: 'img', dwpdf: 'pdf', dwvideo: 'video', matting: 'matting' };
     if (_dwPaneOf[view] && typeof dwSwitchPane === 'function') dwSwitchPane(_dwPaneOf[view]);
