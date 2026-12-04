@@ -13992,6 +13992,37 @@ el.dwVidPlayer.hidden = true;
   // 脚本面板事件
   el.comScriptSave.addEventListener('click', saveScript);
   el.comScriptRender.addEventListener('click', renderFromScript);
+
+  // 🔴 2026-12-04：文案停手 1 秒自动保存（用户：「改完老忘点保存」）。
+  // textarea 是动态生成的，用事件委托绑在容器上；定时器去重，连打只存最后一次。
+  // 注意：不引入后段 let 状态（TDZ 铁律）——定时器 id 挂在容器 DOM 属性上。
+  const _autoSaveTimerBox = el.comScriptSegments;
+  _autoSaveTimerBox.addEventListener('input', (ev) => {
+    const ta = ev.target;
+    if (!ta || !ta.classList || !ta.classList.contains('com-seg-text')) return;
+    if (!currentScriptJobId) return;
+    if (_autoSaveTimerBox._comAutosaveTid) clearTimeout(_autoSaveTimerBox._comAutosaveTid);
+    _autoSaveTimerBox._comAutosaveTid = setTimeout(async () => {
+      _autoSaveTimerBox._comAutosaveTid = null;
+      if (!currentScriptJobId || el.comScriptSave.disabled) return;  // 渲染中不打扰
+      // 只有确实改过才存：比对 textarea 当前值 vs 已保存值（与渲染前检测同一套逻辑）
+      let dirty = false;
+      const rows = el.comScriptSegments.querySelectorAll('.com-seg-row');
+      const saved = currentScriptSegments || [];
+      rows.forEach((row) => {
+        const t = row.querySelector('.com-seg-text');
+        if (!t) return;
+        const idx = parseInt(t.dataset.idx, 10);
+        const val = String(t.value || '').trim();
+        if (idx < 0 || row.classList.contains('is-ad')) { if (val) dirty = true; return; }
+        const old = saved[idx];
+        const oldNarr = old && typeof old === 'object' ? String(old.narration || '') : String(old || '');
+        if (val !== oldNarr.trim()) dirty = true;
+      });
+      if (!dirty) return;
+      await saveScript();
+    }, 1000);
+  });
   el.comScriptVoicePreview.addEventListener('click', previewVoice);
 
   // 在「全局配音」里选了「🎤 我的音色（克隆）」→ 把「配音引擎」也切到克隆（2026-09-20）。
