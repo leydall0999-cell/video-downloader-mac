@@ -390,14 +390,18 @@ def inject_llm_env(env: dict[str, str]) -> None:
 
     # 云端网关：可用时接管云端凭据。探测失败一律回退直连，绝不因此阻断任务。
     gw = None
-    # 🔴 2026-12-04：用户显式配了火山方舟(base_url 含 volces.com) ⇒ 直连方舟，
-    # 不让网关接管。方舟 Responses API 走免费额度；网关仅托管 DeepSeek。
-    # 只影响大模型调用，抠图/授权等走网关的功能不受影响。
-    _volc_direct = "volces.com" in base.lower()
+    # 🔴 2026-12-04：用户显式配了自定义中转（火山方舟/智谱等免费平台）⇒ 直连该平台，
+    # 不让网关接管。网关仅托管 DeepSeek；抠图/授权等走网关的功能不受影响。
+    # 判定：provider=custom 且 base_url 指向外部平台（非网关地址）⇒ 直连。
+    _custom_direct = (
+        str(cfg.get("provider") or "").strip().lower() == "custom"
+        and base
+        and "8888/gw" not in base
+    )
     try:
         from gateway_config import cloud_env as _gw_cloud_env
 
-        gw = None if _volc_direct else _gw_cloud_env(model)
+        gw = None if _custom_direct else _gw_cloud_env(model)
     except Exception:  # noqa: BLE001
         gw = None
     if not gw and not key and not ollama and not need_local:
