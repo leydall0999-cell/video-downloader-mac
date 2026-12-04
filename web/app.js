@@ -13509,8 +13509,15 @@ el.dwVidPlayer.hidden = true;
           const isAd = seg && (seg.ad || String(seg.note || '') === AD_NOTE);
           return isAd ? '广告段' : `#${o.index}`;
         }).join('、');
-        el.comScriptStatus.textContent =
-          `已保存，但 ${over.length} 段字数超出时长（${ids}）：渲染时这段画面会顺延多播几秒，可能与相邻段重复，建议精简或调大时长`;
+        // 🔴 2026-12-04：段号多时（实测 91 段）整串拼出来会把审核面板底部撑很高，
+        // 挡住审核区。默认只显示摘要一行，详细段号收进 <details> 折叠。
+        const _brief = over.slice(0, 6).map((o) => {
+          const seg = segments[(o.index || 0) - 1];
+          return (seg && (seg.ad || String(seg.note || '') === AD_NOTE)) ? '广告段' : `#${o.index}`;
+        }).join('、');
+        el.comScriptStatus.innerHTML =
+          `已保存，但 <b>${over.length} 段</b>字数超出时长（${_brief}${over.length > 6 ? ' 等' : ''}）：渲染时画面会顺延多播几秒，可能与相邻段重复` +
+          (over.length > 6 ? `<details class="com-warn-detail"><summary>查看全部 ${over.length} 段</summary>${ids}</details>` : '');
         el.comScriptStatus.className = 'com-script-status com-script-warn';
         el.comScriptStatus.hidden = false;   // 告警常驻，不自动消失
       } else {

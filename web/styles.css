@@ -3912,6 +3912,10 @@ html.theme-dark .com-hover-tip {
 .com-script-ok { color: var(--success, #16a34a); }
 .com-script-err { color: var(--danger, #dc2626); }
 .com-script-warn { color: var(--warning, #b45309); font-weight: 600; }
+.com-script-status.com-script-warn { max-width: 100%; }
+.com-warn-detail { margin-top: .25rem; font-weight: 400; font-size: .72rem; line-height: 1.4; }
+.com-warn-detail summary { cursor: pointer; color: var(--warning, #b45309); }
+.com-warn-detail:not([open]) ~ * { display: none; }
 
 /* ---- 页脚构建指纹：便于确认跑的是不是最新版 ---- */
 .app-footer {
