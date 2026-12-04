@@ -11956,7 +11956,15 @@ el.dwVidPlayer.hidden = true;
       subtitle_pos: (typeof comSubPosCustom === 'string' && comSubPosCustom.startsWith('y:'))
         ? comSubPosCustom
         : 'bottom',
-      max_chars: el.comMaxChars ? Number(el.comMaxChars.value) : 0,
+      // 2026-12-04 段数按「目标成片时长」反算（用户: 4分钟多少段/10分钟多少段）。
+      //   成片时长(分钟) × 60 × 4.7字/秒 ≈ 总字数 → 管线用它反算段数、卡每段字数。
+      //   🔴 成片时长优先（用户主要按它调）；没设(=0/跟随模板)才用「解说长度」滑块的字数。
+      //   时长滑块 el.comTargetMin 在 710 行早已定义，无 TDZ 风险。
+      max_chars: (() => {
+        const _tmin = el.comTargetMin ? Number(el.comTargetMin.value) : 0;
+        if (_tmin > 0) return Math.round(_tmin * 60 * 4.7);
+        return el.comMaxChars ? Number(el.comMaxChars.value) : 0;
+      })(),
       // retain_pct 恒为 null：已由「理想成片时长」软目标（render 阶段 !dur=）取代。
       // 必须发 null——若沿用旧比例值会让写稿阶段误裁剪转写稿到前 N%，与「整集解说」诉求冲突。
       retain_pct: null,
