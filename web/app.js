@@ -13587,6 +13587,30 @@ el.dwVidPlayer.hidden = true;
       const _fail = el.comScriptStatus.className.includes('com-script-err');
       if (_fail) return;
     }
+    // 🔴 2026-12-04：渲染前最终核对——把容易漏改的设置摊开让用户确认。
+    // 渲染一旦提交，稿子和参数就锁死在远端 worker，改面板不影响本次成片；
+    // 所以「开始后才发现没改好」只能在点下去之前拦住。
+    try {
+      const _o = comGetOptions();
+      const _nSeg = el.comScriptSegments.querySelectorAll('.com-seg-row').length;
+      let _nChars = 0;
+      el.comScriptSegments.querySelectorAll('.com-seg-text').forEach((t) => { _nChars += String(t.value || '').trim().length; });
+      const _split = el.comSplitMin ? el.comSplitMin.options[el.comSplitMin.selectedIndex] : null;
+      const _splitTxt = _split ? _split.textContent.trim() : '未选';
+      const _tplName = { standard: '原片配旁白', series: '剧集深度解说', reconstruct: '重构叙事二创', douyin: '抖音合规' }[_o.template] || _o.template;
+      const _voice = el.comVoice ? (el.comVoice.options[el.comVoice.selectedIndex] || {}).textContent : '';
+      const _check = [
+        `解说词：${_nSeg} 段 / 约 ${_nChars} 字（已自动保存）`,
+        `拆分：${_splitTxt}`,
+        `模板：${_tplName}`,
+        `配音：${(_voice || '').trim() || (el.comGlobalVoice ? el.comGlobalVoice.value : '默认')}`,
+        '',
+        '渲染开始后，稿子和设置就锁定了，改面板不影响本次成片。',
+        '如果还有地方要改，点「返回修改」；确认无误点「开始渲染」。',
+      ].join('\n');
+      const _ok = await showConfirm(_check, { okText: '开始渲染', cancelText: '返回修改' });
+      if (!_ok) return;
+    } catch (_e) { /* 核对弹窗异常不阻止渲染 */ }
     el.comScriptRender.disabled = true;
     el.comScriptRender.textContent = '渲染中…';
     el.comScriptSave.disabled = true;
