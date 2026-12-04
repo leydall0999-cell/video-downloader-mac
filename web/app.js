@@ -13552,6 +13552,41 @@ el.dwVidPlayer.hidden = true;
       el.comScriptStatus.textContent = '未找到当前任务，请重新生成脚本后再试';
       return;
     }
+    // 🔴 2026-12-04：渲染前自动保存未落盘的修改。
+    // 用户实测反馈「改完文案忘了点保存就开始渲染」——渲染读的是后端 script.json，
+    // 面板里的改动没保存就用不上。这里逐段比对 textarea 当前值 vs 已保存值，
+    // 有差异（文案/时间/广告/删除）就先 await saveScript() 落盘，再继续渲染。
+    let _dirty = false;
+    try {
+      const _rows = el.comScriptSegments.querySelectorAll('.com-seg-row');
+      const _saved = currentScriptSegments || [];
+      _rows.forEach((row) => {
+        const ta = row.querySelector('.com-seg-text');
+        if (!ta) return;
+        const idx = parseInt(ta.dataset.idx, 10);
+        const isAd = row.classList.contains('is-ad');
+        const val = String(ta.value || '').trim();
+        if (idx < 0 || isAd) { if (val) _dirty = true; return; }  // 新广告/新段
+        const old = _saved[idx];
+        const oldNarr = old && typeof old === 'object' ? String(old.narration || '') : String(old || '');
+        if (val !== oldNarr.trim()) _dirty = true;
+        // 自动校准改过时间的段：比对面板 start/end 与已保存值
+        if (ta.dataset.calibrated === '1' && old && typeof old === 'object') {
+          const st = parseFloat(ta.dataset.start) || 0, en = parseFloat(ta.dataset.end) || 0;
+          if (Math.abs(st - (Number(old.start) || 0)) > 0.01 || Math.abs(en - (Number(old.end) || 0)) > 0.01) _dirty = true;
+        }
+      });
+    } catch (_e) { _dirty = false; }
+    if (_dirty) {
+      el.comScriptStatus.hidden = false;
+      el.comScriptStatus.className = 'com-script-status';
+      el.comScriptStatus.textContent = '检测到未保存的修改，正在自动保存后再渲染…';
+      await saveScript();
+      // 保存失败会在 saveScript 内写红色状态并 return（currentScriptSegments 不更新），
+      // 此时中止渲染，避免用旧稿渲出错误成片。
+      const _fail = el.comScriptStatus.className.includes('com-script-err');
+      if (_fail) return;
+    }
     el.comScriptRender.disabled = true;
     el.comScriptRender.textContent = '渲染中…';
     el.comScriptSave.disabled = true;
