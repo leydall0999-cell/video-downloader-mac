@@ -27,7 +27,8 @@ LATEST_JSON="$REPO/dist/latest.json"
 VPS_HOST="${VDL_UPDATE_HOST:-root@8.138.223.3}"
 VPS_DIR="${VDL_UPDATE_DIR:-/opt/vdl-update}"
 PUB_BASE="${VDL_UPDATE_BASE_URL:-http://8.138.223.3:8765}"
-NOTES="${VDL_RELEASE_NOTES:-性能优化与问题修复}"
+# 2026-12-04 与 win 脚本对齐：空说明就是真空，不再兜底代写（用户铁律「更新说明一律留白」）
+NOTES="${VDL_RELEASE_NOTES-}"
 # 更新内容支持多行（2026-09-26）：用户端「关于本应用」按行渲染成列表。
 #   VDL_RELEASE_NOTES=$'新增：媒体库搜索\n修复：积分到期提示' bash publish_update.sh
 #   或把多行说明写进文件：VDL_RELEASE_NOTES_FILE=/tmp/notes.txt bash publish_update.sh
