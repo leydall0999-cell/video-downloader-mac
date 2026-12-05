@@ -3666,10 +3666,11 @@
           <div class="rs-row">
             <label class="adv-label" for="comMaxChars">解说长度（字数上限）</label>
             <div class="rs-line">
-              <input type="range" id="comMaxChars" min="0" max="6000" step="100" value="0" />
+              <!-- 2026-12-05：上限 6000→24000（≈85 分钟），一小时长片留足余量 -->
+              <input type="range" id="comMaxChars" min="0" max="24000" step="300" value="0" />
               <span class="rs-val" id="comMaxCharsVal">不限</span>
             </div>
-            <p class="adv-note">0=不限制；短视频想短就调小（如 600），课程想长就调大</p>
+            <p class="adv-note">0=不限制（长片按视频时长自动排段）；短视频调小（如 600），一小时长片调到 18000 以上</p>
           </div>
           <div class="rs-row">
             <label class="adv-label" for="comSrcPct">原片占比（多看原片·解说少一点）</label>
