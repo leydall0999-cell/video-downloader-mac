@@ -706,6 +706,10 @@
     comFeatherHint: $('comFeatherHint'),
     comMaxChars: $('comMaxChars'),
     comMaxCharsVal: $('comMaxCharsVal'),
+    // 原片占比（2026-12-04）：隔断模式下每段解说后插原片段，让观众多看原片
+    comSrcPct: $('comSrcPct'),
+    comSrcPctVal: $('comSrcPctVal'),
+    comNoCard: $('comNoCard'),
     // 缩短成片时长（2026-11-15 二次改）：右栏折叠卡；上限动态＝起点→终点整片分钟数
     comTargetMin: $('comTargetMin'),
     comTargetMinVal: $('comTargetMinVal'),
@@ -11956,15 +11960,11 @@ el.dwVidPlayer.hidden = true;
       subtitle_pos: (typeof comSubPosCustom === 'string' && comSubPosCustom.startsWith('y:'))
         ? comSubPosCustom
         : 'bottom',
-      // 2026-12-04 段数按「目标成片时长」反算（用户: 4分钟多少段/10分钟多少段）。
-      //   成片时长(分钟) × 60 × 4.7字/秒 ≈ 总字数 → 管线用它反算段数、卡每段字数。
-      //   🔴 成片时长优先（用户主要按它调）；没设(=0/跟随模板)才用「解说长度」滑块的字数。
-      //   时长滑块 el.comTargetMin 在 710 行早已定义，无 TDZ 风险。
-      max_chars: (() => {
-        const _tmin = el.comTargetMin ? Number(el.comTargetMin.value) : 0;
-        if (_tmin > 0) return Math.round(_tmin * 60 * 4.7);
-        return el.comMaxChars ? Number(el.comMaxChars.value) : 0;
-      })(),
+      // 2026-12-04 「解说长度」直接控解说量（字数），与「成片时长」两个滑块独立：
+      //   解说长度 → 旁白总字数 → 管线反算段数/卡每段字数（少写就多留原片）；
+      //   成片时长 → 渲染期 !dur（设了才跳过知识卡隔断、保留原片）。
+      //   🔴 两者不可互相覆盖：想「解说少、原片多」= 成片时长调大 + 解说长度调小。
+      max_chars: el.comMaxChars ? Number(el.comMaxChars.value) : 0,
       // retain_pct 恒为 null：已由「理想成片时长」软目标（render 阶段 !dur=）取代。
       // 必须发 null——若沿用旧比例值会让写稿阶段误裁剪转写稿到前 N%，与「整集解说」诉求冲突。
       retain_pct: null,
@@ -12555,6 +12555,12 @@ el.dwVidPlayer.hidden = true;
       const srcCapEl = document.getElementById('comSrcCap');
       const srcCap = srcCapEl ? (parseInt(srcCapEl.value, 10) || 0) : 0;
       if (srcCap >= 5 && srcCap < 100) spec += `!src=${srcCap}`;
+      // 多看原片（2026-12-04）：隔断模式下每段解说后插原片段，使原片约占成片 N%。
+      // 管线把每片打到 ≤7.5s，抖音「短片段拼接」判定不变；0=不插（保持原行为）。
+      const srcPct = el.comSrcPct ? (parseInt(el.comSrcPct.value, 10) || 0) : 0;
+      if (srcPct >= 5 && srcPct <= 60) spec += `!srcpct=${srcPct}`;
+      // 不插原创信息卡：段与段直连，靠原片段做呼吸
+      if (el.comNoCard && el.comNoCard.checked) spec += '!noc=1';
       // 观点型文案一并带上：script-only 已经下过一次，这里重复带是为了让
       // script.json 的 options.crop_ratio 自描述（审核面板保存后重渲仍保持一致）。
       if (el.comViewpointOn && el.comViewpointOn.checked) spec += '!vp=1';
@@ -17564,13 +17570,25 @@ el.dwVidPlayer.hidden = true;
   comSyncSplitHandle();
   if (el.comMaxChars) {
     el.comMaxChars.addEventListener('input', () => {
-      if (el.comMaxCharsVal) el.comMaxCharsVal.textContent = (Number(el.comMaxChars.value) === 0) ? '不限' : (Number(el.comMaxChars.value) + '字');
+      if (el.comMaxCharsVal) (() => { const _v = Number(el.comMaxChars.value); el.comMaxCharsVal.textContent = (_v === 0) ? '不限' : (_v + '字 ≈ ' + (_v / 4.7 / 60).toFixed(1) + '分钟解说'); })();
     });
   }
   // 初始化：根据默认值同步显隐与回显
   // （BGM 的三行初始化 2026-09-18 删除：comBgm* 元素已不存在，配乐改用 comMusic；
   //   comMusicSync() 在音乐轨自己的初始化里调用。）
-  if (el.comMaxChars && el.comMaxCharsVal) el.comMaxCharsVal.textContent = (Number(el.comMaxChars.value) === 0) ? '不限' : (Number(el.comMaxChars.value) + '字');
+  if (el.comMaxChars && el.comMaxCharsVal) (() => { const _v = Number(el.comMaxChars.value); el.comMaxCharsVal.textContent = (_v === 0) ? '不限' : (_v + '字 ≈ ' + (_v / 4.7 / 60).toFixed(1) + '分钟解说'); })();
+
+  // 原片占比滑块（2026-12-04）：0=不插；>0=隔断模式下每段解说后插原片段
+  const comSyncSrcPct = () => {
+    if (!el.comSrcPctVal || !el.comSrcPct) return;
+    const v = Number(el.comSrcPct.value) || 0;
+    el.comSrcPctVal.textContent = v === 0 ? '不插' : ('原片 ' + v + '% · 解说 ' + (100 - v) + '%');
+  };
+  if (el.comSrcPct) {
+    el.comSrcPct.addEventListener('input', comSyncSrcPct);
+    comSyncSrcPct();
+  }
+  if (el.comSrcPctVal) comSyncSrcPct();
 
   // 缩短成片时长：拖动只刷读数/提示；起点终点或换片变化时由 comSyncTargetRange 重算量程
   if (el.comTargetMin) el.comTargetMin.addEventListener('input', comSyncTargetMinHint);
