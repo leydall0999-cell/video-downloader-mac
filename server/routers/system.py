@@ -297,6 +297,153 @@ def _http_download(url: str, dest: Path, timeout: int = _DOWNLOAD_TIMEOUT,
                             pass  # 进度上报失败绝不能中断下载
 
 
+# ── 多线程分段下载（2026-12-05）──────────────────────────────────────────────
+# 动因：更新包改走 Cloudflare R2 后实测「单连接 5.87 Mbps，8 连接合计约 4 MB/s」——
+#   CF 单流受 TCP 窗口/RTT 限制，单线程吃不满带宽；20.4 MB 增量单流约 29 秒，
+#   多线程可压到 2~3 秒。ECS 直连那边是**总带宽硬顶**（4 并发合计仅 2.5 Mbps），
+#   多线程对它无害（总和不变），故可无条件开启。
+# 三条约束（缺一条就会产出坏包）：
+#   1) 先探测 Range 支持（206 + Content-Range）；不支持直接退回单流。盲拼分片会把
+#      整包当分片写进去，文件必坏。
+#   2) 任一分片重试后仍失败 → 丢弃全部分片、退回单流整包。宁可慢，不能坏。
+#   3) 进度用「已落盘总字节 / 总大小」汇总并节流到整数百分比，避免多线程刷爆回调。
+_DL_WORKERS_DEFAULT = 6
+_DL_MIN_PARALLEL_BYTES = 4 * 1024 * 1024
+
+
+def _range_total(url: str, timeout: int) -> int:
+    """探测服务端是否支持 Range 并返回总字节数；不支持返回 0。"""
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "VDL-Update/1.0", "Range": "bytes=0-0"}
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        if getattr(resp, "status", None) != 206:
+            return 0
+        cr = resp.headers.get("Content-Range", "") or ""
+        if "/" not in cr:
+            return 0
+        tail = cr.rsplit("/", 1)[-1].strip()
+        return int(tail) if tail.isdigit() else 0
+
+
+def _http_download_parallel(url: str, dest: Path, timeout: int = _DOWNLOAD_TIMEOUT,
+                            on_progress=None, workers: int = 0) -> None:
+    """分段并发下载；不支持 Range 或任一分片失败 → 退回单流 _http_download。"""
+    import threading
+
+    n = int(workers or os.environ.get("VDL_UPDATE_DL_WORKERS") or _DL_WORKERS_DEFAULT)
+    n = max(1, min(12, n))
+
+    def _fallback() -> None:
+        _http_download(url, dest, timeout=timeout, on_progress=on_progress)
+
+    try:
+        total = _range_total(url, timeout) if n > 1 else 0
+    except Exception:
+        total = 0
+    if total < _DL_MIN_PARALLEL_BYTES or n < 2:
+        _fallback()
+        return
+
+    step = (total + n - 1) // n
+    parts = [dest.parent / (dest.name + ".part%d" % i) for i in range(n)]
+    lock = threading.Lock()
+    prog = [0] * n          # 每个分片自己已落盘的字节数
+    seen = [-1]             # 上次上报的整数百分比（节流）
+
+    def _emit() -> None:
+        if not on_progress or not total:
+            return
+        with lock:
+            done_now = sum(prog)
+            pct = int(min(1.0, done_now / total) * 100)
+            if pct == seen[0]:
+                return
+            seen[0] = pct
+        try:
+            on_progress(done_now, total)
+        except Exception:
+            pass            # 进度上报失败绝不能中断下载
+
+    def _get_range(i: int) -> bool:
+        start = i * step
+        if start >= total:
+            prog[i] = 0
+            return True
+        end = min(total - 1, start + step - 1)
+        expect = end - start + 1
+        for _attempt in range(3):
+            with lock:
+                prog[i] = 0
+            try:
+                req = urllib.request.Request(url, headers={
+                    "User-Agent": "VDL-Update/1.0",
+                    "Range": "bytes=%d-%d" % (start, end),
+                })
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    if getattr(resp, "status", None) != 206:
+                        return False
+                    got = 0
+                    with open(parts[i], "wb") as f:
+                        while True:
+                            blk = resp.read(1024 * 1024)
+                            if not blk:
+                                break
+                            f.write(blk)
+                            got += len(blk)
+                            with lock:
+                                prog[i] = got
+                            _emit()
+                if got == expect:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    results = [False] * n
+
+    def _run(k: int) -> None:
+        results[k] = _get_range(k)
+
+    threads = [threading.Thread(target=_run, args=(i,), daemon=True) for i in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    if all(results):
+        try:
+            with open(dest, "wb") as out:
+                for p in parts:
+                    with open(p, "rb") as f:
+                        while True:
+                            blk = f.read(4 * 1024 * 1024)
+                            if not blk:
+                                break
+                            out.write(blk)
+            if dest.stat().st_size == total:
+                for p in parts:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+                return
+        except Exception:
+            pass
+
+    # 失败：清干净分片与半成品，退回单流整包（从头下，绝不复用坏数据）
+    for p in parts:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    try:
+        dest.unlink()
+    except OSError:
+        pass
+    _fallback()
+
+
 def _sha256_of(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -455,7 +602,7 @@ def _prepare_update(data: dict, work: Path, bundle: Path, target_ver: str,
             if on_pct and total > 0:
                 frac = min(1.0, float(done) / float(total))
                 on_pct(lo + (hi - lo) * frac)
-        _http_download(url_, dest_, timeout=_DOWNLOAD_TIMEOUT, on_progress=_cb)
+        _http_download_parallel(url_, dest_, timeout=_DOWNLOAD_TIMEOUT, on_progress=_cb)
 
     # —— 增量分支：已装版本 == from_version 且补丁可用 ——
     from_ver = str(data.get("from_version") or "")
