@@ -799,6 +799,29 @@ else
   echo "   ⚠️ 未取到 Chromium ⇒ 抖音解析退回系统 Chrome/Edge（未装则该功能不可用）"
 fi
 
+# 🔴 2026-12-05 瘦身：PyInstaller 默认不 strip，包内 .so/.dylib 带完整符号表。
+#   实测 10 个大文件 208.3MB → 160.7MB（省 47.6MB）：
+#     onnxruntime_pybind11 -12.3 / sherpa libonnxruntime -10.0 / libonnxruntime -9.6 / cv2 -9.5
+#   约束（都很关键）：
+#   1) 绝不 strip Contents/MacOS/<主可执行>：PyInstaller 把 PYZ 以追加段挂在可执行文件
+#      尾部，strip 会改 Mach-O 布局、破坏归档偏移 ⇒ 启动即崩。故只处理 .so/.dylib。
+#   2) 扩展名以外的（deno/aria2c/chrome-headless-shell）上游本就 stripped，实测省 0。
+#   3) strip 会作废签名 ⇒ 必须排在下面 codesign 之前。
+#   4) 顺带移走 onnxruntime 的**离线调优工具**（--collect-all 带进来的 tools/*.py，
+#      4.4MB，运行时从不调用；grep onnxruntime.tools 全仓零命中）。
+echo "▶ 剥离调试符号 + 清理未用数据（瘦身）"
+_APP="$REPO/dist/VideoDownloader.app"
+if [ -d "$_APP" ]; then
+  _mb_before=$(du -sm "$_APP" | cut -f1)
+  if [ -d "$_APP/Contents/Resources/onnxruntime/tools" ]; then
+    mv "$_APP/Contents/Resources/onnxruntime/tools" "$REPO/dist/_old_ortools_$$" 2>/dev/null || true
+  fi
+  find "$_APP" -type f \( -name "*.so" -o -name "*.dylib" \) -print0 2>/dev/null \
+    | xargs -0 -n1 -P4 strip -x 2>/dev/null || true
+  _mb_after=$(du -sm "$_APP" | cut -f1)
+  echo "   strip 完成：${_mb_before}MB → ${_mb_after}MB（省 $((_mb_before-_mb_after))MB）"
+fi
+
 echo "▶ 签名（ad-hoc）"
 codesign --force --deep --sign - "$REPO/dist/VideoDownloader.app" 2>/dev/null
 xattr -dr com.apple.quarantine "$REPO/dist/VideoDownloader.app" 2>/dev/null
