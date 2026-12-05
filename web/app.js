@@ -17608,13 +17608,13 @@ el.dwVidPlayer.hidden = true;
   comSyncSplitHandle();
   if (el.comMaxChars) {
     el.comMaxChars.addEventListener('input', () => {
-      if (el.comMaxCharsVal) (() => { const _v = Number(el.comMaxChars.value); el.comMaxCharsVal.textContent = (_v === 0) ? '不限' : (_v + '字 ≈ ' + (_v / 4.7 / 60).toFixed(1) + '分钟解说'); })();
+      if (el.comMaxCharsVal) (() => { const _v = Number(el.comMaxChars.value); el.comMaxCharsVal.textContent = (_v === 0) ? '不限' : (_v + '字 ≈ ' + (_v / 300).toFixed(1) + '分钟解说'); })();
     });
   }
   // 初始化：根据默认值同步显隐与回显
   // （BGM 的三行初始化 2026-09-18 删除：comBgm* 元素已不存在，配乐改用 comMusic；
   //   comMusicSync() 在音乐轨自己的初始化里调用。）
-  if (el.comMaxChars && el.comMaxCharsVal) (() => { const _v = Number(el.comMaxChars.value); el.comMaxCharsVal.textContent = (_v === 0) ? '不限' : (_v + '字 ≈ ' + (_v / 4.7 / 60).toFixed(1) + '分钟解说'); })();
+  if (el.comMaxChars && el.comMaxCharsVal) (() => { const _v = Number(el.comMaxChars.value); el.comMaxCharsVal.textContent = (_v === 0) ? '不限' : (_v + '字 ≈ ' + (_v / 300).toFixed(1) + '分钟解说'); })();
 
   // 原片占比滑块（2026-12-04）：0=不插；>0=隔断模式下每段解说后插原片段
   const comSyncSrcPct = () => {
