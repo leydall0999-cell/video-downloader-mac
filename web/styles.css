@@ -6547,7 +6547,12 @@ html.com-theater { overflow: hidden; }
   width: 250px; flex: none; margin: 0;
   display: flex; align-items: center; padding: .4rem .8rem;
 }
-.com-actionbar .com-enhance-section .com-opt-block { display: flex; align-items: center; gap: .6rem; width: 100%; }
+/* 🔴 2026-12-05：卡片内现在有「解说长度」+「原片占比」两个 block。
+   原来是单行 flex（只放一个滑块），两个块会被塞进 250px 一行 ⇒ 标题溢出、
+   滑块错位、checkbox 文案撑爆（用户截图「排版乱了」）。
+   改为纵向排列，每个 block 自己仍是一行 flex（标题+滑块+数值）。 */
+.com-actionbar .com-enhance-section { flex-direction: column; align-items: stretch; flex: 1 1 320px; min-width: 300px; }
+.com-actionbar .com-enhance-section .com-opt-block { display: flex; align-items: center; gap: .6rem; width: 100%; flex: none; }
 .com-actionbar .com-enhance-section .com-opt-title { flex: none; font-size: .74rem; white-space: nowrap; color: var(--text-mute); }
 .com-actionbar .com-enhance-section .com-opt-row { flex: 1; margin: 0; flex-wrap: nowrap; }
 /* 滑块弹性填充、数值固定右侧同行——原 width:100% 会把「不限」挤到下一行 */
@@ -6976,7 +6981,8 @@ body.com-hist-open #comHistScrim { opacity: 1; pointer-events: auto; }
 #commentaryView #comHistory .com-empty { margin: .4rem; padding: 1.1rem .6rem; font-size: .76rem; }
 /* 操作条：中栏窄时「解说长度」卡自动换行到下一行，不再挤压生成按钮 */
 .com-actionbar { flex-wrap: wrap; }
-.com-actionbar .com-enhance-section { width: auto; flex: 1 1 230px; min-width: 200px; }
+/* 2026-12-05：原 min-width:200px 放不下「解说长度 + 原片占比」两块纵向堆叠 */
+.com-actionbar .com-enhance-section { width: auto; flex: 1 1 320px; min-width: 300px; }
 /* 时间轴标题/数值/缩放不换行 */
 .com-tl-head { white-space: nowrap; }
 .com-tl-title, .com-tl-range, .com-tl-cut, .com-tl-zoom { flex: none; }
@@ -7033,6 +7039,12 @@ body.com-hist-open #comHistScrim { opacity: 1; pointer-events: auto; }
 /* 操作条内生成按钮去掉旧 margin；字数上限卡隐藏长 hint */
 .com-actionbar #comGenerateRow .com-generate-main { margin-top: 0; }
 .com-actionbar .com-enhance-section .com-retain-hint { display: none; }
+/* 原片占比块：提示文案与 checkbox 允许换行但保持小字，不撑破窄卡片 */
+.com-actionbar .com-enhance-section #comSrcPct + .com-vol-val { min-width: 2.8rem; }
+.com-actionbar .com-enhance-section .com-check-row {
+  flex: 1 1 100%; margin-top: .25rem; font-size: .74rem;
+  line-height: 1.35; white-space: normal; color: var(--text-mute);
+}
 /* 进度条空态时隐藏底部粘性条（避免整宽空白条） */
 .com-bottom:has(#comProgress[hidden]) { display: none; }
 
@@ -7391,7 +7403,8 @@ html.theme-dark #commentaryView .com-ai-config .adv-summary { color: #A5B4FC; }
   box-shadow: 0 4px 12px rgba(79, 70, 229, .22);
 }
 /* 右侧「解说长度」卡吃掉空出来的余量，操作条仍是满宽 */
-#commentaryView .com-actionbar .com-enhance-section { flex: 1 1 200px; }
+/* 2026-12-05：两块滑块需要更多宽度（原 200px 挤到错位） */
+#commentaryView .com-actionbar .com-enhance-section { flex: 1 1 320px; }
 
 /* ======================================================================
    ===== 全局深色主题（2026-09-17）：个人中心「界面主题」可切换 =====
