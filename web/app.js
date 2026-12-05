@@ -12611,7 +12611,16 @@ el.dwVidPlayer.hidden = true;
       //    选 0 就完全不下发 !part（发 !part=0 会被后端当异常档位）。
       const smEl = document.getElementById('comSplitMin');
       const sm = smEl ? (parseInt(smEl.value, 10) || 0) : 0;
-      if (sm > 0 && !_isReconstructForPart) spec += `!part=${sm}`;
+      if (sm > 0 && !_isReconstructForPart) {
+        // 2026-12-05：档位文案是「1集切N条」，表达的**条数**意图；
+        // 同时下发 !parts=N（目标条数，管线按 total/N 反推上限）和 !part=sm（旧版分钟上限，
+        // 老包只认 !part 时仍能工作）。只发 !part 会让 13 分钟成片在「≤22分钟」上限下
+        // 不拆条 ⇒ 用户选了「切2条」却得到单条、还弹错误的“没有分段合集”提示。
+        const _opt = smEl && smEl.selectedIndex >= 0 ? smEl.options[smEl.selectedIndex] : null;
+        const _nParts = _opt ? (parseInt(_opt.getAttribute('data-parts'), 10) || 0) : 0;
+        if (_nParts > 1) spec += `!parts=${_nParts}`;
+        spec += `!part=${sm}`;
+      }
     }
     return spec;
   };
@@ -15042,6 +15051,34 @@ el.dwVidPlayer.hidden = true;
         el.comTrimTitle.textContent = '';
       }
     }
+    // 🔴 2026-12-05：彻底修「有时长但预览全黑」。
+    //   WKWebView 在 preload=metadata + 暂停于 0 时只解析元数据、**不解码首帧** ⇒
+    //   界面显示 45:33 时长，画面却是黑的，羽化框/字幕提示还浮在上面（用户反复截图）。
+    //   主动 seek 到 0.2s 强制解码一帧；个别版本仍不解码时用静音瞬播即停兜底。
+    //   只在「本次 src 尚未踢过」时执行一次，不干扰用户后续播放/裁剪位置。
+    let _firstFrameKicked = false;
+    const _kickFirstFrame = () => {
+      const v = el.comPreview;
+      if (!v || _firstFrameKicked || !v.videoWidth || !isFinite(v.duration)) return;
+      _firstFrameKicked = true;
+      try {
+        if (v.currentTime < 0.05) v.currentTime = Math.min(0.2, v.duration || 0.2);
+      } catch (e) { /* 某些源 seek 未就绪，交给 canplay 兜底 */ }
+      setTimeout(() => {
+        if (v.readyState >= 2) return;   // HAVE_CURRENT_DATA：首帧已解码
+        try {
+          const wasMuted = v.muted;
+          v.muted = true;
+          const pr = v.play();
+          if (pr && pr.then) {
+            pr.then(() => { v.pause(); v.muted = wasMuted; })
+              .catch(() => { v.muted = wasMuted; });
+          }
+        } catch (e) { /* 自动播放被拒也不影响后续手动播放 */ }
+      }, 800);
+    };
+    el.comPreview.onloadeddata = _kickFirstFrame;
+    el.comPreview.oncanplay = _kickFirstFrame;
     el.comPreview.onloadedmetadata = () => {
       comPreviewDuration = el.comPreview.duration || 0;
       comPreviewW = el.comPreview.videoWidth || 0;
@@ -15219,9 +15256,10 @@ el.dwVidPlayer.hidden = true;
       const tryOpen = () => {
         const dir = cands.shift();
         if (!dir) {
-          // 2026-12-03 原文案「这批还没生成合集目录」让人以为出错了 ⇒ 说人话：
-          // 单条成片本来就没有合集，只有重构叙事二创拆成多条才会有 _分段。
-          showToast('这条是单独成片，没有分段合集；只有「重构叙事二创」拆成多条时才会生成 _分段 目录');
+          // 🔴 2026-12-05 修正：原文案「只有重构叙事二创拆成多条才会有 _分段」是**错的**——
+          //   「拆成多条」（按时间切）同样会生成 <成片名>_分段 目录（第10/11/12集都是），
+          //   用户被这句话误导了好几轮。真实原因多半是：成片比每条上限短，管线按设计没拆。
+          showToast('没找到分段目录：这条成片未超过「每条时长上限」，所以按设计没有拆条。想拆就到「拆成多条」选更小的每条时长（如 1 集切 4 条），再重新渲染。');
           return;
         }
         Promise.resolve(api.reveal_path(dir)).then((r) => {

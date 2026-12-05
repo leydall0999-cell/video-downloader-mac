@@ -2856,7 +2856,7 @@
         <!-- 🔴 2026-09-17 晚：原生 controls 已移除（用户要求「把播放模块移到视频预览下方、
              生成脚本上方」）→ 控制条改由下方 #comPlayerBar 承担，画面里不再压一条控件。
              点击画面仍可播放/暂停（app.js 的 initComPlayerBar 里绑定）。 -->
-        <video id="comPreview" class="com-preview" preload="metadata" playsinline data-page-node-id="OBkdzQdGaipwDNH1zB1P8I"></video>
+        <video id="comPreview" class="com-preview" preload="auto" playsinline data-page-node-id="OBkdzQdGaipwDNH1zB1P8I"></video>
         <!-- 原字幕羽化覆层用的 canvas。🔴 2026-09-18 两轮反馈后的口径：
              默认**不画**擦除模拟（用户第 1 轮：带内那块拉伸糊块会被当成乱码）；
              但卡片里新增了「预览擦除效果」勾选框（#comFeatherSim → comFeather.sim），
@@ -3661,15 +3661,15 @@
               <!-- 2026-12-03 用户「加个不拆，默认显示不拆」：value=0 = 不下发 !part；
                    授权剧模板仍会由 comAuthFixedValues 强制切回 8（1 集切 6 条）。 -->
               <option value="0" selected>不拆</option>
-              <option value="22">1 集切 2 条（约 22 分钟/条）</option>
-              <option value="15">1 集切 3 条（约 15 分钟/条）</option>
-              <option value="11">1 集切 4 条（约 11 分钟/条）</option>
-              <option value="9">1 集切 5 条（约 9 分钟/条）</option>
-              <option value="8">1 集切 6 条（约 8 分钟/条）</option>
-              <option value="6">1 集切 8 条（约 6 分钟/条）</option>
-              <option value="5">1 集切 9 条（约 5 分钟/条）</option>
-              <option value="4">1 集切 11 条（约 4 分钟/条）</option>
-              <option value="3">1 集切 15 条（约 3 分钟/条，纪录片/动漫）</option>
+              <option value="22" data-parts="2">1 集切 2 条（约 22 分钟/条）</option>
+              <option value="15" data-parts="3">1 集切 3 条（约 15 分钟/条）</option>
+              <option value="11" data-parts="4">1 集切 4 条（约 11 分钟/条）</option>
+              <option value="9" data-parts="5">1 集切 5 条（约 9 分钟/条）</option>
+              <option value="8" data-parts="6">1 集切 6 条（约 8 分钟/条）</option>
+              <option value="6" data-parts="8">1 集切 8 条（约 6 分钟/条）</option>
+              <option value="5" data-parts="9">1 集切 9 条（约 5 分钟/条）</option>
+              <option value="4" data-parts="11">1 集切 11 条（约 4 分钟/条）</option>
+              <option value="3" data-parts="15">1 集切 15 条（约 3 分钟/条，纪录片/动漫）</option>
             </select>
           </div>
         </div>
