@@ -72,7 +72,12 @@ def main(old_app: str, new_app: str, out: str, bsdiff: str) -> None:
                     same = False
                 if same:
                     continue  # 未变更
-                if BSDIFF_MIN < os.path.getsize(np_) <= BSDIFF_MAX and os.path.isfile(np_) and os.path.isfile(old[rel]):
+                # 🔴 2026-12-05：**先判 isfile 再 getsize**。包里可能存在「悬空软链」
+                # （构建期移走了目标目录，如 onnxruntime/tools），
+                # 对它调 os.path.getsize() 会抛 FileNotFoundError ⇒ 整个增量生成中断，
+                # 脚本只好退回纯全量（用户被迫下 365MB）。isfile() 对悬空链返回 False。
+                if (os.path.isfile(np_) and os.path.isfile(old[rel])
+                        and BSDIFF_MIN < os.path.getsize(np_) <= BSDIFF_MAX):
                     patch = "/tmp/vdl_delta_patch_%d.bin" % idx
                     try:
                         subprocess.run([bsdiff, old[rel], np_, patch], check=True, timeout=180)

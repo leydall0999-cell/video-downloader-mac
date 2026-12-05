@@ -816,6 +816,15 @@ if [ -d "$_APP" ]; then
   if [ -d "$_APP/Contents/Resources/onnxruntime/tools" ]; then
     mv "$_APP/Contents/Resources/onnxruntime/tools" "$REPO/dist/_old_ortools_$$" 2>/dev/null || true
   fi
+  # 🔴 2026-12-05：移走上面的目录后，Frameworks 侧会留一个指向它的**悬空软链**
+  #   （onnxruntime 的包布局里 Frameworks/onnxruntime/tools -> ../../Resources/...）。
+  #   悬空链会让 make_delta.py 的 os.path.getsize() 抛 FileNotFoundError，
+  #   整个增量生成中断 ⇒ 用户被迫下 365MB 全量（今天发 1.1.43 时实际踩到）。
+  #   这里顺手清掉，保证包里没有悬空软链。
+  _dangle="$_APP/Contents/Frameworks/onnxruntime/tools"
+  if [ -L "$_dangle" ] && [ ! -e "$_dangle" ]; then
+    unlink "$_dangle" 2>/dev/null || true
+  fi
   find "$_APP" -type f \( -name "*.so" -o -name "*.dylib" \) -print0 2>/dev/null \
     | xargs -0 -n1 -P4 strip -x 2>/dev/null || true
   _mb_after=$(du -sm "$_APP" | cut -f1)
