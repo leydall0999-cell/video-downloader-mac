@@ -5198,7 +5198,11 @@ def cookie_contribute(payload: dict, request: Request) -> dict:
     if domain == "bilibili.com" and "=" not in cookie:
         cookie = f"SESSDATA={cookie}"
     ip = (request.client.host if request.client else "") or ""
-    if not _sync_rate_ok(ip):
+    # 🔴 2026-12-05：限流改为「按 (IP, 域名)」——原来不传 scope = 每 IP 30 秒一次，
+    #   而浏览器扩展的 autoPush 是**一次批量推所有已登录站点**（实测 1 秒内 12 个域），
+    #   于是只有第一个域能进池，其余全被挡成 429（nginx 日志 38 条 127.0.0.1 429 的真相）。
+    #   按域计既放行批量推送，又仍挡住「对同一域反复刷写」——与 /api/cookie/sync 同口径。
+    if not _sync_rate_ok(ip, domain):
         raise HTTPException(status_code=429, detail="操作过于频繁，请稍后再试")
     ok = verify_cookie(domain, cookie)
     if ok is False:
