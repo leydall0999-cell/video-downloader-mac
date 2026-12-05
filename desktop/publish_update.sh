@@ -27,6 +27,14 @@ LATEST_JSON="$REPO/dist/latest.json"
 VPS_HOST="${VDL_UPDATE_HOST:-root@8.138.223.3}"
 VPS_DIR="${VDL_UPDATE_DIR:-/opt/vdl-update}"
 PUB_BASE="${VDL_UPDATE_BASE_URL:-http://8.138.223.3:8765}"
+# 🔴 2026-12-05：大文件走 CDN（Cloudflare R2），清单仍留 8765（小文件、且是验签入口）。
+#   实测对比（同一文件、单流）：
+#     更新源 ECS:8765 → 1.75 Mbps，且 4 路并发合计仅 2.5 Mbps ⇒ **总带宽硬顶**
+#     R2 download.hanyuxz.top → 5.87 Mbps 单流，8 路并发 ~4MB/s
+#   20.4MB 增量：80 秒 → 29 秒（多线程客户端上线后可到 2-3 秒）。
+#   关掉：VDL_CDN_UPLOAD=0（回退全走 ECS，速度慢但链路简单）。
+CDN_BASE="${VDL_CDN_BASE:-https://download.hanyuxz.top}"
+CDN_UPLOAD="${VDL_CDN_UPLOAD:-1}"
 # 2026-12-04 与 win 脚本对齐：空说明就是真空，不再兜底代写（用户铁律「更新说明一律留白」）
 NOTES="${VDL_RELEASE_NOTES-}"
 # 更新内容支持多行（2026-09-26）：用户端「关于本应用」按行渲染成列表。
@@ -202,12 +210,61 @@ if [ "$KEEP_BASES" -gt 0 ] 2>/dev/null && [ -d "$BASE_DIR" ]; then
   fi
 fi
 
+# 3.9) 上传大文件到 CDN，并决定清单里的 url / patch_url 指向哪里
+#      顺序很重要：**先确认 CDN 上的文件传成功，再让清单指向它**。
+#      任一步失败 ⇒ 回退 ECS 直连（慢但一定能下），绝不产出「清单指 CDN、CDN 上没有」的死链。
+MANIFEST_URL="$PUB_BASE/VideoDownloader.app.zip"
+MANIFEST_PATCH_URL="$PATCH_URL"
+if [ "$CDN_UPLOAD" = "1" ]; then
+  R2_PY="${VDL_R2_PYTHON:-$REPO/.build_venv/bin/python}"
+  if ! "$R2_PY" -c "import boto3" >/dev/null 2>&1; then
+    for _cand in "$(command -v python3)" "$HOME/.workbuddy/binaries/python/envs/default/bin/python"; do
+      if [ -n "$_cand" ] && "$_cand" -c "import boto3" >/dev/null 2>&1; then R2_PY="$_cand"; break; fi
+    done
+  fi
+  if [ -z "${R2_ACCESS_KEY_ID:-}" ] && [ -f "$HOME/.vdl_secrets/全部密钥总表.md" ]; then
+    R2_ACCESS_KEY_ID="$(python3 - "$HOME/.vdl_secrets/全部密钥总表.md" <<'PY'
+import re, sys
+t = open(sys.argv[1], encoding='utf-8', errors='ignore').read()
+m = re.search(r'R2_ACCESS_KEY_ID\s*[:=|]?\s*([A-Za-z0-9_\-/+=]{8,})', t)
+print(m.group(1) if m else '')
+PY
+)"
+    R2_SECRET_ACCESS_KEY="$(python3 - "$HOME/.vdl_secrets/全部密钥总表.md" <<'PY'
+import re, sys
+t = open(sys.argv[1], encoding='utf-8', errors='ignore').read()
+m = re.search(r'R2_SECRET_ACCESS_KEY\s*[:=|]?\s*([A-Za-z0-9_\-/+=]{8,})', t)
+print(m.group(1) if m else '')
+PY
+)"
+  fi
+  if "$R2_PY" -c "import boto3" >/dev/null 2>&1 && [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ]; then
+    echo "▶ 上传大文件到 CDN（$CDN_BASE）"
+    export R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY
+    export NO_PROXY='*'
+    _cdn_ok=1
+    "$R2_PY" "$REPO/desktop/r2_upload.py" "$ZIP" "VideoDownloader.app.zip" application/zip "$VERSION" || _cdn_ok=0
+    if [ -n "$PATCH_BIN" ] && [ -f "$PATCH_BIN" ]; then
+      "$R2_PY" "$REPO/desktop/r2_upload.py" "$PATCH_BIN" "$(basename "$PATCH_BIN")" application/octet-stream "$VERSION" || _cdn_ok=0
+    fi
+    if [ "$_cdn_ok" = "1" ]; then
+      MANIFEST_URL="$CDN_BASE/VideoDownloader.app.zip"
+      [ -n "$PATCH_BIN" ] && MANIFEST_PATCH_URL="$CDN_BASE/$(basename "$PATCH_BIN")"
+      echo "   ✔ 清单将指向 CDN：$MANIFEST_URL"
+    else
+      echo "   ⚠️ CDN 上传失败 ⇒ 回退 ECS 直连（用户下载会慢，但可用）"
+    fi
+  else
+    echo "   ⚠️ 未找到 boto3 或 R2 凭据 ⇒ 跳过 CDN，回退 ECS 直连"
+  fi
+fi
+
 # 4) 生成 latest.json（发布清单）
 #    用 python 写 JSON：notes 允许换行（多行更新内容），手写 heredoc 会破坏 JSON 合法性。
 PUB_AT="$(date +%Y-%m-%d)"
 VDL_J_VERSION="$VERSION" VDL_J_NOTES="$NOTES" VDL_J_PUB_AT="$PUB_AT" \
-VDL_J_URL="$PUB_BASE/VideoDownloader.app.zip" VDL_J_SIZE="$ZIP_SIZE" VDL_J_SHA="$ZIP_SHA" \
-VDL_J_FROM="$FROM_VERSION" VDL_J_PATCH_URL="$PATCH_URL" VDL_J_PATCH_SIZE="$PATCH_SIZE" VDL_J_PATCH_SHA="$PATCH_SHA" \
+VDL_J_URL="$MANIFEST_URL" VDL_J_SIZE="$ZIP_SIZE" VDL_J_SHA="$ZIP_SHA" \
+VDL_J_FROM="$FROM_VERSION" VDL_J_PATCH_URL="$MANIFEST_PATCH_URL" VDL_J_PATCH_SIZE="$PATCH_SIZE" VDL_J_PATCH_SHA="$PATCH_SHA" \
 python3 - > "$LATEST_JSON" <<'PY'
 import json, os
 notes = os.environ.get("VDL_J_NOTES", "")
