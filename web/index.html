@@ -3123,35 +3123,6 @@
             </div>
           </details>
         </div>
-      <!-- 2026-12-05：原在中栏操作条的「解说长度 / 原片占比」两块移到这里（用户「能放右边吗」）。
-           用右栏自己的 adv 排版，不复用中栏 com-actionbar 的窄卡片样式。 -->
-      <details class="com-fold-card" id="comLengthFold">
-        <summary class="com-fold-head">
-          <span class="com-fold-title">📏 解说长度 / 原片占比</span>
-          <span class="com-fold-hint">字数上限 / 呼吸段</span>
-        </summary>
-        <div class="com-opts com-right-sliders" data-page-node-id="FZFgMa4wsoBKozORKCvV22">
-          <div class="rs-row">
-            <label class="adv-label" for="comMaxChars">解说长度（字数上限）</label>
-            <div class="rs-line">
-              <input type="range" id="comMaxChars" min="0" max="6000" step="100" value="0" />
-              <span class="rs-val" id="comMaxCharsVal">不限</span>
-            </div>
-            <p class="adv-note">0=不限制；短视频想短就调小（如 600），课程想长就调大</p>
-          </div>
-          <div class="rs-row">
-            <label class="adv-label" for="comSrcPct">原片占比（多看原片·解说少一点）</label>
-            <div class="rs-line">
-              <input type="range" id="comSrcPct" min="0" max="60" step="5" value="0" />
-              <span class="rs-val" id="comSrcPctVal">不插</span>
-            </div>
-            <p class="adv-note">0=不插（整集解说）；30~40%≈解说与原片交替。每段原片≤7.5秒</p>
-            <label class="rs-check">
-              <input type="checkbox" id="comNoCard" /> 不插原创信息卡（段与段直连）
-            </label>
-          </div>
-        </div>
-      </details>
       <!-- v2 十二轮：按语义分组，每组各自一张折叠卡（用户：「按之前的分类，每组折起来，不是折到一起」） -->
       <!-- 组 0：解说方式（整篇文案怎么组织）——纲，放在观点数量/讲解深度等目参数之前；
            选「聊观点」会锁定讲解深度，故必须先于深度控件出现。2026-12-01 上移。 -->
@@ -3684,6 +3655,35 @@
         </div>
       </details>
 
+      <!-- 2026-12-05：原在中栏操作条的「解说长度 / 原片占比」两块移到这里（用户「能放右边吗」）。
+           用右栏自己的 adv 排版，不复用中栏 com-actionbar 的窄卡片样式。 -->
+      <details class="com-fold-card" id="comLengthFold">
+        <summary class="com-fold-head">
+          <span class="com-fold-title">📏 解说长度 / 原片占比</span>
+          <span class="com-fold-hint">字数上限 / 呼吸段</span>
+        </summary>
+        <div class="com-opts com-right-sliders" data-page-node-id="FZFgMa4wsoBKozORKCvV22">
+          <div class="rs-row">
+            <label class="adv-label" for="comMaxChars">解说长度（字数上限）</label>
+            <div class="rs-line">
+              <input type="range" id="comMaxChars" min="0" max="6000" step="100" value="0" />
+              <span class="rs-val" id="comMaxCharsVal">不限</span>
+            </div>
+            <p class="adv-note">0=不限制；短视频想短就调小（如 600），课程想长就调大</p>
+          </div>
+          <div class="rs-row">
+            <label class="adv-label" for="comSrcPct">原片占比（多看原片·解说少一点）</label>
+            <div class="rs-line">
+              <input type="range" id="comSrcPct" min="0" max="60" step="5" value="0" />
+              <span class="rs-val" id="comSrcPctVal">不插</span>
+            </div>
+            <p class="adv-note">0=不插（整集解说）；30~40%≈解说与原片交替。每段原片≤7.5秒</p>
+            <label class="rs-check">
+              <input type="checkbox" id="comNoCard" /> 不插原创信息卡（段与段直连）
+            </label>
+          </div>
+        </div>
+      </details>
       <!-- 组 4d：平台合规（2026-11-23）：抖音实测驳回的两句话——
            「以复述剧情为主体」「连续性片段拼接」——共同的根都是「原片当主体 + 只会念剧情」。
            授权只免版权那条，不免这两条，所以单独给两个硬闸门。 -->
