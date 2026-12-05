@@ -313,7 +313,10 @@ if [ "$REMOTE_ZIP_SHA" != "$ZIP_SHA" ]; then
   echo "       本地: $ZIP_SHA"
   echo "       远端: ${REMOTE_ZIP_SHA:-<空>}"
   echo "     根因多为上次上传中断残留半截文件、本次 rsync --append 续在坏数据之后。"
-  echo "     处置：ssh $VPS_HOST \"rm -f '$VPS_DIR/VideoDownloader.app.zip'\" 后重跑本脚本。"
+  echo "     🔴 不要直接 rm 这个文件：$VPS_DIR/VideoDownloader.app.zip 就是 latest.json 的"
+  echo "        url 指向的**在用文件**（发布脚本按固定名上传），删掉会让当前版本的全量下载立刻 404。"
+  echo "     处置：先改名留档再重跑（新包传完前，线上全量下载会短暂 404）："
+  echo "        ssh $VPS_HOST \"cd '$VPS_DIR' && mv VideoDownloader.app.zip VideoDownloader.app.zip.bad-\$(date +%s)\""
   exit 1
 fi
 echo "   ✔ 远端安装包 sha256 与本地一致（${REMOTE_ZIP_SHA:0:16}…）"
