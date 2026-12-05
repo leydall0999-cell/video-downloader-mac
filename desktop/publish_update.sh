@@ -348,35 +348,43 @@ echo "▶ 上传到 $VPS_HOST:$VPS_DIR"
 SSH_OPTS="-o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=20 -o ServerAliveCountMax=6"
 ssh -n $SSH_OPTS "$VPS_HOST" "mkdir -p '$VPS_DIR'"
 
-# 大包优先用 rsync 续传：断管后重跑只补差额，不必从头再传 400+MB。
-if command -v rsync >/dev/null 2>&1 && ssh -n $SSH_OPTS "$VPS_HOST" "command -v rsync >/dev/null 2>&1"; then
-  echo "   · rsync 续传安装包（已传部分自动跳过）"
-  rsync -a --partial --append --inplace --progress \
-    -e "ssh $SSH_OPTS" "$ZIP" "$VPS_HOST:$VPS_DIR/VideoDownloader.app.zip"
+# 大包上传：**CDN 已成功就跳过 ECS**（见 3.9 的 CDN 分支）。
+#   两个硬理由：
+#   ① ECS 出网实测仅 ~1.75 Mbps，传 365MB 要 28 分钟；CDN 约 1.5 分钟。
+#   ② 这里用的是 rsync --append：同名旧包存在时它会「接着旧字节往后写」，
+#      产出的包长度/内容都不对，必然 sha 不符（2026-12-05 发 1.1.42 时实际踩到，
+#      当时被迫先删线上在用文件，导致老版本用户下载短暂 404）。
+#   清单已指向 CDN 后，ECS 上那份 zip 不再被任何清单引用，留着只是历史遗留。
+if [ "$MANIFEST_URL" = "$CDN_BASE/VideoDownloader.app.zip" ]; then
+  echo "   · 大包已由 CDN 提供，跳过 ECS 上传（省约 28 分钟，且避免 --append 续坏旧包）"
 else
-  scp $SSH_OPTS "$ZIP" "$VPS_HOST:$VPS_DIR/VideoDownloader.app.zip"
+  if command -v rsync >/dev/null 2>&1 && ssh -n $SSH_OPTS "$VPS_HOST" "command -v rsync >/dev/null 2>&1"; then
+    echo "   · rsync 续传安装包（已传部分自动跳过）"
+    rsync -a --partial --append --inplace --progress \
+      -e "ssh $SSH_OPTS" "$ZIP" "$VPS_HOST:$VPS_DIR/VideoDownloader.app.zip"
+  else
+    scp $SSH_OPTS "$ZIP" "$VPS_HOST:$VPS_DIR/VideoDownloader.app.zip"
+  fi
+  # 🔴 6.1) 远端 sha256 强校验 —— 必须在替换 latest.json **之前**
+  #   为什么必需：rsync 用的是 --append。若上一次上传被中断（超时被杀 / Ctrl-C），
+  #   远端会留下「长度不匹配」或「半截」的旧文件；下次 --append 会**接着坏数据往后写**，
+  #   产出「长度对、内容错」的包，而 rsync 自己**不报错**。此时若照常替换 latest.json，
+  #   所有用户下载到的包 sha256 与清单不符 → 更新一律失败，脚本却打印「✅ 发布完成」。
+  #   （2026-10-11 实测踩到：本地/清单 0b383694…，远端却是 811fa459…，同尺寸、不同内容。）
+  REMOTE_ZIP_SHA="$(ssh -n $SSH_OPTS "$VPS_HOST" \
+    "cd '$VPS_DIR' && (sha256sum VideoDownloader.app.zip 2>/dev/null || shasum -a 256 VideoDownloader.app.zip) | awk '{print \$1}'" \
+    | tr -d '[:space:]')"
+  if [ "$REMOTE_ZIP_SHA" != "$ZIP_SHA" ]; then
+    echo "   ✗ 远端安装包 sha256 与本地不一致，**中止发布**（latest.json 未替换，用户端不受影响）"
+    echo "       本地: $ZIP_SHA"
+    echo "       远端: ${REMOTE_ZIP_SHA:-<空>}"
+    echo "     🔴 不要直接 rm 这个文件：它可能就是 latest.json 正在引用的在用文件，"
+    echo "        删掉会让当前版本的全量下载立刻 404。先改名留档："
+    echo "        ssh $VPS_HOST \"cd '$VPS_DIR' && mv VideoDownloader.app.zip VideoDownloader.app.zip.bad-\$(date +%s)\""
+    exit 1
+  fi
+  echo "   ✔ 远端安装包 sha256 与本地一致（${REMOTE_ZIP_SHA:0:16}…）"
 fi
-# 🔴 6.1) 远端 sha256 强校验 —— 必须在替换 latest.json **之前**
-#   为什么必需：rsync 用的是 --append。若上一次上传被中断（超时被杀 / Ctrl-C），
-#   远端会留下「长度不匹配」或「半截」的旧文件；下次 --append 会**接着坏数据往后写**，
-#   产出「长度对、内容错」的包，而 rsync 自己**不报错**。此时若照常替换 latest.json，
-#   所有用户下载到的包 sha256 与清单不符 → 更新一律失败，脚本却打印「✅ 发布完成」。
-#   （2026-10-11 实测踩到：本地/清单 0b383694…，远端却是 811fa459…，同尺寸、不同内容。）
-REMOTE_ZIP_SHA="$(ssh -n $SSH_OPTS "$VPS_HOST" \
-  "cd '$VPS_DIR' && (sha256sum VideoDownloader.app.zip 2>/dev/null || shasum -a 256 VideoDownloader.app.zip) | awk '{print \$1}'" \
-  | tr -d '[:space:]')"
-if [ "$REMOTE_ZIP_SHA" != "$ZIP_SHA" ]; then
-  echo "   ✗ 远端安装包 sha256 与本地不一致，**中止发布**（latest.json 未替换，用户端不受影响）"
-  echo "       本地: $ZIP_SHA"
-  echo "       远端: ${REMOTE_ZIP_SHA:-<空>}"
-  echo "     根因多为上次上传中断残留半截文件、本次 rsync --append 续在坏数据之后。"
-  echo "     🔴 不要直接 rm 这个文件：$VPS_DIR/VideoDownloader.app.zip 就是 latest.json 的"
-  echo "        url 指向的**在用文件**（发布脚本按固定名上传），删掉会让当前版本的全量下载立刻 404。"
-  echo "     处置：先改名留档再重跑（新包传完前，线上全量下载会短暂 404）："
-  echo "        ssh $VPS_HOST \"cd '$VPS_DIR' && mv VideoDownloader.app.zip VideoDownloader.app.zip.bad-\$(date +%s)\""
-  exit 1
-fi
-echo "   ✔ 远端安装包 sha256 与本地一致（${REMOTE_ZIP_SHA:0:16}…）"
 if [ -n "$PATCH_BIN" ]; then
   scp $SSH_OPTS "$PATCH_BIN" "$VPS_HOST:$VPS_DIR/$(basename "$PATCH_BIN")"
   echo "   ✔ 已上传增量补丁 $(basename "$PATCH_BIN")"
