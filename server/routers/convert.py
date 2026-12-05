@@ -470,6 +470,9 @@ class ConcatRequest(BaseModel):
     out_name: str = "merged"
     to_library: bool = False
     audio_only: bool = False   # 前端提示：所有素材均为音频
+    # 2026-12-05 裁剪：与 segments 等长的 [{start,end}]（秒，float；None/0=不裁）。
+    # 合并前先按关键帧切出各段，再走原有无损/转码链路。
+    trims: list = []
 
 
 def _safe_out_name(name):
@@ -531,7 +534,55 @@ AUDIO_REENCODE = {
 }
 
 
-def _run_concat(job_id, seg_names, out_format, out_name, device_id, to_library, audio_only=False):
+def _trim_segment(src, dst, start, end):
+    """按起止秒把 src 裁到 dst（2026-12-05 桥接裁剪）。
+
+    先 `-ss` 输入侧快进 + `-c copy`（秒级、无损、不重编码）；
+    容器关键帧对齐失败或产物异常时，退回重编码兜底（慢但一定能裁）。
+    返回 True/False。end<=start 视为「裁到片尾」。
+    """
+    start = max(0.0, float(start or 0.0))
+    end = float(end or 0.0)
+    dur = (end - start) if end > start else 0.0
+    base = [app.FFMPEG_BIN, "-y", "-ss", f"{start:.3f}", "-i", str(src)]
+    if dur > 0:
+        base += ["-t", f"{dur:.3f}"]
+    # ① 无损快切（-c copy 只能从关键帧起切，所以必须校验误差）
+    try:
+        cmd = base + ["-c", "copy", "-avoid_negative_ts", "make_zero", str(dst)]
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if r.returncode == 0 and dst.exists() and dst.stat().st_size > 1024:
+            # 🔴 2026-12-05 实测：3 秒素材裁 [1,2] 会得到 2.1 秒（关键帧在 0，copy 无法从 1s 起切）。
+            #   用户要的是精确起止，所以这里比对实际时长，偏差 >0.35s 就退回重编码。
+            # 目标时长：正常情况 = end-start；只给起点时 = 源时长-start
+            if dur <= 0:
+                _src_dur = float(_probe_streams(src).get("duration") or 0.0)
+                want = max(0.0, _src_dur - start) if _src_dur > 0 else 0.0
+            else:
+                want = dur
+            got = float(_probe_streams(dst).get("duration") or 0.0)
+            if want > 0 and abs(got - want) <= 0.35:
+                return True                      # 关键帧正好对齐/误差可接受
+            dst.unlink(missing_ok=True)          # 否则丢弃这份不准的产物，走重编码
+    except Exception:
+        pass
+    # ② 重编码兜底（先探测有没有视频轨，避免对纯音频套 -c:v）
+    try:
+        st = _probe_streams(src)
+        if st.get("has_video"):
+            vargs = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"]
+        else:
+            vargs = ["-vn"]
+        aargs = ["-c:a", "aac", "-b:a", "192k"] if st.get("has_audio") else ["-an"]
+        dst.unlink(missing_ok=True)
+        cmd = base + vargs + aargs + [str(dst)]
+        r = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return r.returncode == 0 and dst.exists() and dst.stat().st_size > 1024
+    except Exception:
+        return False
+
+
+def _run_concat(job_id, seg_names, out_format, out_name, device_id, to_library, audio_only=False, trims=None):
     """顺序合并多个片段。
     无损优先：编码/分辨率一致时走 concat demuxer -c copy；失败时回退 concat 滤镜重新编码，
     可处理编码/分辨率不一致、缺音轨、纯音频或音视频混合等情况。"""
@@ -545,7 +596,43 @@ def _run_concat(job_id, seg_names, out_format, out_name, device_id, to_library, 
             job["status"] = "failed"; job["error"] = f"素材缺失：{name}（可能已过期，请重新添加）"; return
         seg_paths.append(p)
 
-    # 预探测各段流类型与时长
+    # ---- 裁剪预处理（2026-12-05）：与 segments 等长的 trims[{start,end}] ----
+    # 只对「确实要裁」的段落生成临时文件，未裁的段原样复用，不影响无损合并。
+    _trimmed = []
+    try:
+        if trims:
+            job["stage"] = "裁剪中"
+            for _i, _p in enumerate(list(seg_paths)):
+                _t = trims[_i] if _i < len(trims) else None
+                if not isinstance(_t, dict):
+                    continue
+                _s0 = float(_t.get("start") or 0.0)
+                _e0 = float(_t.get("end") or 0.0)
+                if _s0 <= 0.005 and _e0 <= 0:
+                    continue            # 整段保留
+                _dst = app.UPLOAD_TMP / f"trim_{job_id}_{_i}{_p.suffix}"
+                if _trim_segment(_p, _dst, _s0, _e0):
+                    seg_paths[_i] = _dst
+                    _trimmed.append(_dst)
+                else:
+                    job["status"] = "failed"
+                    job["error"] = f"第 {_i + 1} 个片段裁剪失败（文件可能损坏）"
+                    for _x in _trimmed:
+                        try:
+                            _x.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    return
+    except Exception as _te:
+        job["status"] = "failed"; job["error"] = f"裁剪失败：{_te}"
+        for _x in _trimmed:
+            try:
+                _x.unlink(missing_ok=True)
+            except OSError:
+                pass
+        return
+
+    # 预探测各段流类型与时长（裁剪后，进度按实际长度算）
     probes = [_probe_streams(p) for p in seg_paths]
     total_dur = sum(p["duration"] for p in probes) or 0.0
     has_any_video = any(p["has_video"] for p in probes)
@@ -589,6 +676,11 @@ def _run_concat(job_id, seg_names, out_format, out_name, device_id, to_library, 
     proc.wait()
     list_path.unlink(missing_ok=True)
     if proc.returncode == 0 and out_path.exists() and out_path.stat().st_size > 0:
+        for _x in _trimmed:
+            try:
+                _x.unlink(missing_ok=True)
+            except OSError:
+                pass
         job["status"] = "completed"; job["progress"] = 100
         _store_library()
         return
@@ -646,14 +738,24 @@ def _run_concat(job_id, seg_names, out_format, out_name, device_id, to_library, 
         job["status"] = "failed"; job["error"] = f"拼接失败（转码兜底异常）：{e}"; return
     if proc.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
         out_path.unlink(missing_ok=True)
+        for _x in _trimmed:
+            try:
+                _x.unlink(missing_ok=True)
+            except OSError:
+                pass
         job["status"] = "failed"
         job["error"] = "拼接失败：素材编码差异过大或文件损坏，请检查后重试"
         return
+    for _x in _trimmed:
+        try:
+            _x.unlink(missing_ok=True)
+        except OSError:
+            pass
     job["status"] = "completed"; job["progress"] = 100
     _store_library()
 
 
-def _create_concat_job(segs, out_format, out_name, to_library, audio_only, request):
+def _create_concat_job(segs, out_format, out_name, to_library, audio_only, request, trims=None):
     """为 /api/concat 与 /api/concat/local 共用的 job 创建逻辑（含本地算力配额）。"""
     # 安全审计 2026-10-11（R-01）：out_name 用户可控且会用于落盘（写侧 path traversal）
     # 与前端展示，入口统一净化。
@@ -690,8 +792,48 @@ def _create_concat_job(segs, out_format, out_name, to_library, audio_only, reque
         }
     seg_names = [str(p) for p in segs]
     app.executor.submit(_run_concat, job_id, seg_names, out_format, out_name or "merged",
-                        _device_of(request), to_library, all_audio)
+                        _device_of(request), to_library, all_audio, trims)
     return {"job_id": job_id, "status": "running"}
+
+
+class ConcatProbeRequest(app.BaseModel):
+    segments: list[str]
+    local: bool = False          # True=segments 是本机绝对路径（桌面端免上传）
+
+
+@router.post("/api/concat/probe")
+def concat_probe_api(payload: ConcatProbeRequest, request: app.Request) -> dict:
+    """桥接前探测各片段时长/流类型（2026-12-05 裁剪功能需要）。
+
+    前端据此显示每段总时长、并在裁剪时校验起止范围；探测失败返回 duration=0，
+    不阻断流程（用户仍可手动填写）。
+    """
+    app._check_rate_limit(request)
+    out = []
+    _up_root = app.UPLOAD_TMP.resolve()
+    for name in (payload.segments or []):
+        p = None
+        try:
+            if payload.local:
+                cand = app.Path(str(name))
+                p = cand.resolve() if cand.is_file() else None
+            else:
+                rp = (app.UPLOAD_TMP / str(name)).resolve()
+                if rp != _up_root and _up_root in rp.parents and rp.is_file():
+                    p = rp
+        except Exception:
+            p = None
+        if not p:
+            out.append({"duration": 0.0, "has_video": False, "has_audio": False, "ok": False})
+            continue
+        st = _probe_streams(p)
+        out.append({
+            "duration": round(float(st.get("duration") or 0.0), 3),
+            "has_video": bool(st.get("has_video")),
+            "has_audio": bool(st.get("has_audio")),
+            "ok": float(st.get("duration") or 0.0) > 0,
+        })
+    return {"items": out}
 
 
 @router.post("/api/concat")
@@ -716,7 +858,8 @@ def concat_api(payload: ConcatRequest, request: app.Request) -> dict:
             raise app.HTTPException(status_code=400, detail=f"素材不存在或已过期：{name}")
         seg_paths.append(rp)
     return _create_concat_job(seg_paths, payload.out_format, payload.out_name,
-                                payload.to_library, payload.audio_only, request)
+                                payload.to_library, payload.audio_only, request,
+                                getattr(payload, "trims", None))
 
 
 class LocalConcatRequest(app.BaseModel):
@@ -725,6 +868,7 @@ class LocalConcatRequest(app.BaseModel):
     out_name: str = "merged"
     to_library: bool = False
     audio_only: bool = False
+    trims: list = []   # 同 ConcatRequest.trims
 
 
 @router.post("/api/concat/local")
@@ -753,4 +897,5 @@ def concat_local_api(payload: LocalConcatRequest, request: app.Request) -> dict:
             raise app.HTTPException(status_code=400, detail=f"路径不在用户目录下：{path}")
         seg_paths.append(resolved)
     return _create_concat_job(seg_paths, payload.out_format, payload.out_name,
-                              payload.to_library, payload.audio_only, request)
+                              payload.to_library, payload.audio_only, request,
+                              getattr(payload, "trims", None))

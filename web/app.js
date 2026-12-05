@@ -3392,6 +3392,16 @@
             </div>
             ${progressHtml}
             <div class="uc-item-status">${statusText}</div>
+            ${it.isResult ? '' : `
+            <div class="mc-trim" title="只把这一段选取的时间范围参与合并；留空=整段">
+              <span class="mc-trim-ic">✂</span>
+              <input type="text" class="mc-trim-in" data-act="trim-start" data-id="${it.id}"
+                     value="${it.trimStart || ''}" placeholder="0:00" inputmode="numeric" aria-label="裁剪起点" />
+              <span class="mc-trim-sep">→</span>
+              <input type="text" class="mc-trim-in" data-act="trim-end" data-id="${it.id}"
+                     value="${it.trimEnd || ''}" placeholder="${it.dur > 0 ? mcFmtSec(it.dur) : '结束'}" inputmode="numeric" aria-label="裁剪终点" />
+              <span class="mc-trim-dur">${it.dur > 0 ? '共 ' + mcFmtSec(it.dur) : ''}</span>
+            </div>`}
           </div>
           <div class="uc-item-side">
             <label class="sr-only" for="ucItemTarget-${it.id}">输出格式</label>
@@ -3854,6 +3864,47 @@
   ];
   const mcState = { list: [], nextId: 1, active: 0, polling: null, mode: 'video' };
 
+  // ---- 桥接裁剪（2026-12-05）----
+  /** 解析用户填的起止时间：支持 "90" / "1:30" / "01:02:03"，空串返回 null。 */
+  const mcParseSec = (raw) => {
+    const t = String(raw == null ? '' : raw).trim();
+    if (!t) return null;
+    if (/^\d+(\.\d+)?$/.test(t)) return Math.max(0, parseFloat(t));
+    const parts = t.split(':');
+    if (parts.length >= 2 && parts.length <= 3 && parts.every(x => /^\d+(\.\d+)?$/.test(x.trim()))) {
+      const nums = parts.map(x => parseFloat(x));
+      const sec = nums.reduce((acc, v) => acc * 60 + v, 0);
+      return Math.max(0, sec);
+    }
+    return NaN;   // 无法解析
+  };
+  /** 秒 → "m:ss"（>=1h 用 h:mm:ss），用于占位符与时长展示。 */
+  const mcFmtSec = (sec) => {
+    const v = Math.max(0, Math.round(Number(sec) || 0));
+    const h = Math.floor(v / 3600), m = Math.floor((v % 3600) / 60), ss = v % 60;
+    const p2 = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${p2(m)}:${p2(ss)}` : `${m}:${p2(ss)}`;
+  };
+  /** 批量探测片段时长（/api/concat/probe）：只查还没探过的段，失败标记避免死循环。 */
+  const mcProbeDur = () => {
+    const need = mcState.list.filter(x => !x.isResult && !x._durTried);
+    if (!need.length) return;
+    need.forEach(x => { x._durTried = true; });
+    const isLocal = need.every(x => x.localPath);
+    const body = { segments: need.map(x => (isLocal ? x.localPath : x.segName)), local: isLocal };
+    request('/api/concat/probe', { method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } })
+      .then((res) => {
+        const items = (res && res.items) || [];
+        need.forEach((x, i) => {
+          const it = items[i];
+          if (it && it.duration > 0) { x.dur = it.duration; x.hasVideo = !!it.has_video; }
+        });
+        mcRender();
+      })
+      .catch(() => { /* 探测失败不影响桥接，用户可手填 */ });
+  };
+
+
   // 根据文件类型判定片段种类（video / audio）
   const _mcKindOf = (name, type) => {
     const n = (name || '').toLowerCase();
@@ -3998,6 +4049,7 @@
     }
     mcRender();
     mcUpdateMode();
+    mcProbeDur();   // 2026-12-05：探测各段时长，用于裁剪行显示「共 m:ss」
     const localCount = mcState.list.filter(x => x.localPath && !x.isResult).length;
     const uploadCount = mcState.list.filter(x => x.file && !x.isResult).length;
     if (localCount) mcStatusEl.textContent = `已添加 ${localCount} 个本地文件，可直接开始桥接`;
@@ -4200,6 +4252,28 @@
     mcState.list.filter(x => x.status === 'uploading' || x.status === 'uploaded').forEach(mcCancelUpload);
     mcState.active = 0; mcState.list = []; mcRender(); mcStatusEl.textContent = '已清空'; mcPump();
   });
+  // 裁剪输入：就地记录到状态，不重绘（否则打字过程中列表重建会丢焦点）
+  mcListEl.addEventListener('input', (e) => {
+    const t = e.target;
+    if (!t || !t.dataset || t.dataset.act !== 'trim-start' && t.dataset.act !== 'trim-end') return;
+    const id = +t.dataset.id;
+    const it = mcState.list.find(x => x.id === id);
+    if (!it) return;
+    const key = t.dataset.act === 'trim-start' ? 'trimStart' : 'trimEnd';
+    it[key] = t.value;
+    // 越界提示（不打断输入）
+    const st = mcParseSec(it.trimStart), en = mcParseSec(it.trimEnd);
+    if (Number.isNaN(st) || Number.isNaN(en)) {
+      mcStatusEl.textContent = '时间格式支持 90 / 1:30 / 01:02:03';
+    } else if (st != null && en != null && en <= st) {
+      mcStatusEl.textContent = '裁剪终点必须大于起点';
+    } else if (it.dur > 0 && en != null && en > it.dur + 0.5) {
+      mcStatusEl.textContent = `终点超出该段时长（共 ${mcFmtSec(it.dur)}）`;
+    } else {
+      mcStatusEl.textContent = '';
+    }
+  });
+
   mcListEl.addEventListener('click', (e) => {
     const t = e.target.closest('[data-act]');
     if (!t) return;
@@ -4228,12 +4302,30 @@
     mcState.list.forEach(x => {
       if (x.isResult && !x.stale && x.status === 'completed') { x.stale = true; x.label = '上次结果'; }
     });
+    // 裁剪参数：与 segments 等长；未填的段传空对象（=整段）
+    const trims = [];
+    for (const x of ready) {
+      const st = mcParseSec(x.trimStart), en = mcParseSec(x.trimEnd);
+      if (Number.isNaN(st) || Number.isNaN(en)) {
+        mcStatusEl.textContent = `第 ${ready.indexOf(x) + 1} 段裁剪时间格式不对（支持 90 / 1:30 / 01:02:03）`;
+        mcMergeBtn.disabled = false;
+        return;
+      }
+      if (st != null && en != null && en <= st) {
+        mcStatusEl.textContent = `第 ${ready.indexOf(x) + 1} 段：裁剪终点必须大于起点`;
+        mcMergeBtn.disabled = false;
+        return;
+      }
+      if (st == null && en == null) { trims.push(null); continue; }
+      trims.push({ start: st || 0, end: en || 0 });
+    }
     const body = {
       segments: ready.map(x => x.segName),
       out_format: mcOutFormat.value,
       out_name: mcOutName.value || 'merged',
       to_library: mcLibrary.checked,
       audio_only: mcState.mode === 'audio',
+      trims,
     };
     // 本地路径走 /api/concat/local，跳过上传直接合并
     const isLocal = ready.every(x => x.localPath);

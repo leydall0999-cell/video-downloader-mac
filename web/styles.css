@@ -3161,6 +3161,24 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
 .com-right-sliders .rs-check { display: flex; align-items: flex-start; gap: .35rem; margin-top: .4rem; font-size: .74rem; line-height: 1.35; color: var(--text-mute); }
 .com-right-sliders .rs-check input[type="checkbox"] { flex: none; margin-top: .1rem; }
 
+/* 桥接裁剪行（2026-12-05）：每段下方一行起止时间输入，紧凑不挤行 */
+.mc-trim {
+  display: flex; align-items: center; gap: .35rem; flex-wrap: wrap;
+  margin-top: .35rem; padding-top: .3rem;
+  border-top: 1px dashed rgba(127,127,127,.22);
+  font-size: .76rem; color: var(--text-mute, #6b7280);
+}
+.mc-trim-ic { flex: none; opacity: .7; }
+.mc-trim-in {
+  width: 5.2em; padding: .18rem .4rem; font-size: .76rem;
+  border: 1px solid var(--line, #d4d4d8); border-radius: 6px;
+  background: var(--surface-2, rgba(127,127,127,.06)); color: inherit;
+  text-align: center; font-variant-numeric: tabular-nums;
+}
+.mc-trim-in:focus { outline: none; border-color: var(--brand, #4f46e5); }
+.mc-trim-sep { flex: none; opacity: .55; }
+.mc-trim-dur { flex: none; opacity: .6; font-variant-numeric: tabular-nums; }
+
 /* ---- 剪辑选项面板（六类方案·紧凑分段控件） ---- */
 .com-opts {
   display: block;
