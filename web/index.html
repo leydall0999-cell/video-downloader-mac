@@ -2896,28 +2896,8 @@
           <div class="com-generate-row" id="comGenerateRow">
             <button type="button" class="btn com-generate-main com-generate-secondary" id="comGenerateScript" title="生成解说脚本 —— 生成后可在右侧审核、修改，确认无误再渲染成片">生成脚本</button>
           </div>
-                <div class="com-opts com-enhance-section" data-page-node-id="FZFgMa4wsoBKozORKCvV22">
-      <!-- BGM 自动配乐块已移除（2026-09-15）：配乐后续在剪辑软件里做，默认关闭即可 -->
-      <div class="com-opt-block com-opt-block-full" data-page-node-id="BRBFAFi664czE8f3Oh4jB1">
-        <div class="com-opt-title" data-page-node-id="e6pcqRyJCXGkAKYG9IH7CF">解说长度（字数上限）</div>
-        <div class="com-opt-row" data-page-node-id="BP2q4zMu8s3ZmuNzoczz1Z">
-          <input type="range" id="comMaxChars" min="0" max="6000" step="100" value="0" data-page-node-id="EameDD6x7T3mYSgpBpIk2s" />
-          <span class="com-vol-val" id="comMaxCharsVal" data-page-node-id="Xdt38ie4anutGiRAFgfCTQ">不限</span>
-        </div>
-        <span class="com-retain-hint" data-page-node-id="z45Ba9CiW0noNbuF3o3eeJ">0=不限制；短视频想短就调小（如 600），课程想长就调大</span>
-      </div>
-      <div class="com-opt-block com-opt-block-full" data-page-node-id="BRBFAFi664czSRCPCT">
-        <div class="com-opt-title" data-page-node-id="e6pcqRySRCPCT">原片占比（多看原片·解说少一点）</div>
-        <div class="com-opt-row" data-page-node-id="BP2q4zMSRCPCT">
-          <input type="range" id="comSrcPct" min="0" max="60" step="5" value="0" data-page-node-id="EameDD6SRCPCT" />
-          <span class="com-vol-val" id="comSrcPctVal" data-page-node-id="Xdt38iSRCPCT">不插</span>
-        </div>
-        <span class="com-retain-hint" data-page-node-id="z45Ba9SRCPCT">0=不插（整集解说）；30~40%≈解说与原片交替。每段原片≤7.5秒，抖音判定不变（仍是短片段拼接）</span>
-        <label class="com-check-row" style="margin-top:6px" data-page-node-id="lblNoCardSRCPCT">
-          <input type="checkbox" id="comNoCard" data-page-node-id="chkNoCardSRCPCT" /> 不插原创信息卡（段与段直连，靠原片做呼吸）
-        </label>
-      </div>
-    </div>
+        <!-- 2026-12-05：「解说长度 / 原片占比」两块已移到右栏「解说设置」的独立折叠卡
+             （#comLengthFold），中栏操作条只留「生成脚本」按钮，避免两个滑块挤窄卡片。 -->
         </div><!-- /com-actionbar -->
         <!-- ===== 剪映式三轨时间轴（2026-09-17 晚，对齐用户给的效果图）=====
              原声 / 旁白 / 字幕 三轨 + 时间刻度尺；头部含 正剧区间・剪掉段数・步骤进度・缩放。
@@ -3143,6 +3123,35 @@
             </div>
           </details>
         </div>
+      <!-- 2026-12-05：原在中栏操作条的「解说长度 / 原片占比」两块移到这里（用户「能放右边吗」）。
+           用右栏自己的 adv 排版，不复用中栏 com-actionbar 的窄卡片样式。 -->
+      <details class="com-fold-card" id="comLengthFold">
+        <summary class="com-fold-head">
+          <span class="com-fold-title">📏 解说长度 / 原片占比</span>
+          <span class="com-fold-hint">字数上限 / 呼吸段</span>
+        </summary>
+        <div class="com-opts com-right-sliders" data-page-node-id="FZFgMa4wsoBKozORKCvV22">
+          <div class="rs-row">
+            <label class="adv-label" for="comMaxChars">解说长度（字数上限）</label>
+            <div class="rs-line">
+              <input type="range" id="comMaxChars" min="0" max="6000" step="100" value="0" />
+              <span class="rs-val" id="comMaxCharsVal">不限</span>
+            </div>
+            <p class="adv-note">0=不限制；短视频想短就调小（如 600），课程想长就调大</p>
+          </div>
+          <div class="rs-row">
+            <label class="adv-label" for="comSrcPct">原片占比（多看原片·解说少一点）</label>
+            <div class="rs-line">
+              <input type="range" id="comSrcPct" min="0" max="60" step="5" value="0" />
+              <span class="rs-val" id="comSrcPctVal">不插</span>
+            </div>
+            <p class="adv-note">0=不插（整集解说）；30~40%≈解说与原片交替。每段原片≤7.5秒</p>
+            <label class="rs-check">
+              <input type="checkbox" id="comNoCard" /> 不插原创信息卡（段与段直连）
+            </label>
+          </div>
+        </div>
+      </details>
       <!-- v2 十二轮：按语义分组，每组各自一张折叠卡（用户：「按之前的分类，每组折起来，不是折到一起」） -->
       <!-- 组 0：解说方式（整篇文案怎么组织）——纲，放在观点数量/讲解深度等目参数之前；
            选「聊观点」会锁定讲解深度，故必须先于深度控件出现。2026-12-01 上移。 -->
