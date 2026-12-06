@@ -444,6 +444,24 @@ def inject_llm_env(env: dict[str, str]) -> None:
         env["LLM_OFFPEAK_ONLY"] = "1"
     # max_tokens / temperature 暂不注入——llm_script.py 有合理默认值，
     # 且这两个参数强绑定特定提示词策略，前端 UI 改可能造成脚本输出异常。
+    #
+    # 🔴 2026-12-06：用量上报通道。切第三方平台(智谱/火山等)直连后网关不在调用链上，
+    # usage.jsonl 记不到真实模型用量 ⇒ 后台看板看不到。这里把「网关地址 + 可吊销令牌
+    # + 当前生效模型名」注入子进程，llm_script._log_usage 每次调用后异步上报一条统计
+    # （只有 token 数与模型名，绝无正文）。上报失败静默，绝不影响解说主链路。
+    try:
+        from gateway_config import gateway_request_base as _gw_base, gateway_token as _gw_tok
+
+        _rb = _gw_base()
+        _tk = _gw_tok()
+        if _rb and _tk:
+            env["VDL_USAGE_REPORT_URL"] = _rb.rstrip("/") + "/v1/usage/report"
+            env["VDL_USAGE_REPORT_TOKEN"] = _tk
+            # 网关模型名可能与直连模型名不同；上报用「直连配置里的真实模型名」
+            # （gw 分支是网关别名，非 gw 分支才是用户看到的生效模型）。
+            env["VDL_USAGE_REPORT_MODEL"] = (gw["model"] if gw else model)
+    except Exception:  # noqa: BLE001 — 上报配置失败绝不影响主链路
+        pass
 
 
 # ── 本机 MLX 权重与运行时探测（「AI 能力与密钥配置」面板的本机引擎选择器用）──────
