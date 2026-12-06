@@ -168,6 +168,16 @@ def main():
           f"裸 headers 变量 {n_plain} 处")
 
     print("")
+    print("[H] 解说模块「整体」登录门禁（2026-12-06 用户要求）")
+    check('后端口径含 /api/commentary（不分方法整套拦）',
+          '_LOGIN_GATED_ALL_METHOD_PREFIXES = ("/api/commentary",)' in server_app)
+    check("门禁中间件对该前缀做了任意方法判定（且仍走豁免）",
+          "_LOGIN_GATED_ALL_METHOD_PREFIXES" in server_app
+          and "not _login_exempt(_p)" in server_app)
+    check("前端 switchView 拦下未登录进入解说页",
+          "view === 'commentary' && !authToken()" in app_js)
+
+    print("")
     print("=========================================")
     print(f"  通过: {PASS}   失败: {FAIL}")
     print("=========================================")

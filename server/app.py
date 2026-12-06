@@ -2958,15 +2958,29 @@ _LOGIN_GATE_EXEMPT_EXACT = frozenset({
 })
 
 
-def _login_gated_path(path: str) -> bool:
+# 🔴 2026-12-06 用户要求：解说模块**整体**必须登录才可用。
+#    此前只有「产出结果」的 POST 被拦，GET 读配置 / 音色库 / 预览等未登录也能调。
+#    这里按前缀整套拦截（不分方法）；任务控制类（clone-env/cancel）仍走豁免，
+#    避免登录态中途失效后「任务还在跑却停不下来」。
+_LOGIN_GATED_ALL_METHOD_PREFIXES = ("/api/commentary",)
+
+
+def _login_exempt(path: str) -> bool:
+    """登录门禁的豁免判定：精确路径 + 「任务控制」前缀/后缀双匹配。"""
     if path in _LOGIN_GATE_EXEMPT_EXACT:
-        return False
+        return True
     for _pfx, _sufs in _LOGIN_GATE_EXEMPT_TASK_CTRL:
         # 常量里的 suffix 写成 "/pause" 这种**带斜杠**形式（见上），而 rsplit 取出的是
         # 不带斜杠的末段；此前直接比较 ⇒ 永不命中 ⇒ 豁免整段失效（2026-10-14 实测：
         # /api/dw/video/<id>/cancel 被误拦）。这里补回斜杠再比。
         if path.startswith(_pfx) and ("/" + path[len(_pfx):].rsplit("/", 1)[-1]) in _sufs:
-            return False
+            return True
+    return False
+
+
+def _login_gated_path(path: str) -> bool:
+    if _login_exempt(path):
+        return False
     if path in _LOGIN_GATED_EXACT:
         return True
     return any(path.startswith(p) for p in _LOGIN_GATED_PREFIXES)
@@ -2979,19 +2993,28 @@ LOGIN_GATE_ENABLED = (os.environ.get("VDL_LOGIN_GATE", "1").strip() != "0")
 
 @app.middleware("http")
 async def _login_gate(request: Request, call_next):
-    if (LOGIN_GATE_ENABLED and request.method == "POST"
-            and _login_gated_path(request.url.path)):
-        from user_membership import get_current_user_id   # 局部导入，避免循环依赖
-        if not get_current_user_id(request):
-            return JSONResponse(
-                status_code=401,
-                content={
-                    "ok": False,
-                    "code": "NO_AUTH",
-                    "error": "请先登录账号后再使用该功能",
-                    "hint": "登录 / 注册后即可继续（会员权益与积分按账号计算）",
-                },
-            )
+    if LOGIN_GATE_ENABLED:
+        _p = request.url.path
+        # POST：按「产出结果」清单拦；解说模块：不分方法整套拦（2026-12-06）
+        _need = (_login_gated_path(_p) if request.method == "POST" else False)
+        if not _need and not _login_exempt(_p):
+            _need = any(_p.startswith(_x) for _x in _LOGIN_GATED_ALL_METHOD_PREFIXES)
+        if _need:
+            from user_membership import get_current_user_id   # 局部导入，避免循环依赖
+            if not get_current_user_id(request):
+                _is_com = any(_p.startswith(_x) for _x in _LOGIN_GATED_ALL_METHOD_PREFIXES)
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "ok": False,
+                        "code": "NO_AUTH",
+                        "error": ("解说功能需要登录后使用" if _is_com
+                                  else "请先登录账号后再使用该功能"),
+                        "hint": ("登录 / 注册后即可使用解说（脚本生成与渲染成片"
+                                 "均按账号计算权益）" if _is_com
+                                 else "登录 / 注册后即可继续（会员权益与积分按账号计算）"),
+                    },
+                )
     return await call_next(request)
 
 # --------------------------------------------------------------------------- #
