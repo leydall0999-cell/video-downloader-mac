@@ -256,6 +256,8 @@ _stage_commentary() {
       ! -name '*.orig' \
       ! -name '*.rej' \
       ! -name '*.pyc' \
+      ! -name 'qwen3tts_probe.py' \
+      ! -name 'qwen3tts_resume.sh' \
       -exec cp -R {} "$staging/scripts/" \;
   fi
   # 2026-09-07: 不再随包预置 whisper 模型(改为首次按需下载, 省 ~141MB)。
@@ -284,9 +286,11 @@ _stage_commentary() {
       fi
     done
   fi
-  for _f in "requirements.txt" "requirements-gpu.txt" "requirements-moviepy.txt" "requirements-worker.txt" \
-            "VERSION" "selfcheck.py" "prepare_model.py" "start_worker.sh" \
-            "COMMENTARY_PLAN.md" "verify_quality.py" "run_local.sh" "README.md"; do
+  # 随包只带运行时真正需要的东西。
+  # 2026-12-06 安全清点：原先把 README.md / run_local.sh / requirements*.txt /
+  # COMMENTARY_PLAN.md / verify_quality.py / selfcheck.py / prepare_model.py / start_worker.sh
+  # 一并拷进包，等于把架构说明、依赖清单和开发机路径白送出去，且这些文件运行时无人引用。
+  for _f in "VERSION"; do
     [ -f "$src/$_f" ] && cp "$src/$_f" "$staging/"
   done
   # ── 记录「真正被打进包」的管线 revision ────────────────────────────────
