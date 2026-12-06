@@ -3742,7 +3742,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(429, {"ok": False, "error": "请求过于频繁，稍后再试"})
             with _LOCK:
                 st = _load_state()
-                if action == "prompts":
+                if action == "whoami":
+                    # 2026-12-06：纯 token 校验（不看设备名额），供服务端内部调用
+                    # （scriptd 之类）。心跳别用于此场景——它按设备上限判，会误报 DEVICE_EVICTED。
+                    _uid = _userdata_uid(st, str(data.get("token") or ""), now, SECRET)
+                    out = {"ok": True, "user_id": _uid}
+                elif action == "prompts":
                     # 2026-12-06：解说提示词包（登录才给完整版，密文返回）
                     out = prompts_impl(st, str(data.get("token") or ""), now, SECRET)
                 elif action == "register":
