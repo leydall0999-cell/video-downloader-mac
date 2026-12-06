@@ -96,6 +96,19 @@ DATA_PATH = Path(os.environ.get("VDL_LICENSE_DATA")
                  or os.path.expanduser("~/.vdl-license/cards.json"))
 EVENT_LOG_PATH = DATA_PATH.parent / "events.jsonl"   # 充值/消耗全量事件流水（审计+监控源）
 
+# ── 解析需求上云（2026-10-30）─────────────────────────────────────────────── #
+# 桌面端解析失败的需求此前只写用户本机 .resolve_demand.log，后台「解析需求榜」
+# 只能看到网页版（worker 落盘）那份 ——「用户要一个写一个」的信号困在用户电脑里。
+# demand_report / demand_query 把桌面端需求收上来：格式与 worker resolve_demand.py
+# 完全同构（ts/host/url/category 的 JSONL，站点×周聚合口径一致）。日志独立成
+# 文件，不进 license_data.json（需求是旁路信号，任何失败静默，绝不影响主流程）。
+DEMAND_LOG_PATH = DATA_PATH.parent / "resolve_demand.log"
+DEMAND_THROTTLE_SECONDS = 60.0        # 同 账号×host 写入节流（与 worker 同窗口）
+DEMAND_MAX_BYTES = 2 * 1024 * 1024    # 超限截断（保留尾部 2000 行）
+DEMAND_KEEP_TAIL = 2000
+_DEMAND_LOCK = threading.Lock()
+_DEMAND_LAST: dict[str, float] = {}   # "uid:host" -> 上次落库 ts（进程内节流）
+
 MAX_DEVICES = int(os.environ.get("VDL_LICENSE_MAX_DEVICES") or "2")
 if MAX_DEVICES < 1:
     MAX_DEVICES = 1
@@ -127,13 +140,30 @@ REDEEM_DISABLED = (os.environ.get("VDL_REDEEM_DISABLED") or "").strip().lower() 
 # 服务端按「事件推进」维护账号权益状态（与 App 端 activate() 同语义：
 # 续费顺延 = max(now, 当前到期) + days），登录/心跳响应携带权威快照，
 # 客户端用它覆盖本地 memberships/*.json —— 用户篡改本地文件一联网即回滚。
+# 2026-10-24 用户定档：开通 VIP 会员赠 300 积分（此前 VIP 档只发天数、积分恒为 0，
+# 「会员中心」里永远显示 0 积分）。积分进**永久积分池**（perm_credits）而不是 AI 池，
+# 因为 AI 池在 AI 会员到期时会归零，会员档送的积分不该跟着被清掉。
+# 2026-10-27 用户定档改版（覆盖 10-24 统一 300）：
+#   ① 阶梯赠送：月 200 / 半年 1400 / 年 3000；天卡（1/3/7 天）不送（防 0.6 元天卡薅分）；
+#   ② 赠送积分进独立 gift 池（gift_credits），随会员到期日（gift_expire_at）过期清零，
+#      不再进永久池；扣费顺序：先扣 gift（快过期的先花），再扣永久池；
+#   ③ 管理员 adjust 支持 pool="gift" 手动调整赠送池。
+DL_BONUS_CREDITS: dict[str, int] = {
+    "download_1day":      0,
+    "download_3day":      0,
+    "download_7day":      0,
+    "download_month":     200,
+    "download_half_year": 1400,
+    "download_year":      3000,
+}
+
 PLAN_EFFECT: dict[str, dict[str, Any]] = {
-    "download_1day":      {"kind": "dl",   "days": 1},
-    "download_3day":      {"kind": "dl",   "days": 3},
-    "download_7day":      {"kind": "dl",   "days": 7},
-    "download_month":     {"kind": "dl",   "days": 30},
-    "download_half_year": {"kind": "dl",   "days": 180},
-    "download_year":      {"kind": "dl",   "days": 365},
+    "download_1day":      {"kind": "dl",   "days": 1,   "credits": DL_BONUS_CREDITS["download_1day"]},
+    "download_3day":      {"kind": "dl",   "days": 3,   "credits": DL_BONUS_CREDITS["download_3day"]},
+    "download_7day":      {"kind": "dl",   "days": 7,   "credits": DL_BONUS_CREDITS["download_7day"]},
+    "download_month":     {"kind": "dl",   "days": 30,  "credits": DL_BONUS_CREDITS["download_month"]},
+    "download_half_year": {"kind": "dl",   "days": 180, "credits": DL_BONUS_CREDITS["download_half_year"]},
+    "download_year":      {"kind": "dl",   "days": 365, "credits": DL_BONUS_CREDITS["download_year"]},
     "ai_5500":            {"kind": "ai",   "days": 30, "credits": 5500},
     "ai_15000":           {"kind": "ai",   "days": 30, "credits": 15000},
     "credits_5000":       {"kind": "pack", "credits": 5000},
@@ -355,6 +385,16 @@ def _public_user(user: dict[str, Any], fp: str = "") -> dict[str, Any]:
 
 
 # ── 权益权威状态（2026-09-25 防破解：会员到期/积分余额以本服务为准）─────────── #
+def _gift_sweep(user: dict[str, Any], now: float) -> None:
+    """赠送积分过期清扫（2026-10-27）：会员到期即清零（用户定档「积分是可以过期的」）。
+
+    在所有读取/扣减 gift 池的入口调用（快照/扣费/调整），惰性过期、无需定时器。
+    """
+    exp = float(user.get("gift_expire_at") or 0)
+    if exp > 0 and now > exp and int(user.get("gift_credits") or 0) != 0:
+        user["gift_credits"] = 0
+
+
 def _apply_plan_effect(user: dict[str, Any], plan_code: str, now: float) -> None:
     """把一次套餐/积分包购买推进账号的权威权益状态（与 App 端 activate 同语义）。"""
     eff = PLAN_EFFECT.get(plan_code)
@@ -363,6 +403,13 @@ def _apply_plan_effect(user: dict[str, Any], plan_code: str, now: float) -> None
     if eff["kind"] == "dl":
         cur = float(user.get("member_until_dl") or 0)
         user["member_until_dl"] = max(now, cur) + eff["days"] * 86400.0
+        # 2026-10-27 阶梯赠送：VIP 赠送积分进独立 gift 池，随会员到期日过期清零
+        #（10-24 旧版进永久池不过期，被本版取代）。续费时到期日顺延，gift 池
+        # 同步延到新的会员到期日——先买的没花完也不亏。
+        _bonus = int(eff.get("credits") or 0)
+        if _bonus > 0:
+            user["gift_credits"] = int(user.get("gift_credits") or 0) + _bonus
+            user["gift_expire_at"] = float(user.get("member_until_dl") or 0)
     elif eff["kind"] == "ai":
         cur = float(user.get("member_until_ai") or 0)
         ai_until = max(now, cur) + eff["days"] * 86400.0
@@ -392,6 +439,8 @@ def _ensure_authority(user: dict[str, Any], now: float) -> None:
 def _authority_view(user: dict[str, Any], now: float) -> dict[str, Any]:
     """登录/心跳响应携带的权威快照（客户端 presence 检测 v>=1 才覆盖本地）。"""
     _ensure_authority(user, now)
+    _gift_sweep(user, now)   # 赠送积分随会员到期过期（2026-10-27）：快照前惰性清扫
+    _gift_sweep(user, now)   # 赠送积分随会员到期过期（2026-10-27）：快照前惰性清扫
     ai_active = float(user.get("member_until_ai") or 0) > now
     ai_left = 0
     if ai_active:
@@ -407,12 +456,22 @@ def _authority_view(user: dict[str, Any], now: float) -> dict[str, Any]:
                 usage[str(k)[:32]] = int(v)
             except (TypeError, ValueError):
                 continue
+    _perm_pure = int(user.get("perm_credits") or 0)
+    _gift = int(user.get("gift_credits") or 0)
     return {
         "v": 1,
         "member_until_dl": float(user.get("member_until_dl") or 0),
         "member_until_ai": float(user.get("member_until_ai") or 0),
         "ai_credits_left": ai_left,
-        "perm_credits": int(user.get("perm_credits") or 0),
+        # 🔴 perm_credits 对外 = 可花合计（永久 + 赠送）。旧客户端的本地余额判断/
+        # gate 扣减只认这一个字段——若只暴露纯永久池，会出现「有赠送分却被本地
+        # 预检拦下」。云端真实分账仍分开存（spend_impl 先扣 gift 再扣 perm），
+        # 下一次心跳快照即纠正本地漂移。
+        "perm_credits": _perm_pure + _gift,
+        # 新字段（2026-10-27）：新前端据此分池展示；旧客户端忽略。
+        "perm_credits_pure": _perm_pure,
+        "gift_credits": _gift,
+        "gift_expire_at": float(user.get("gift_expire_at") or 0),
         "banned": bool(user.get("banned")),
         "usage_date": today,
         "usage": usage,
@@ -630,14 +689,25 @@ def spend_impl(state: dict[str, Any], token: str, items: Any, now: float,
         if pool not in ("permanent", "ai"):
             pool = "permanent"
         if pool == "permanent":
-            user["perm_credits"] = int(user.get("perm_credits") or 0) - cost
+            # 2026-10-27 扣费顺序：先扣赠送池（快过期的先花），差额再扣永久池。
+            _gift_sweep(user, now)
+            remaining = cost
+            _gift_have = int(user.get("gift_credits") or 0)
+            _use_gift = min(_gift_have, remaining)
+            if _use_gift > 0:
+                user["gift_credits"] = _gift_have - _use_gift
+                remaining -= _use_gift
+            user["perm_credits"] = int(user.get("perm_credits") or 0) - remaining
         else:
             user["ai_spent_total"] = int(user.get("ai_spent_total") or 0) + cost
         applied += cost
         if iid:
             ids.append(iid)
-        ledger.append({"op": str(it.get("op") or "")[:40], "pool": pool,
-                       "cost": cost, "at": now, "id": iid})
+        _entry = {"op": str(it.get("op") or "")[:40], "pool": pool,
+                  "cost": cost, "at": now, "id": iid}
+        if pool == "permanent" and _use_gift > 0:
+            _entry["gift"] = _use_gift   # 审计：本笔里有多少是从赠送池扣的
+        ledger.append(_entry)
     user["spends"] = ledger[-SPEND_LEDGER_CAP:]
     user["spend_ids"] = ids[-SPEND_ID_CAP:]
     if applied > 0:
@@ -725,6 +795,228 @@ def daily_impl(state: dict[str, Any], token: str, items: Any, now: float,
     if applied > 0:
         _log_event(state, "daily", now, email=uid, applied=applied)
     return {"ok": True, "applied": applied, "authority": _authority_view(user, now)}
+
+
+# ── 解析需求 上报/查询（2026-10-30）────────────────────────────────────────── #
+def demand_report_impl(state: dict[str, Any], token: str, items: Any,
+                       now: float, secret: str, ip: str = "") -> dict[str, Any]:
+    """客户端解析失败需求上报（旁路信号：只落日志文件，不碰 license_data.json）。
+
+    items: [{host, url?, category?, ts?}]，最多 20 条/请求。同 账号×host 60s 节流；
+    客户端时钟离谱（超前 1 天以上 / 落后 120 天以上）时按服务端时间落。
+    """
+    uid = parse_token(token, secret, now)
+    _touch_active(state, uid, now)
+    if not isinstance(items, list):
+        raise ApiError(400, "BAD_BODY", "items 必须是数组")
+    now_ts = float(now)
+    saved = 0
+    for it in items[:20]:
+        if not isinstance(it, dict):
+            continue
+        host = str(it.get("host") or "").strip().lower()[:120]
+        if not host or "/" in host or " " in host:
+            continue
+        cat = str(it.get("category") or "unsupported_platform").strip()[:32]
+        if cat not in ("pending_extractor", "unsupported_platform"):
+            cat = "unsupported_platform"
+        try:
+            ts = float(it.get("ts") or 0)
+        except (TypeError, ValueError):
+            ts = 0.0
+        if ts <= 0 or ts > now_ts + 86400 or ts < now_ts - 120 * 86400:
+            ts = now_ts
+        key = f"{uid}:{host}"
+        with _DEMAND_LOCK:
+            # 历史回填（客户端自带 ts 且早于 1h 前）放行 60s 节流：节流只防
+            # 实时风暴，回填时间天然错开，重复由客户端水位断点挡（2026-10-31）。
+            is_backfill = ts < now_ts - 3600
+            if not is_backfill and now_ts - _DEMAND_LAST.get(key, 0.0) < DEMAND_THROTTLE_SECONDS:
+                continue
+            _DEMAND_LAST[key] = now_ts
+            rec = {"ts": int(ts), "host": host,
+                   "url": str(it.get("url") or "")[:200], "category": cat}
+            try:
+                line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
+                if DEMAND_LOG_PATH.exists() and DEMAND_LOG_PATH.stat().st_size > DEMAND_MAX_BYTES:
+                    data = DEMAND_LOG_PATH.read_bytes()
+                    DEMAND_LOG_PATH.write_bytes(
+                        b"".join(data.splitlines(True)[-DEMAND_KEEP_TAIL:]) + line)
+                else:
+                    with open(DEMAND_LOG_PATH, "ab") as f:
+                        f.write(line)
+                saved += 1
+            except Exception:
+                continue
+    return {"ok": True, "saved": saved}
+
+
+def _demand_week_key(ts: float) -> str:
+    """自然周（周一为起点）去重键，与 worker resolve_demand._week_key 同口径。"""
+    try:
+        from datetime import datetime, timedelta
+        d = datetime.fromtimestamp(float(ts)).date()
+        return (d - timedelta(days=d.weekday())).isoformat()
+    except Exception:
+        return ""
+
+
+def demand_query_impl(state: dict[str, Any], days: int = 84) -> dict[str, Any]:
+    """管理员：按站点×周聚合客户端上报的需求榜（口径与 worker 完全一致，
+    额外带 nodes=["app"] 供合并方区分来源）。"""
+    try:
+        days = max(1, min(int(days or 84), 365))
+    except (TypeError, ValueError):
+        days = 84
+    cutoff = time.time() - days * 86400
+    per_host: dict[str, dict[str, Any]] = {}
+    try:
+        with open(DEMAND_LOG_PATH, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                try:
+                    ts = float(rec.get("ts") or 0)
+                except (TypeError, ValueError):
+                    ts = 0.0
+                if ts < cutoff:
+                    continue
+                host = str(rec.get("host") or "").lower()
+                if not host:
+                    continue
+                week = _demand_week_key(ts) or time.strftime("%Y-%m-%d", time.localtime(ts))
+                agg = per_host.setdefault(host, {
+                    "host": host, "weeks": set(), "total": 0,
+                    "last_ts": 0.0, "last_url": "", "categories": {},
+                })
+                agg["weeks"].add(week)
+                agg["total"] += 1
+                if ts >= agg["last_ts"]:
+                    agg["last_ts"] = ts
+                    agg["last_url"] = str(rec.get("url") or "")[:200]
+                cat = str(rec.get("category") or "unknown")
+                agg["categories"][cat] = agg["categories"].get(cat, 0) + 1
+    except OSError:
+        pass
+    out = []
+    for host, agg in per_host.items():
+        weeks = sorted(agg["weeks"], reverse=True)
+        out.append({
+            "host": host, "weeks_count": len(weeks), "days_count": len(weeks),
+            "weeks": weeks[:12], "total": agg["total"],
+            "last_ts": int(agg["last_ts"]), "last_url": agg["last_url"],
+            "categories": agg["categories"], "nodes": ["app"],
+        })
+    out.sort(key=lambda r: (-r["weeks_count"], -r["last_ts"]))
+    return {"ok": True, "days": days, "demand": out, "total_sites": len(out)}
+
+
+def usage_overview_impl(state: dict[str, Any], days: int = 30) -> dict[str, Any]:
+    """管理员：全站功能用量聚合 —— 所有账号 daily + usage_history 按 resource 汇总。
+
+    功能侧重调整的数据底座：哪些功能用得多 / 没人用，不再只看本机 stats.json。
+    返回 by_resource（窗口内总量）、by_day（逐日 {resource: n}，新的在前）、
+    active_users（窗口内有消耗的账号数）。
+    """
+    try:
+        days = max(1, min(int(days or 30), 366))
+    except (TypeError, ValueError):
+        days = 30
+    cutoff_date = time.strftime("%Y-%m-%d", time.localtime(time.time() - days * 86400))
+    by_resource: dict[str, int] = {}
+    by_day: dict[str, dict[str, int]] = {}
+    active: set = set()
+    by_platform: dict[str, dict[str, Any]] = {}
+    platform_unknown = 0
+
+    def _absorb(counts: Any, date: str) -> None:
+        if not isinstance(counts, dict) or not date:
+            return
+        for r, n in counts.items():
+            try:
+                n = int(n or 0)
+            except (TypeError, ValueError):
+                continue
+            if n <= 0:
+                continue
+            by_resource[r] = by_resource.get(r, 0) + n
+            by_day.setdefault(date, {})
+            by_day[date][r] = by_day[date].get(r, 0) + n
+
+    def _absorb_details(uid: str, det: Any) -> None:
+        """按「平台」聚合用量明细（2026-11-01）。
+
+        details 形如 {resource: [{t: 标题, p: 平台, at: 时间, id, r}]}，其中 p 是
+        客户端上报的**自由文本**（可能是中文名 / 平台 key / 域名）。这里只做小写
+        去空白，**不做归一化** —— 归一化留在网页后台，改映射表不用动授权中心。
+        r=1 表示那次使用成功产出（失败不改 r）。
+        """
+        nonlocal platform_unknown
+        if not isinstance(det, dict):
+            return
+        for res, items in det.items():
+            if not isinstance(items, list):
+                continue
+            for it in items:
+                if not isinstance(it, dict):
+                    continue
+                p = str(it.get("p") or "").strip().lower()
+                if not p:
+                    platform_unknown += 1
+                    continue
+                row = by_platform.setdefault(
+                    p, {"total": 0, "ok": 0, "accounts": set(),
+                        "last_ts": 0.0, "by_resource": {}})
+                row["total"] += 1
+                row["accounts"].add(uid)
+                row["by_resource"][res] = row["by_resource"].get(res, 0) + 1
+                if str(it.get("r") or "") in ("1", "True", "true"):
+                    row["ok"] += 1
+                try:
+                    at = float(it.get("at") or 0)
+                except (TypeError, ValueError):
+                    at = 0.0
+                if at > row["last_ts"]:
+                    row["last_ts"] = at
+
+    for uid, u in _users(state).items():
+        daily = u.get("daily") or {}
+        d_date = str(daily.get("date") or "")
+        if d_date and d_date >= cutoff_date:
+            _absorb(daily.get("counts"), d_date)
+            _absorb_details(uid, daily.get("details"))
+            if any(int(n or 0) > 0 for n in (daily.get("counts") or {}).values()
+                   if isinstance(n, (int, float))):
+                active.add(uid)
+        hist = u.get("usage_history")
+        if isinstance(hist, list):
+            for row in hist:
+                if not isinstance(row, dict):
+                    continue
+                d = str(row.get("date") or "")
+                if d and d >= cutoff_date:
+                    _absorb(row.get("counts"), d)
+                    _absorb_details(uid, row.get("details"))
+                    if any(int(n or 0) > 0 for n in (row.get("counts") or {}).values()
+                           if isinstance(n, (int, float))):
+                        active.add(uid)
+    platforms = [
+        {"p": k, "total": v["total"], "ok": v["ok"],
+         "accounts": len(v["accounts"]), "last_ts": v["last_ts"],
+         "by_resource": v["by_resource"]}
+        for k, v in by_platform.items()
+    ]
+    platforms.sort(key=lambda x: (-x["total"], x["p"]))
+    return {"ok": True, "days": days, "by_resource": by_resource,
+            "by_day": dict(sorted(by_day.items(), reverse=True)),
+            "active_users": len(active),
+            "by_platform": platforms[:120],
+            "platform_unknown": platform_unknown}
 
 
 def _trial_key(op: str, mode: str) -> str:
@@ -1139,12 +1431,24 @@ def ban_impl(state: dict[str, Any], email: str, flag: bool, now: float,
 
 def adjust_impl(state: dict[str, Any], email: str, pool: str, delta: int,
                 now: float, note: str = "") -> dict[str, Any]:
-    """管理员调整积分（可为负=强扣）：pool ∈ permanent|ai。"""
-    if pool not in ("permanent", "ai"):
-        raise ApiError(400, "BAD_POOL", "pool 必须是 permanent 或 ai")
+    """管理员调整积分（可为负=强扣）：pool ∈ permanent|gift|ai。
+
+    2026-10-27 新增 pool="gift"：手动调整赠送积分池（顺带给 gift_expire_at 续命——
+    若赠送池为 0 或已过期，调整后到期日设为当前会员到期日；无会员则设 30 天后）。
+    """
+    if pool not in ("permanent", "gift", "ai"):
+        raise ApiError(400, "BAD_POOL", "pool 必须是 permanent、gift 或 ai")
     user = _admin_find_user(state, email, now)
     if pool == "permanent":
         user["perm_credits"] = int(user.get("perm_credits") or 0) + int(delta)
+    elif pool == "gift":
+        _gift_sweep(user, now)
+        user["gift_credits"] = max(0, int(user.get("gift_credits") or 0) + int(delta))
+        _exp = float(user.get("gift_expire_at") or 0)
+        _dl = float(user.get("member_until_dl") or 0)
+        if _exp <= now:
+            # 到期日失效/已过：跟随会员到期日；无会员则给 30 天缓冲（管理员手动调整的保底）
+            user["gift_expire_at"] = _dl if _dl > now else now + 30 * 86400.0
     else:
         # 调 AI 订阅积分：直接动剩余额度（grant − spent 的差值口径），等价于调 grant
         user["ai_grant_total"] = int(user.get("ai_grant_total") or 0) + int(delta)
@@ -1168,7 +1472,34 @@ def setstate_impl(state: dict[str, Any], email: str, now: float,
     """
     user = _admin_find_user(state, email, now)
     if member_until_dl >= 0:
-        user["member_until_dl"] = float(member_until_dl)
+        # 🔴 2026-10-27：后台「手动赠送/开通会员」走的正是本接口（只改到期日），
+        #    此前**不发赠送积分** ⇒ 管理员送一个月会员，用户一分没拿到。
+        #    这里按「本次真正延长的天数」视同购买发对应档位的赠送积分：
+        #       ≤7 天（天卡档）不送 / ~30 天 200 / ~180 天 1400 / ~365 天 3000
+        #    只在**延长**时发（设成同一到期日或缩短 ⇒ 增量为 0，重复调用不会重复发）。
+        _old_dl = float(user.get("member_until_dl") or 0)
+        _new_dl = float(member_until_dl)
+        _add_days = (_new_dl - max(now, _old_dl)) / 86400.0
+        user["member_until_dl"] = _new_dl
+        _bonus = 0
+        if _add_days >= 300:
+            _bonus = int(DL_BONUS_CREDITS.get("download_year") or 0)
+        elif _add_days >= 120:
+            _bonus = int(DL_BONUS_CREDITS.get("download_half_year") or 0)
+        elif _add_days >= 20:
+            _bonus = int(DL_BONUS_CREDITS.get("download_month") or 0)
+        if _bonus > 0:
+            _gift_sweep(user, now)
+            user["gift_credits"] = int(user.get("gift_credits") or 0) + _bonus
+            # 赠送池随会员到期：手动开通后的新到期日
+            user["gift_expire_at"] = _new_dl
+            _log_event(state, "adjust", now, email=_norm_id(email), pool="gift",
+                       delta=_bonus,
+                       note=f"手动开通会员 +{int(_add_days)}天 赠送 {_bonus} 积分（视同购买）")
+            user.setdefault("adjusts", []).append(
+                {"pool": "gift", "delta": _bonus,
+                 "note": f"手动开通会员 +{int(_add_days)}天（视同购买）", "at": now})
+            user["adjusts"] = user["adjusts"][-SPEND_LEDGER_CAP:]
     if member_until_ai >= 0:
         user["member_until_ai"] = float(member_until_ai)
         if user["member_until_ai"] > float(user.get("member_until_dl") or 0):
@@ -1883,6 +2214,177 @@ def users_impl(state: dict[str, Any]) -> dict[str, Any]:
         out.append(item)
     out.sort(key=lambda x: x["last_active"], reverse=True)
     return {"ok": True, "users": out, "count": len(out)}
+
+
+# ── 端分布（2026-11-01）───────────────────────────────────────────────────── #
+# 为什么要有这个接口：后台问「怎么看网页版 / Mac 版 / Windows 版」，
+# 而 nginx 访问日志里桌面 App 的请求 UA 是 python-requests —— **Mac 与 Windows
+# 一模一样，日志层面永远分不出来**。设备画像（登录时上报）带 platform 与版本号，
+# 才是唯一能分端的地方，所以这里按设备聚合一次给后台。
+# 判定顺序：device.platform > fp 前缀 web- > 主机名特征 > 未识别。
+# 老版本 App 没上报 platform，靠主机名兜底（DESKTOP-xxx / xxx.local）。
+_PLAT_LABELS = {"macos": "Mac 版", "windows": "Windows 版",
+                "linux": "Linux 版", "web": "网页版", "unknown": "未识别"}
+_PLAT_ORDER = ("macos", "windows", "linux", "web", "unknown")
+
+
+def _device_platform(d: dict[str, Any]) -> str:
+    """单台设备 → macos / windows / linux / web / unknown。"""
+    p = str(d.get("platform") or "").strip().lower()
+    if p in ("macos", "mac", "darwin", "osx"):
+        return "macos"
+    if p in ("windows", "win", "win32"):
+        return "windows"
+    if p == "linux":
+        return "linux"
+    if p in ("web", "browser"):
+        return "web"
+    if str(d.get("fp") or "").startswith("web-"):
+        return "web"
+    up = str(d.get("name") or "").upper()
+    if "DESKTOP-" in up or "LAPTOP-" in up:
+        return "windows"
+    if ".LOCAL" in up or "MACBOOK" in up or "IMAC" in up or "MAC MINI" in up:
+        return "macos"
+    return "unknown"
+
+
+def _split_web_name(name: str) -> tuple[str, str]:
+    """「网页版 · Windows/Chrome」→ ("Windows", "Chrome")。"""
+    s = str(name or "")
+    tail = s.split("·", 1)[-1].strip() if "·" in s else ""
+    if "/" in tail:
+        osn, br = tail.split("/", 1)
+        return osn.strip(), br.strip()
+    return tail, ""
+
+
+def platform_stats_impl(state: dict[str, Any], now: float,
+                        range_key: str = "") -> dict[str, Any]:
+    """按端聚合设备画像：设备数 / 使用人数 / 版本分布 / 最近活跃。只读不落盘。
+
+    range_key：时间范围（day/3d/week/month，空=全部）。带范围时只统计
+    last_seen 落在窗口内的设备——运维页的时间 chips 要能过滤整个端分布
+    （2026-11-01）。窗口口径与网页版 core._ops_range_start 完全一致：
+    day=今天 0 点 CST，其余为滚动 N 天。
+    """
+    from datetime import datetime, timedelta, timezone
+
+    # ── 时间窗：空/非法 = 不过滤（全部），兼容旧调用方 ──
+    since = 0.0
+    _labels = {"day": "今天", "3d": "近 3 天", "week": "近 7 天", "month": "近 30 天"}
+    if range_key in _labels:
+        _tz = timezone(timedelta(hours=8))
+        _now = datetime.now(_tz)
+        if range_key == "day":
+            _start = _now.replace(hour=0, minute=0, second=0, microsecond=0)
+        elif range_key == "3d":
+            _start = _now - timedelta(days=3)
+        elif range_key == "week":
+            _start = _now - timedelta(days=7)
+        else:
+            _start = _now - timedelta(days=30)
+        since = _start.timestamp()
+
+    users = _users(state)
+    agg: dict[str, dict[str, Any]] = {}
+    web_os: dict[str, int] = {}
+    web_br: dict[str, int] = {}
+    versions: dict[str, int] = {}
+    recent: list = []
+    total_devices = 0
+    total_devices_all = 0     # 全量设备数（不过滤），给前端做「范围内 / 全部」对照
+    seen_users_all: set = set()
+    seen_users: set = set()   # 窗口内至少有一台活跃设备的账号
+
+    for uid, u in users.items():
+        mail = str(u.get("email") or uid or "")
+        for d in (u.get("devices") or []):
+            plat = _device_platform(d)
+            total_devices_all += 1
+            seen_users_all.add(mail)
+            ls = float(d.get("last_seen") or 0)
+            if since and ls < since:
+                continue          # 窗口外（近期没活跃）：不计入范围内聚合
+            total_devices += 1
+            seen_users.add(mail)
+            slot = agg.setdefault(plat, {
+                "devices": 0, "users": set(), "last_seen": 0.0,
+                "versions": {}, "active_7d": 0, "all_devices": 0,
+                # 账号明细：email -> [设备台数, 最近活跃]。「点卡片看账号」要用，
+                # 只有聚合数的话前端无账可列（2026-11-01）。
+                "accounts": {},
+            })
+            slot["all_devices"] += 1
+            slot["devices"] += 1
+            slot["users"].add(mail)
+            slot["last_seen"] = max(slot["last_seen"], ls)
+            acc = slot["accounts"].setdefault(mail, [0, 0.0])
+            acc[0] += 1
+            acc[1] = max(acc[1], ls)
+            if ls and (now - ls) <= 7 * 86400:
+                slot["active_7d"] += 1
+            ver = str(((d.get("ext") or {}).get("version")) or "")
+            if ver:
+                slot["versions"][ver] = slot["versions"].get(ver, 0) + 1
+                versions[ver] = versions.get(ver, 0) + 1
+            if plat == "web":
+                osn, br = _split_web_name(str(d.get("name") or ""))
+                if osn:
+                    web_os[osn] = web_os.get(osn, 0) + 1
+                if br:
+                    web_br[br] = web_br.get(br, 0) + 1
+            recent.append({
+                "platform": plat, "label": _PLAT_LABELS.get(plat, plat),
+                "name": str(d.get("name") or "")[:80],
+                "version": ver, "last_seen": ls, "email": mail,
+            })
+
+    # 各端全量设备数（不受窗口过滤），前端卡片小字做对照
+    all_by_plat: dict[str, int] = {}
+    for uid, u in users.items():
+        for d in (u.get("devices") or []):
+            _p = _device_platform(d)
+            all_by_plat[_p] = all_by_plat.get(_p, 0) + 1
+
+    out_platforms = []
+    for k in _PLAT_ORDER:
+        s = agg.get(k)
+        if not s:
+            continue
+        acc_rows = [
+            {"email": m, "devices": n, "last_seen": ls}
+            for m, (n, ls) in s["accounts"].items()
+        ]
+        acc_rows.sort(key=lambda r: r["last_seen"], reverse=True)
+        out_platforms.append({
+            "platform": k, "label": _PLAT_LABELS.get(k, k),
+            "devices": s["devices"], "users": len(s["users"]),
+            # 全量设备数（不受窗口过滤），前端卡片小字做对照
+            "all_devices": all_by_plat.get(k, s["devices"]),
+            "active_7d": s["active_7d"], "last_seen": s["last_seen"],
+            "versions": dict(sorted(s["versions"].items(),
+                                    key=lambda kv: kv[1], reverse=True)[:8]),
+            # 按最近活跃倒序；cap 200 防异常膨胀（正常一端几十个账号）
+            "accounts": acc_rows[:200],
+        })
+
+    recent.sort(key=lambda r: r["last_seen"], reverse=True)
+    return {
+        "ok": True,
+        "range": range_key or "",
+        "range_label": _labels.get(range_key, "全部"),
+        "total_devices": total_devices,
+        # 窗口内活跃账号 = 有至少一台窗口内活跃设备的账号；无窗口时=全部账号
+        "total_users": len(seen_users) if since else len(seen_users_all),
+        "total_devices_all": total_devices_all,
+        "platforms": out_platforms,
+        "web_os": dict(sorted(web_os.items(), key=lambda kv: kv[1], reverse=True)),
+        "web_browser": dict(sorted(web_br.items(), key=lambda kv: kv[1], reverse=True)),
+        "versions": dict(sorted(versions.items(), key=lambda kv: kv[1], reverse=True)[:10]),
+        "recent": recent[:24],
+        "generated_at": now,
+    }
 
 
 def set_admin_impl(state: dict[str, Any], email: str, flag: bool,
@@ -2895,6 +3397,75 @@ def _throttled(ip: str, now: float) -> bool:
 
 
 # ── HTTP 层 ────────────────────────────────────────────────────────────────── #
+# ── 解说提示词下发（2026-12-06）────────────────────────────────────────────
+# 目标：完整提示词**只给登录用户**，且传输与本地缓存都是密文 ⇒ 用户硬盘上
+#      不出现提示词明文，拆包也拿不到完整版（包内只留极简兜底）。
+# 算法：PBKDF2(token) → SHA256 计数器流 XOR + HMAC-SHA256 完整性校验。
+#      纯标准库，两端一致；这是「防顺手拿」级别，不是抗专业逆向。
+_PROMPTS_FILENAME = "prompts.v2.json"
+_PROMPTS_CACHE: dict[str, Any] = {"mtime": 0.0, "body": None}
+
+
+def _prompts_path() -> Path:
+    return DATA_PATH.parent / _PROMPTS_FILENAME
+
+
+def _prompts_pack() -> dict[str, Any]:
+    """读取并缓存提示词包（按 mtime 失效，改文件即时生效）。"""
+    p = _prompts_path()
+    try:
+        mtime = p.stat().st_mtime
+    except OSError:
+        raise ApiError(503, "NO_PACK", "提示词包未就绪")
+    if _PROMPTS_CACHE["body"] is not None and _PROMPTS_CACHE["mtime"] == mtime:
+        return _PROMPTS_CACHE["body"]
+    try:
+        body = json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        raise ApiError(503, "BAD_PACK", "提示词包解析失败")
+    texts = body.get("texts") if isinstance(body, dict) else None
+    if not isinstance(texts, dict) or not texts:
+        raise ApiError(503, "BAD_PACK", "提示词包结构不完整")
+    _PROMPTS_CACHE["mtime"] = mtime
+    _PROMPTS_CACHE["body"] = body
+    return body
+
+
+def _pack_seed(token: str) -> bytes:
+    return hashlib.pbkdf2_hmac("sha256", token.encode("utf-8"),
+                               b"vdl-prompts-v2", 20000, 32)
+
+
+def _pack_keystream(seed: bytes, nonce: bytes, n: int) -> bytes:
+    out = bytearray()
+    i = 0
+    while len(out) < n:
+        out += hashlib.sha256(seed + nonce + i.to_bytes(4, "big")).digest()
+        i += 1
+    return bytes(out[:n])
+
+
+def prompts_impl(state: dict[str, Any], token: str, now: float,
+                 secret: str) -> dict[str, Any]:
+    """下发提示词包（密文）。未登录 / token 失效 → 401，客户端回落极简兜底。"""
+    _userdata_uid(state, token, now, secret)
+    body = _prompts_pack()
+    plain = json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    nonce = os.urandom(16)
+    seed = _pack_seed(token)
+    ct = bytes(a ^ b for a, b in zip(plain, _pack_keystream(seed, nonce, len(plain))))
+    mac = hmac.new(seed + nonce, plain, hashlib.sha256).digest()
+    return {
+        "ok": True,
+        "v": 2,
+        "alg": "pbkdf2-sha256-stream-v1",
+        "nonce": base64.b64encode(nonce).decode("ascii"),
+        "ct": base64.b64encode(ct).decode("ascii"),
+        "mac": base64.b64encode(mac).decode("ascii"),
+        "count": len(body["texts"]),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "VDLLicense/2.0"
 
@@ -2958,6 +3529,8 @@ class Handler(BaseHTTPRequestHandler):
 
             # --- 管理员接口（不做 IP 限流，走 token）---
             if action in ("gen", "revoke", "grant", "users",
+                          # 🔴 2026-11-01 端分布（只读）：网页版 / Mac 版 / Windows 版各多少
+                          "platform_stats",
                           "ban", "adjust", "setstate", "usage",
                           "set-admin", "import-account", "delete-user",
                           "alerts", "alerts_ack", "recon", "plans_set",
@@ -3135,6 +3708,15 @@ class Handler(BaseHTTPRequestHandler):
                         #   不写 state。设备画像（platform/ext/first_seen）随心跳与
                         #   登录落入设备记录，这里聚合给管理面板。
                         out = {"ok": True, "stats": stat_aggregate(st, now)}
+                    elif action == "platform_stats":
+                        # 🔴 2026-11-01 端分布（只读）：网页版 / Mac 版 / Windows 版
+                        #   各多少台、多少人、版本分布。与 stat_query 的区别：那边
+                        #   只认 device.platform（网页版全落 unknown），这里补上
+                        #   fp 前缀与主机名兜底，才能把网页版正确归堆。
+                        # 2026-11-01 晚：支持 range 时间窗（day/3d/week/month），
+                        #   运维页时间 chips 过滤整个端分布。
+                        out = platform_stats_impl(st, now,
+                                                  str(data.get("range") or ""))
                     elif action == "risk_query":
                         # 现场重算会刷新 risk 摘要（peak/updated），须落盘
                         out = risk_query_impl(st, str(data.get("email") or ""), now)
@@ -3160,7 +3742,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(429, {"ok": False, "error": "请求过于频繁，稍后再试"})
             with _LOCK:
                 st = _load_state()
-                if action == "register":
+                if action == "prompts":
+                    # 2026-12-06：解说提示词包（登录才给完整版，密文返回）
+                    out = prompts_impl(st, str(data.get("token") or ""), now, SECRET)
+                elif action == "register":
                     out = register_impl(st, str(data.get("email") or ""),
                                         str(data.get("password") or ""), now,
                                         SECRET, self._device(data))
@@ -3215,6 +3800,17 @@ class Handler(BaseHTTPRequestHandler):
                     out = daily_impl(st, str(data.get("token") or ""),
                                      data.get("items"), now, SECRET, ip=ip)
                     _save_state(st)
+                elif action == "demand_report":
+                    # 客户端解析需求上报：只落独立日志文件，不写 license_data.json
+                    #（_touch_active 的内存改动不落盘也无关紧要——需求是旁路信号）
+                    out = demand_report_impl(st, str(data.get("token") or ""),
+                                             data.get("items"), now, SECRET, ip=ip)
+                elif action == "demand_query":
+                    self._require_admin(data)
+                    out = demand_query_impl(st, days=data.get("days") or 84)
+                elif action == "usage_overview":
+                    self._require_admin(data)
+                    out = usage_overview_impl(st, days=data.get("days") or 30)
                 elif action == "trial_claim":
                     out = trial_claim_impl(st, str(data.get("token") or ""),
                                           str(data.get("op") or ""),
