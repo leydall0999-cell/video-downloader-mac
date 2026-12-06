@@ -20698,7 +20698,7 @@ el.dwVidPlayer.hidden = true;
       setDownloadMode('netdisk');
     }
     // 2026-12-06 用户要求：解说模块「整个功能」改为登录后使用。
-    // 未登录直接不切视图、拉起登录框；后端 /api/commentary/* 也整套 401 兜底，
+    // 未登录直接不切视图、拉起登录框；后端解说相关接口也整套 401 兜底，
     // 所以即使从这里绕过去（控制台手调）也拿不到任何解说接口。
     if (view === 'commentary' && !authToken()) {
       _notifyNeedLogin('解说功能需要登录后使用，登录后即可继续');
