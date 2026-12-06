@@ -239,7 +239,7 @@ PY
 )"
   fi
   if "$R2_PY" -c "import boto3" >/dev/null 2>&1 && [ -n "${R2_ACCESS_KEY_ID:-}" ] && [ -n "${R2_SECRET_ACCESS_KEY:-}" ]; then
-    echo "▶ 上传大文件到 CDN（$CDN_BASE）"
+    echo "▶ 上传大文件到 CDN（${CDN_BASE}）"
     export R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY
     export NO_PROXY='*'
     _cdn_ok=1
