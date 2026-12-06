@@ -239,18 +239,39 @@ def main():
     if MOD is None:
         print("⚠️  未找到解说管线源码（COMMENTARY_PIPELINE_DIR），跳过本用例")
         return 0
-    cases = [
-        truncated_json_retries_without_thinking,
-        truncated_json_keeps_original_error,
-        no_retry_when_not_truncated,
-        no_retry_when_thinking_already_off,
-        empty_content_raised_by_call_llm,
-        empty_content_returned_blank,
-        no_second_retry_after_empty_retry,
-        no_retry_when_effort_none,
-        usage_log_sets_truncation_flag,
-        empty_content_mark_matches_call_llm,
-    ]
+
+    # 2026-12-06 配方上云：客户端 llm_script.py 已重写为纯云端客户端，
+    # 本地 LLM 调用/截断重试逻辑整体移到服务端。此时改用「云端契约」用例：
+    # 确认本地生成痕迹真的清干净了，而不是把旧用例静默跳过。
+    if not hasattr(MOD, "_call_llm_json"):
+        def cloud_only_contract():
+            assert hasattr(MOD, "llm_script"), "缺少 llm_script() 入口"
+            url = getattr(MOD, "_CLOUD_SCRIPT_URL", "")
+            assert "/api/script" in url, f"未指向云端生成端点：{url}"
+            for gone in ("_call_llm_json", "_log_usage", "_EMPTY_CONTENT_MARK"):
+                assert not hasattr(MOD, gone), f"客户端仍残留本地生成逻辑 {gone}"
+            # 自动标题用的桩必须明确抛错，让调用方走文案兜底
+            try:
+                MOD._call_llm("x", "y")
+                raise AssertionError("_call_llm 桩未抛错")
+            except RuntimeError:
+                pass
+            return "纯云端客户端契约成立（本地生成逻辑已清空）"
+
+        cases = [cloud_only_contract]
+    else:
+        cases = [
+            truncated_json_retries_without_thinking,
+            truncated_json_keeps_original_error,
+            no_retry_when_not_truncated,
+            no_retry_when_thinking_already_off,
+            empty_content_raised_by_call_llm,
+            empty_content_returned_blank,
+            no_second_retry_after_empty_retry,
+            no_retry_when_effort_none,
+            usage_log_sets_truncation_flag,
+            empty_content_mark_matches_call_llm,
+        ]
     failed = 0
     for fn in cases:
         try:

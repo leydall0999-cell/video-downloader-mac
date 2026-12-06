@@ -568,7 +568,10 @@ def test_pipeline_injects_cloud_token():
         return
     src = llm.read_text(encoding="utf-8")
     assert "VDL_CLOUD_TOKEN" in src, "llm_script.py 未读取 VDL_CLOUD_TOKEN"
-    assert "set_token_fn" in src, "llm_script.py 未调用 set_token_fn（token 注入断链）"
+    # 2026-12-06 配方上云：客户端不再持有 quota 模块，token 改为随请求发到
+    # 云端 scriptd，由服务端走授权中心 cloud_quota 做唯一判定/扣减。
+    assert "api/script" in src, "llm_script.py 未指向云端生成端点（token 送不到服务端）"
+    assert "set_token_fn" not in src, "客户端仍残留本地配额钩子（配方未移干净）"
     # server 端也必须注入这个 env
     app_py = (_SERVER / "app.py").read_text(encoding="utf-8")
     assert 'run_env["VDL_CLOUD_TOKEN"]' in app_py, "app.py 未把 token 注入子进程 env"
