@@ -798,12 +798,36 @@ def daily_impl(state: dict[str, Any], token: str, items: Any, now: float,
 
 
 # ── 解析需求 上报/查询（2026-10-30）────────────────────────────────────────── #
+def _path_fingerprint(url_or_hash: str) -> str:
+    """与 worker resolve_demand.path_fingerprint 同口径：只留 sha256(path)[:16]。
+
+    隐私（2026-12-09）：兼容旧客户端的 `url` 字段——即时哈希后丢弃原文，
+    绝不落盘；已是 16 位指纹的 `path_hash` 直接透传，不二次哈希。
+    """
+    s = str(url_or_hash or "").strip()[:200]
+    if not s:
+        return ""
+    if re.fullmatch(r"[0-9a-fA-F]{16}", s):
+        return s.lower()
+    try:
+        from urllib.parse import urlsplit
+        path = (urlsplit(s).path or "").strip()
+        if not path or path == "/":
+            return ""
+        return hashlib.sha256(path.encode("utf-8", "ignore")).hexdigest()[:16]
+    except Exception:
+        return ""
+
+
 def demand_report_impl(state: dict[str, Any], token: str, items: Any,
                        now: float, secret: str, ip: str = "") -> dict[str, Any]:
     """客户端解析失败需求上报（旁路信号：只落日志文件，不碰 license_data.json）。
 
-    items: [{host, url?, category?, ts?}]，最多 20 条/请求。同 账号×host 60s 节流；
-    客户端时钟离谱（超前 1 天以上 / 落后 120 天以上）时按服务端时间落。
+    items: [{host, path_hash?, category?, ts?}]，最多 20 条/请求。同 账号×host 60s
+    节流；客户端时钟离谱（超前 1 天以上 / 落后 120 天以上）时按服务端时间落。
+
+    隐私（2026-12-09）：只存路径指纹 sha256(path)[:16]。旧客户端若仍发 `url`，
+    `_path_fingerprint` 即时哈希后丢弃原文，原始 URL（含 query/token）绝不落盘。
     """
     uid = parse_token(token, secret, now)
     _touch_active(state, uid, now)
@@ -835,7 +859,8 @@ def demand_report_impl(state: dict[str, Any], token: str, items: Any,
                 continue
             _DEMAND_LAST[key] = now_ts
             rec = {"ts": int(ts), "host": host,
-                   "url": str(it.get("url") or "")[:200], "category": cat}
+                   "path_hash": _path_fingerprint(it.get("path_hash") or it.get("url") or ""),
+                   "category": cat}
             try:
                 line = (json.dumps(rec, ensure_ascii=False) + "\n").encode("utf-8")
                 if DEMAND_LOG_PATH.exists() and DEMAND_LOG_PATH.stat().st_size > DEMAND_MAX_BYTES:
@@ -892,13 +917,15 @@ def demand_query_impl(state: dict[str, Any], days: int = 84) -> dict[str, Any]:
                 week = _demand_week_key(ts) or time.strftime("%Y-%m-%d", time.localtime(ts))
                 agg = per_host.setdefault(host, {
                     "host": host, "weeks": set(), "total": 0,
-                    "last_ts": 0.0, "last_url": "", "categories": {},
+                    "last_ts": 0.0, "last_path_hash": "", "categories": {},
                 })
                 agg["weeks"].add(week)
                 agg["total"] += 1
                 if ts >= agg["last_ts"]:
                     agg["last_ts"] = ts
-                    agg["last_url"] = str(rec.get("url") or "")[:200]
+                    # 旧记录（2026-12-09 前）只有 url ⇒ 读取时即时哈希，不回写。
+                    agg["last_path_hash"] = _path_fingerprint(
+                        rec.get("path_hash") or rec.get("url") or "")
                 cat = str(rec.get("category") or "unknown")
                 agg["categories"][cat] = agg["categories"].get(cat, 0) + 1
     except OSError:
@@ -909,7 +936,8 @@ def demand_query_impl(state: dict[str, Any], days: int = 84) -> dict[str, Any]:
         out.append({
             "host": host, "weeks_count": len(weeks), "days_count": len(weeks),
             "weeks": weeks[:12], "total": agg["total"],
-            "last_ts": int(agg["last_ts"]), "last_url": agg["last_url"],
+            "last_ts": int(agg["last_ts"]), "last_path_hash": agg["last_path_hash"],
+            "last_url": "",   # 兼容旧前端；隐私收紧后恒空，不再返回原始链接
             "categories": agg["categories"], "nodes": ["app"],
         })
     out.sort(key=lambda r: (-r["weeks_count"], -r["last_ts"]))
