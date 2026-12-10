@@ -1435,7 +1435,7 @@ class VdlApi:
         except Exception as exc:
             return {"ok": False, "msg": f"停止失败：{exc}"}
 
-    def save_commentary_file(self, job_id: str, filename: str) -> str:
+    def save_commentary_file(self, job_id: str, filename: str, token: str = "") -> str:
         import requests
         from pathlib import Path
         url = f"http://{HOST}:{PORT}/api/commentary/{job_id}/file"
@@ -1443,20 +1443,18 @@ class VdlApi:
         downloads.mkdir(parents=True, exist_ok=True)
         name = filename or "解说成片.mp4"
         dest = downloads / name
-        # 避免覆盖已有文件
-        if dest.exists():
-            stem, suf = dest.stem, dest.suffix
-            i = 1
-            while dest.exists():
-                dest = downloads / f"{stem}({i}){suf}"
-                i += 1
+        # 🔴 2026-12-08：与 save_commentary_file_dialog 同一个 401 根因 ——
+        #   `/api/commentary` 整套进登录门禁后，裸 requests 必然 NO_AUTH，
+        #   文件一个字节都不会落盘。token 由前端传入（localStorage vdl_auth_token）。
+        headers = {"Authorization": "Bearer " + str(token)} if token else {}
         try:
-            r = requests.get(url, timeout=(10, 600))
-            r.raise_for_status()
-            dest.write_bytes(r.content)
+            saved = _download_url_to_path(url, str(dest), headers=headers)
         except Exception as exc:  # 把错误回传前端展示
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in (401, 403) or "401" in str(exc):
+                return "ERROR: 登录状态已失效，请先在 App 内重新登录后保存"
             return f"ERROR: {exc}"
-        return str(dest)
+        return saved
 
     def save_direct_url(self, url: str, filename: str, referer: str = "", ua: str = "") -> str:
         """把「直链视频」保存到用户**自选的位置**（桌面版原生直存）。
@@ -2043,7 +2041,8 @@ class VdlApi:
         _log(f"saved -> {target} ({target.stat().st_size} bytes)")
         return str(target)
 
-    def save_commentary_file_dialog(self, cid: str, suggested_name: str) -> str:
+    def save_commentary_file_dialog(self, cid: str, suggested_name: str,
+                                    token: str = "") -> str:
         """弹出系统保存面板（默认目录=下载文件夹、预填文件名），用户可改位置/重命名。
 
         实现：用 osascript `choose file name` 子进程弹原生窗口。它不受 pywebview
@@ -2099,24 +2098,32 @@ class VdlApi:
             _log("fallback -> ~/Downloads copy")
             dest = str(downloads / suggested)
 
-        target = Path(dest)
+        # 文件名清洗：`:` 在访达里会被显示成 `/`（APFS 层合法，但用户会以为存进了子目录
+        # ——实测有人在面板里输入过「…2026120804:」）。与 save_task_file 同一套规则。
+        import re as _re
+        _d = Path(dest)
+        _base = _re.sub(r"[\\/:*?\"<>|\r\n\t]+", "_", _d.name).strip(" .")
+        if _base and _base != _d.name:
+            _log(f"cleaned name: {_d.name!r} -> {_base!r}")
+            dest = str(_d.with_name(_base))
+
+        # 🔴 2026-12-08 用户报「保存了解说成片，桌面上什么都没有」的根因就在这里：
+        #   2026-12-06 起 `/api/commentary` 前缀**整套**进了登录门禁（不分方法），
+        #   而这里裸 requests.get 不带任何凭据 ⇒ 恒 401 NO_AUTH ⇒ 异常被吞成
+        #   "ERROR: ..." 回给前端 ⇒ 用户在面板里选好了位置，文件一个字节都没写。
+        #   token 由前端（localStorage 的 vdl_auth_token）随桥接调用传入，
+        #   与 save_task_file / save_direct_url 同一约定。
+        headers = {"Authorization": "Bearer " + str(token)} if token else {}
         try:
-            resp = requests.get(url, timeout=(10, 600))
-            resp.raise_for_status()
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # 避免覆盖已有文件
-            if target.exists():
-                stem, suf = target.stem, target.suffix
-                i = 1
-                while target.exists():
-                    target = target.parent / f"{stem}({i}){suf}"
-                    i += 1
-            target.write_bytes(resp.content)
-        except Exception as exc:
-            _log(f"write error: {exc!r}")
+            saved = _download_url_to_path(url, str(dest), headers=headers)
+        except Exception as exc:  # noqa: BLE001 - 把原因交回前端展示
+            _log(f"write error: {exc!r} token={'yes' if token else 'no'}")
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in (401, 403) or "401" in str(exc):
+                return "ERROR: 登录状态已失效，请先在 App 内重新登录后保存"
             return f"ERROR: {exc}"
-        _log(f"saved -> {target}")
-        return str(target)
+        _log(f"saved -> {saved}")
+        return saved
 
     def save_matting_file_dialog(self, job_id: str, suggested_name: str) -> str:
         """弹出系统保存面板让用户自选「一键抠图」透明 PNG 位置（桌面版原生下载）。

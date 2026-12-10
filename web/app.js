@@ -752,6 +752,8 @@
     comScriptClose: $('comScriptClose'),
     comScriptMin: $('comScriptMin'),
     comScriptReopen: $('comScriptReopen'),
+    comReviewClose: $('comReviewClose'),
+    comReviewHint: document.querySelector('.com-review-hint'),
     comGenerateRow: $('comGenerateRow'),
     comEta: $('comEta'),
     tabCommentary: $('tabCommentary'),
@@ -1817,7 +1819,11 @@
     const TECH = /退出码|最近输出|\[config\]|\[precheck\]|\[预检\]|traceback|exception|error:|http:\/\/|https:\/\/|\/applications\/|\.py"|\.py\s*,|\.py:|file "|at\s+\w+\s*\(|errno\s+\d+|0x[0-9a-f]{4}/i;
 
     if (NET.test(s)) return '网络中断，请检查网络连接后重试';
-    if (TECH.test(s) || /\n/.test(s)) return '生成失败，请稍后重试；如果一直不行，请检查网络';
+    // 🔴 2026-12-08：旧版这里一刀切返回「请检查网络」，把真正的错误（例如
+    //   LLM 返回格式错、转写失败、配额不足、管线异常）全吞掉，用户只看到一句
+    //   无信息的套话，我排查也拿不到原因。现在保留真实错误的前 300 字，
+    //   让用户能截图给我、也能自己判断是不是网络问题。
+    if (TECH.test(s) || /\n/.test(s)) return '生成失败：' + s.slice(0, 300);
     // 无技术特征的短句（本身就是人话，如「今日免费下载次数已用完」）原样返回
     return s;
   };
@@ -11618,6 +11624,7 @@ el.dwVidPlayer.hidden = true;
         } else if (st.status === 'failed') {
           clearInterval(poll);
           _comRenderActive = null;      // 失败也要解除保护
+          comParamLockHide();           // 渲染已失败，没有"锁定"可提示了
           refs.commentaryStatus.textContent = `生成失败：${_plainError(st.error)}`;
           if (refs.commentary) {
             refs.commentary.disabled = false;
@@ -11662,8 +11669,13 @@ el.dwVidPlayer.hidden = true;
     if (steps.length > 0) {
       const running = steps.find((s) => s.status === 'running');
       const doneCount = steps.filter((s) => s.status === 'done').length;
-      const phase = running ? running.name : (doneCount >= steps.length - 1 ? '完成' : '等待中');
+      let phase = running ? running.name : (doneCount >= steps.length - 1 ? '完成' : '等待中');
       const pct = Math.round((doneCount / Math.max(steps.length - 1, 1)) * 100);
+      // 🔴 2026-12-08：后端把所有步骤都标成 done 时这里一律显示「完成」，但任务其实还在跑
+      //   ——「成片已生成」只是拼接完成，后面还有片头大字 / 去指纹整片重编码 / BGM / 拆条，
+      //   35 分钟成片还要几分钟。于是用户看到「步骤全绿 + 按钮仍渲染中」以为卡死。
+      //   以任务真实 status 为准：仍在 running 就绝不显示「完成」。
+      if (String(st.status) === 'running' && phase === '完成') phase = '收尾微调中';
       return { phase, pct: Math.min(pct, 99) };
     }
     // fallback：按日志文本推导
@@ -11896,6 +11908,17 @@ el.dwVidPlayer.hidden = true;
     return Math.max(1, Math.min(max > 0 ? max : 240, Math.round(v)));
   };
 
+  /** 当前模板是否为「隔断型」：不缩短（!dur 不下发）时会把所有没被解说的原片空档整段丢弃，
+   *  成片只剩「旁白段 + 每段呼吸段」。取值与管线 edit_ffmpeg.py 的判定保持一致
+   *  （`if template in ("reconstruct","series","douyin") and _target_min <= 0:`）。
+   *  🔴 2026-12-08 修正：`thesis`（单场景精讲）**不是**隔断型——它是「一条只讲一场戏、原声保留」，
+   *     上一版把它算进来会给单场景精讲误报「丢原片」。 */
+  const comIsGapTemplate = () => {
+    const el0 = document.querySelector('input[name="comTemplate"]:checked');
+    const v = el0 ? el0.getAttribute('value') : '';
+    return (v === 'series' || v === 'douyin' || v === 'reconstruct');
+  };
+
   /** 数值回显 + 推荐/风险提示；折叠卡收起时靠 #comTargetFoldHint 也能一眼看到当前设定。
    *  无参调用（内部自己读剧集数据）；不要直接当 addEventListener 的 handler 传 Event 进来。 */
   const comSyncTargetMinHint = () => {
@@ -11911,15 +11934,26 @@ el.dwVidPlayer.hidden = true;
     }
     const label = (v <= 0) ? '不缩短' : ('缩短到 ' + v + ' 分钟');
     if (el.comTargetMinVal) el.comTargetMinVal.textContent = label;
-    if (el.comTargetFoldHint) el.comTargetFoldHint.textContent = (v <= 0 ? '跟随模板' : label);
+    // 🔴 2026-12-08 实测：隔断型模板（剧集深度解说 / 抖音合规 / 重构叙事）在「不缩短」时
+    // 会把**所有**没被解说的原片空档整段丢掉，成片只剩旁白 + 每段 7 秒呼吸段
+    // （实测同集 41 分钟原片只出 11 分钟，用户误以为「不缩短＝保留整集」）。
+    // 折叠头是用户一眼看到的当前设定，这里必须点明「会丢原片」。
+    const _gapped = comIsGapTemplate();
+    if (el.comTargetFoldHint) {
+      el.comTargetFoldHint.textContent = (v <= 0 ? (_gapped ? '跟随模板·丢原片' : '跟随模板') : label);
+    }
 
     let tone = 'ok', msg = '';
     if (!fullSec) {
       tone = 'warn';
       msg = '⚠️ 请先选择视频；量程会按起点→终点自动读出整片时长。';
     } else if (v <= 0) {
-      tone = 'ok';
-      msg = '默认：不启用缩短，完全跟随剪辑模板原行为。整片 ' + comSpanLabel(fullSec) + '。';
+      tone = _gapped ? 'warn' : 'ok';
+      msg = _gapped
+        ? '⚠️ 不缩短＝跟随模板原结构：该模板只保留被解说的画面，'
+          + '没被解说的原片整段丢弃，成片会明显变短（实测 41 分钟原片只出 11 分钟）。'
+          + '要保留整集原片，把滑块拖到接近整片时长。'
+        : '默认：不启用缩短，完全跟随剪辑模板原行为。成片时长具有不确定性。';
     } else {
       const keep = v / fullMin;              // 保留比例
       if (keep >= 0.95) {
@@ -11990,6 +12024,15 @@ el.dwVidPlayer.hidden = true;
     const dramaEnd = comDramaSec(el.comDramaEnd);
     const no_narrate_intro_outro = true; // 两个模式都不解说片头片尾（skip 模式已剪掉）
     const tplEl = document.querySelector('input[name="comTemplate"]:checked');
+    // 🔴 2026-12-10「视觉没跑成别扣积分」：vision 账单（commentary_vision, 50分/次）是按
+    //   前端传的 vision 开关计入、成片成功就扣；但视觉服务没配 key 时子进程会静默跳过，
+    //     ⇒ 白扣。这里加一道前置：只有「勾选了」且「云端视觉服务确实已配置」才传 true。
+    //    判据用后端 /api/vision/managed 写入的 dataset.configured（与抠图那处同一份结论）；
+    //    未加载完(undefined)时按 false 保守处理——宁可不扣，也不白扣。
+    const _visionManagedReady = !!(
+      el.visionManagedStatus && el.visionManagedStatus.dataset &&
+      el.visionManagedStatus.dataset.configured === 'true'
+    );
     return {
       // 剪辑模板二选一（2026-11-11）：standard=现有原片配旁白，reconstruct=重构叙事二创。
       // 默认 standard，旧前端/老脚本不含该字段时服务端同样按 standard 处理，行为零变化。
@@ -12028,7 +12071,8 @@ el.dwVidPlayer.hidden = true;
       // 2026-11-18：语气 × 方式两个正交维度，组合成 "tone|mode"（都默认则 "none"）。
       style: comCurrentStyle(),
       style_intensity: (() => { const si = document.getElementById('comStyleIntensity'); return si ? (parseInt(si.value, 10) || 65) : 65; })(),
-      vision: !!(el.comVision && el.comVision.checked),
+      // 视觉未就绪（无 key/未配置）时不传 true ⇒ 后端不记 vision_cost、不白扣积分
+      vision: !!(el.comVision && el.comVision.checked) && _visionManagedReady,
       tts_provider: el.comTtsProvider ? el.comTtsProvider.value : '',
       // 后端 CommentaryRequest.correct_transcript 是 str('1'=开/'0'=关)，勿发布尔（bool 会 422）。
       // 2026-09-19：ASR 校正改为 opt-in（默认关，省一次万级 token 调用），勾选才传 '1'。
@@ -12357,6 +12401,10 @@ el.dwVidPlayer.hidden = true;
    *  基础比例本身仍由 comGetAspect 返回（舞台比例 / 竖屏判定不受影响）。 */
   // 用户上传的 logo（base64，不含 data: 前缀），由 comRandWmLogo 的 change 事件写入。
   let comRandWmLogoB64 = '';
+  // 🔴 2026-12-09 水印自由位置（0~1 相对坐标），由预览画面拖拽写入
+  let comRandWmFreeX = 0.8, comRandWmFreeY = 0.9;
+  // 最近一次绘制的水印像素框（相对预览画面），供「自由」档拖拽命中用
+  let comRandWmLastBox = null;
   // 把含中文的 JSON 安全 base64（与后端 base64.b64decode + json.loads 对齐，UTF-8）。
   const comB64EncodeUnicode = (str) => {
     try { return btoa(unescape(encodeURIComponent(str))); }
@@ -12621,21 +12669,39 @@ el.dwVidPlayer.hidden = true;
       const resElIn = document.getElementById('comResScale');
       const resIn = resElIn ? (parseInt(resElIn.value, 10) || 100) : 100;
       if (resIn >= 80 && resIn < 100) suffix += `!res=${resIn}`;
-      // 水印：仅当用户勾选「叠加水印」时构造 wmcfg（后端：有文字→渲染文字；有 logo→用 logo；都无→静态默认）
-      const wmOnEl = document.getElementById('comRandWmOn');
-      if (wmOnEl && wmOnEl.checked) {
+    }
+      // 🔴 2026-12-09 用户「编辑就默认生效」：水印卡去掉勾选框，填了文字/传了 logo 就自动下发 wmcfg
+      {
         const wmTextEl = document.getElementById('comRandWmText');
-        const wmPosEl = document.getElementById('comRandWmPos');
         const wmOpEl = document.getElementById('comRandWmOp');
         const wmText = wmTextEl ? (wmTextEl.value || '').trim() : '';
-        const wmPos = (wmPosEl && wmPosEl.value) ? wmPosEl.value : 'br';
+        // 位置下拉已删：恒走自由坐标，默认右下（0.8,0.9）
+        const wmPos = 'free';
         const wmOp = wmOpEl ? (parseFloat(wmOpEl.value) || 0.35) : 0.35;
         const wmCfg = { t: wmText, pos: wmPos, op: wmOp };
+        const wmSizeEl = document.getElementById('comRandWmSize');
+        const wmColorEl = document.getElementById('comRandWmColor');
+        const wmFontEl = document.getElementById('comRandWmFont');
+        const wmBorderEl = document.getElementById('comRandWmBorder');
+        const wmBorderColorEl = document.getElementById('comRandWmBorderColor');
+        if (wmSizeEl) wmCfg.size = parseInt(wmSizeEl.value, 10) || 100;
+        if (wmColorEl) wmCfg.color = wmColorEl.value || '#ffffff';
+        // 字体与字幕同款 key（走 narrative_mode 预设，含云端开源字体）
+        if (wmFontEl && wmFontEl.value) wmCfg.font = wmFontEl.value;
+        // 描边：0=旧版淡阴影；>0 走与字幕同款 8 方向描边
+        if (wmBorderEl) wmCfg.border = parseFloat(wmBorderEl.value) || 0;
+        if (wmBorderColorEl) wmCfg.bc = wmBorderColorEl.value || '#000000';
+        // 投影样式：auto/none/soft/stroke
+        const wmShadowEl = document.getElementById('comRandWmShadow');
+        wmCfg.shadow = (wmShadowEl && wmShadowEl.value) ? wmShadowEl.value : 'auto';
+        // 自由位置：恒传拖拽坐标（默认右下）
+        const fx = Number(comRandWmFreeX), fy = Number(comRandWmFreeY);
+        wmCfg.x = Number.isFinite(fx) ? fx : 0.8;
+        wmCfg.y = Number.isFinite(fy) ? fy : 0.9;
         if (comRandWmLogoB64) wmCfg.logo = comRandWmLogoB64;
         const wmB64 = comB64EncodeUnicode(JSON.stringify(wmCfg));
         if (wmB64) suffix += `!wmcfg=${wmB64}`;
       }
-    }
     let spec = base + suffix;
     if (withExtra) {
       const fontEl = document.getElementById('comBarFont');
@@ -12778,7 +12844,17 @@ el.dwVidPlayer.hidden = true;
    * 注意：浏览器 fetch 上传 body 拿不到原生 onprogress，这里只在状态文字上提示，
    * 让用户对耗时心里有数；后端拿 sha 走流式 hash 算 + 磁盘同步写，磁盘就是瓶颈。
    */
+  // 🔴 2026-12-07 重试生成脚本读空文件修复：File 对象第一次上传后内部流被
+  // FormData/fetch 消费，第二次 append 同一个 File 就是空内容 → stash 算出空串
+  // 哈希 e3b0c442… → 0 字节文件 → ffmpeg 崩。按 File 对象记住首次 stash id，
+  // 重试直接用缓存 id，不再重传。WeakMap 不阻止 GC。
+  const _stashIdByFile = new WeakMap();
   const stashLocalFile = async (file, setStatus) => {
+    const cachedId = _stashIdByFile.get(file);
+    if (cachedId) {
+      setStatus('已复用本机缓存（同一视频，跳过上传）');
+      return cachedId;
+    }
     setStatus(`正在把视频保存到本机（${formatBytes(file.size)}，只此一次）…`);
     const fd = new FormData();
     fd.append('file', file, file.name);
@@ -12794,6 +12870,7 @@ el.dwVidPlayer.hidden = true;
     } else {
       setStatus(`视频已保存到本机（${formatBytes(res.size)}，${(dt / 1000).toFixed(1)}s），开始转写…`);
     }
+    if (res && res.id) _stashIdByFile.set(file, res.id);  // 重试复用，避免二次上传空流
     return res.id;
   };
 
@@ -12895,6 +12972,8 @@ el.dwVidPlayer.hidden = true;
           el.comProgress.hidden = true;
           el.comStatus.textContent = 'AI 解说词已生成，请审核修改后生成成片';
           el.comReviewActions.hidden = false;
+          // 生成新脚本 = 回到审核态，文案从上一版的「成片已完成」换回来
+          if (el.comReviewHint) el.comReviewHint.textContent = '解说词已生成，审核通过后再渲染成片';
           openScriptReview(job_id, { autoScroll: true });
         } else if (st.status === 'failed') {
           clearInterval(poll);
@@ -13214,6 +13293,30 @@ el.dwVidPlayer.hidden = true;
     b.classList.toggle('is-warn', n > 0);
   };
 
+  /** 「拆成多条」在审核面板的**大概断点**（2026-12-10 用户诉求）。
+   *  拆条在渲染后按「成片时间轴」均分（管线 _dy_plan_groups 按各段时长分 N 份）；
+   *  审核面板是原片时间轴，没有成片时长，故用各段画面时长(end-start)累计近似——
+   *  只作「第2条大概从这段起」的视觉提示，不是精确切点（用户要的就是大概）。
+   *  返回 Set<段原始idx>：每条的起始段（第1条从第0段起，不用标）。
+   *  nParts<=1 / 无段 / 时长全 0 → 空 Set。 */
+  const comSplitBreakIdxs = (items, nParts) => {
+    const out = new Set();
+    if (!(nParts > 1) || !items || items.length < 2) return out;
+    const durs = items.map((it) => Math.max(0, (Number(it.seg.end) || 0) - (Number(it.seg.start) || 0)));
+    const total = durs.reduce((a, b) => a + b, 0);
+    if (total <= 0) return out;
+    // 每条起始的累计时长阈值：total * k / N (k=1..N-1)
+    let acc = 0, next = 1;
+    for (let i = 0; i < items.length && next < nParts; i++) {
+      acc += durs[i];
+      if (acc >= total * next / nParts) {
+        out.add(items[i].idx);   // 这一段的原始索引 = 该条起点
+        next++;
+      }
+    }
+    return out;
+  };
+
   /** 生成一张审核卡片（普通解说段 / 广告口播段共用）。
    *  idx = 该段在 script.json segments 里的**原始索引**（保存时按它对号回填，见 saveScript）；
    *        尚未落盘的新广告段传 -1。
@@ -13446,8 +13549,32 @@ el.dwVidPlayer.hidden = true;
         _items.push({ seg, idx, ad: isAdSeg(seg) });
       });
       _items.sort((x, y) => (Number(x.seg.start) || 0) - (Number(y.seg.start) || 0));
+      // 「拆成多条」大概断点：在每条起始段的卡片顶部标一条分隔 + 徽章（2026-12-10）。
+      // 读下拉的 data-parts（条数 N），与渲染下发的 !parts=N 同源；未拆条则不标。
+      let _nParts = 0;
+      {
+        const _sm = document.getElementById('comSplitMin');
+        if (_sm && _sm.selectedIndex >= 0 && _sm.options[_sm.selectedIndex]) {
+          _nParts = parseInt(_sm.options[_sm.selectedIndex].getAttribute('data-parts'), 10) || 0;
+        }
+      }
+      const _breaks = comSplitBreakIdxs(_items, _nParts);
+      let _partNo = 1;
       _items.forEach(({ seg, idx, ad }) => {
-        el.comScriptSegments.appendChild(comMakeSegRow(seg, idx, _rangeStart, ad));
+        const _row = comMakeSegRow(seg, idx, _rangeStart, ad);
+        if (_breaks.has(idx)) {
+          _partNo++;
+          _row.classList.add('is-part-start');
+          const _meta = _row.querySelector('.com-seg-meta');
+          if (_meta) {
+            const _badge = document.createElement('span');
+            _badge.className = 'com-part-badge';
+            _badge.textContent = `▶ 第${_partNo}条起（约）`;
+            _badge.title = '按各段画面时长均分的大概断点，实际切点在成片渲染后按解说段边界确定';
+            _meta.insertBefore(_badge, _meta.firstChild);
+          }
+        }
+        el.comScriptSegments.appendChild(_row);
       });
 
       // 输入时实时刷新字数（事件委托；oninput 赋值天然幂等，重复载入不会叠加监听）
@@ -13666,6 +13793,38 @@ el.dwVidPlayer.hidden = true;
     }
   };
 
+  /** 渲染期「本次参数已锁定」提示条。
+   *  🔴 2026-12-08 用户实测：「我点击渲染后又动过滑块？」——事实是**参数在点「开始渲染」
+   *     那一刻就随 FormData 发走了**（crop_ratio 里的 !dur / !parts 全是提交时抓的快照），
+   *     之后再动滑块只影响下一次渲染，不会改变正在渲的这一版。
+   *     问题是界面上没有任何东西说明这一点：滑块照样能拖、数字照样变，用户看到「成片没按
+   *     新参数出」就会以为出了 bug。所以渲染期间把「本次实际发下去的参数」摊在参数栏顶部，
+   *     明确写「再改只对下一次生效」，渲染一结束就收起。
+   *  注：只做提示、不 disable 控件——右侧栏里有「关闭设置」「取消下载音色环境」这类
+   *     与本次渲染无关的按钮，一刀切禁用容易把界面锁死。 */
+  let _comParamLockTxt = '';
+  const comParamLockShow = (txt) => {
+    _comParamLockTxt = String(txt || '');
+    const host = document.querySelector('.com-col-right');
+    if (!host) return;
+    let bar = document.getElementById('comParamLockBar');
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'comParamLockBar';
+      bar.style.cssText = 'margin:0 0 10px;padding:9px 11px;border-radius:8px;line-height:1.65;'
+        + 'font-size:12.5px;background:rgba(255,176,32,.15);'
+        + 'border:1px solid rgba(255,176,32,.5);color:var(--text);';
+      host.insertBefore(bar, host.firstChild);
+    }
+    bar.textContent = '🔒 本次渲染参数已锁定（点「开始渲染」那一刻的值）：' + _comParamLockTxt
+      + '。现在再动下面任何参数，只对「下一次渲染」生效，不会改变这一版成片。';
+    bar.hidden = false;
+  };
+  const comParamLockHide = () => {
+    const bar = document.getElementById('comParamLockBar');
+    if (bar) bar.hidden = true;
+  };
+
   /** 用已审核脚本渲染成片 */
   const renderFromScript = async () => {
     if (!currentScriptJobId) {
@@ -13719,12 +13878,25 @@ el.dwVidPlayer.hidden = true;
       el.comScriptSegments.querySelectorAll('.com-seg-text').forEach((t) => { _nChars += String(t.value || '').trim().length; });
       const _split = el.comSplitMin ? el.comSplitMin.options[el.comSplitMin.selectedIndex] : null;
       const _splitTxt = _split ? _split.textContent.trim() : '未选';
-      const _tplName = { standard: '原片配旁白', series: '剧集深度解说', reconstruct: '重构叙事二创', douyin: '抖音合规' }[_o.template] || _o.template;
+      const _tplName = { standard: '抖音授权剧', series: '剧集深度解说(哔哩)', reconstruct: '重构叙事二创', douyin: '抖音合规', thesis: '单场景精讲(抖音)' }[_o.template] || _o.template;
       const _voice = el.comVoice ? (el.comVoice.options[el.comVoice.selectedIndex] || {}).textContent : '';
+      // 🔴 2026-12-08 用户「同样参数、同样成片时长，拆成两条只有 10 分钟」的复盘：
+      //    决定成片是 37 分钟还是 11 分钟的唯一开关是「成片时长」滑块（>0 才下发 !dur=，
+      //    才会保住原片；0＝隔断结构、原片整段丢弃）。旧弹窗只列了段数/拆分/模板/配音，
+      //    **唯独没列这个决定性的时长档位**，等于让用户在不知情的情况下点下去。
+      //    这里必须把它摆在模板下面，0 且隔断型模板时直接把后果写出来。
+      const _tMin = comGetTargetMin();
+      const _isGapTpl = comIsGapTemplate();
+      const _durTxt = _tMin > 0
+        ? `缩短到 ${_tMin} 分钟（这档才会保住原片、关闭隔断）`
+        : (_isGapTpl
+            ? '不缩短 ⚠️ 该模板会丢掉所有没被解说的原片（实测 41 分钟原片只出约 11 分钟）'
+            : '不缩短（跟随模板）');
       const _check = [
         `解说词：${_nSeg} 段 / 约 ${_nChars} 字（已自动保存）`,
         `拆分：${_splitTxt}`,
         `模板：${_tplName}`,
+        `成片时长：${_durTxt}`,
         `配音：${(_voice || '').trim() || (el.comGlobalVoice ? el.comGlobalVoice.value : '默认')}`,
         '',
         '渲染开始后，稿子和设置就锁定了，改面板不影响本次成片。',
@@ -13797,6 +13969,21 @@ el.dwVidPlayer.hidden = true;
         }
       }
       if (_renderProvider) form.append('tts_provider', _renderProvider);
+      // 到这一行，本次要用的参数已经全部装进 form（crop_ratio 里含 !dur / !parts，
+      // template 单独带）——从此刻起界面上再动滑块/单选都不影响这次渲染，摊给用户看。
+      try {
+        const _lockTplEl = document.querySelector('input[name="comTemplate"]:checked');
+        const _lockTplV = _lockTplEl ? _lockTplEl.getAttribute('value') : '';
+        const _lockTplName = {
+          series: '剧集深度解说(哔哩)', standard: '抖音授权剧',
+          thesis: '单场景精讲(抖音)', reconstruct: '重构叙事二创', douyin: '抖音合规',
+        }[_lockTplV] || _lockTplV || '未选';
+        const _lockMin = comGetTargetMin();
+        const _lockSmEl = document.getElementById('comSplitMin');
+        const _lockSm = (_lockSmEl && _lockSmEl.selectedIndex >= 0)
+          ? String(_lockSmEl.options[_lockSmEl.selectedIndex].textContent || '').trim() : '不拆';
+        comParamLockShow(`${_lockTplName} · 成片时长 ${_lockMin > 0 ? ('缩短到 ' + _lockMin + ' 分钟') : '不缩短'} · ${_lockSm}`);
+      } catch (_e) { /* 提示条失败不影响渲染 */ }
       const _rr = await request(`/api/commentary/render/${currentScriptJobId}`, {
         method: 'POST', body: form,
       });
@@ -13856,11 +14043,13 @@ el.dwVidPlayer.hidden = true;
           // 🔴 顺序不可反：loadCommentary() 会把状态行 hidden、进度条收起、任务号清空，
           //    所以必须「先清渲染保护 → 再刷新列表 → 再恢复任务号 → 最后写完成态」。
           _comRenderActive = null;
+          comParamLockHide();          // 本次渲染结束，收起「参数已锁定」提示条
           try { await loadCommentary(); } catch (_) { /* 列表刷新失败不影响完成播报 */ }
           if (_keepScriptId) {
             currentScriptJobId = _keepScriptId;
             if (el.comScriptReopen) el.comScriptReopen.hidden = false;
             el.comReviewActions.hidden = false;
+            if (el.comReviewHint) el.comReviewHint.textContent = '成片已完成，可继续审核再渲一版';
             el.comGenerateRow.hidden = false;
           }
           el.comScriptRender.disabled = false;
@@ -13915,6 +14104,7 @@ el.dwVidPlayer.hidden = true;
         { commentary: el.comScriptRender, commentaryStatus: el.comStatus, commentaryFile: el.comScriptFile },
         '',
         () => {
+          comParamLockHide();   // 本次渲染结束，收起「参数已锁定」提示条
           // 2026-09-19 修「渲染完成后没有入口再渲染」：loadCommentary() 会把面板、
           // currentScriptJobId 全部重置，用户此后只能重新生成脚本才能再渲染一版
           //（用户原话「最小化后没办法渲染成片，没有入口」的真凶之一）。
@@ -13925,14 +14115,30 @@ el.dwVidPlayer.hidden = true;
             currentScriptJobId = _doneJob;
             if (el.comScriptReopen) el.comScriptReopen.hidden = false;
             el.comReviewActions.hidden = false;
+            // 🔴 2026-12-08：成片完成后这条的静态文案「解说词已生成，审核通过后再渲染成片」
+            //   已过时，用户明确要求做完别再提示这句。改成完成态一句话；按钮仍保留
+            //   （「继续审核」是再渲一版的唯一入口，历史卡片不支持重开脚本）。
+            if (el.comReviewHint) el.comReviewHint.textContent = '成片已完成，可继续审核再渲一版';
             if (el.comGenerateRow) el.comGenerateRow.hidden = false;
             el.comGenerateScript.textContent = '重新生成脚本';
+            // 🔴 2026-12-08 修复：渲染开始时把这两个按钮置为 disabled +「渲染中…」，
+            // 但普通成功路径**从未恢复**（只有观点拆条分支/启动失败分支恢复了）。
+            // pollCommentaryJob 的 completed 只是把 refs.commentary 隐藏，
+            // 审核面板重新打开后按钮又露出来，仍显示「渲染中…」且点不动
+            // ⇒ 用户看到「渲染已完成，页面却一直在渲染中」。这里显式恢复。
+            if (el.comScriptRender) {
+              el.comScriptRender.disabled = false;
+              el.comScriptRender.hidden = false;
+              el.comScriptRender.textContent = '🎬 生成成片';
+            }
+            if (el.comScriptSave) el.comScriptSave.disabled = false;
             el.comStatus.hidden = false;
             el.comStatus.textContent = '成片已完成，已加入下方解说历史；点「📄 继续审核」可回到脚本再渲染一版';
           }
         });
     } catch (err) {
       _comRenderActive = null;          // 启动失败也要解除保护，否则以后刷新都被跳过
+      comParamLockHide();               // 没启动成功，没有任何"锁定"可言
       el.comStatus.textContent = `渲染启动失败：${err.message}`;
       el.comScriptRender.disabled = false;
       el.comScriptRender.textContent = '🎬 生成成片';
@@ -13983,6 +14189,20 @@ el.dwVidPlayer.hidden = true;
       // 若 DOM audio 仍失败，给出更具体提示
       throw new Error(`当前环境不支持自动播放音频：${err.message || '请尝试升级系统或手动点击播放'}`);
     }
+  };
+
+  /** 🔴 2026-12-09：BGM 试听统一走这里。
+   *  背景音乐列表能显示（request 带 token），但播放按钮原来用 `new Audio(url)` 裸请求，
+   *  WKWebView 不会带 Authorization ⇒ 后端 _login_gate 回 401（NO_AUTH），表现为点了没声。
+   *  改为：带鉴权 fetch → Blob → 现有 playAudio()（已验证 WKWebView 兼容的 data URL 路径）。
+   *  返回的 audio 元素就是 el.comAudioPreview，复用它的暂停/续播状态，不再新建 Audio。
+   */
+  const playAuthAudio = async (url) => {
+    const r = await fetch(url, { headers: authBearerHeaders() });
+    if (!r.ok) throw new Error(r.status === 401 ? '登录已过期，请重新登录' : ('读取音频失败（HTTP ' + r.status + '）'));
+    const blob = await r.blob();
+    await playAudio(blob);
+    return el.comAudioPreview;
   };
 
   /** 试听：把当前 voice + 一句示例文本发到后端 edge-tts 生成 mp3 播放 */
@@ -14218,7 +14438,10 @@ el.dwVidPlayer.hidden = true;
       if (api && api.save_commentary_file_dialog) {
         aEl.textContent = '请在弹出的窗口中选择保存位置…';
         try {
-          const res = await api.save_commentary_file_dialog(cid, filename);
+          // 🔴 2026-12-08：登录 token 必须显式递给 Python 侧 —— 后端 `/api/commentary`
+          // 整套在登录门禁里（不分方法），桌面壳若裸请求就恒 401 NO_AUTH，用户看到的是
+          // 「保存窗口选好了位置，桌面上什么都没有」。与 save_task_file 同一约定。
+          const res = await api.save_commentary_file_dialog(cid, filename, authBearerToken());
           if (res === 'CANCELLED') {
             aEl.textContent = '已取消保存';
           } else if (typeof res === 'string' && res.startsWith('ERROR:')) {
@@ -14239,7 +14462,7 @@ el.dwVidPlayer.hidden = true;
       if (api && api.save_commentary_file) {
         aEl.textContent = '保存中…';
         try {
-          const res = await api.save_commentary_file(cid, filename);
+          const res = await api.save_commentary_file(cid, filename, authBearerToken());
           if (typeof res === 'string' && res.startsWith('ERROR:')) {
             aEl.textContent = '保存失败：' + res.replace(/^ERROR:\s*/, '').slice(0, 40);
           } else {
@@ -14256,7 +14479,10 @@ el.dwVidPlayer.hidden = true;
       // 构造 Blob URL 并触发 <a download> 让浏览器完成保存。
       aEl.textContent = '保存中…';
       try {
-        const resp = await fetch(`/api/commentary/file/${encodeURIComponent(cid)}`);
+        // 🔴 2026-12-08：网页版/无桥接兜底同样要带 Authorization，否则被登录门禁 401
+        // （以前这里裸 fetch，登录用户点「保存到本机」也必然失败）。
+        const resp = await fetch(`/api/commentary/file/${encodeURIComponent(cid)}`,
+                                 { headers: authBearerHeaders() });
         if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).detail || `HTTP ${resp.status}`);
         const blob = await resp.blob();
         const url = URL.createObjectURL(blob);
@@ -15620,6 +15846,7 @@ el.dwVidPlayer.hidden = true;
     setScriptMin(false);  // 关闭时清掉最小化态，下次打开 / 「继续审核」是完整面板
     if (el.comScriptReopen) el.comScriptReopen.hidden = !hasScript;
     el.comReviewActions.hidden = !hasScript;
+    if (hasScript && el.comReviewHint) el.comReviewHint.textContent = '解说词已生成，审核通过后再渲染成片';
     if (el.comGenerateRow) el.comGenerateRow.hidden = false;
     el.comGenerateScript.disabled = false;
     el.comGenerateScript.textContent = hasScript ? '重新生成脚本' : '生成脚本';
@@ -15628,6 +15855,15 @@ el.dwVidPlayer.hidden = true;
       el.comStatus.textContent = '解说词已收起（脚本仍保留在本机），点「📄 继续审核」可回到编辑';
     }
   };
+  // 🔴 2026-12-08 用户「做完了就不要显示了或者可以点击关闭」：
+  //   ✕ 收起整条提示条。只收视觉，不丢 currentScriptJobId —— 想再渲一版时，
+  //   从下方解说历史不支持重开脚本，所以这里不做任何状态清理；重新生成脚本
+  //   仍由底部「生成脚本 / 重新生成脚本」入口承担。
+  if (el.comReviewClose) {
+    el.comReviewClose.addEventListener('click', () => {
+      if (el.comReviewActions) el.comReviewActions.hidden = true;
+    });
+  }
   if (el.comScriptClose) el.comScriptClose.addEventListener('click', closeScriptReview);
   if (el.comScriptMin) {
     el.comScriptMin.addEventListener('click', () => {
@@ -16660,7 +16896,10 @@ el.dwVidPlayer.hidden = true;
       const subH = (txt.offsetHeight || (contentH * COM_SUB_EM_RATIO * size)) / contentH;
       let yBottom = COM_SUB_BASE_MARGIN;                 // 文字底边距画面底（比例）
       if (comFeather.found || comFeather.manual) {
-        yBottom = 1 - (comFeather.bandY + comFeather.bandH / 2) - subH / 2;
+        // 字幕中心对齐「收窄后」的羽化带中心（默认 dh=-0.015，带顶不变、底部上移 dh/2），
+        // 与管线 _seg_cmd_narration 用收窄后 feather 带定位字幕同口径。
+        const _feDh = comFeatherDh();
+        yBottom = 1 - (comFeather.bandY + (comFeather.bandH + _feDh) / 2) - subH / 2;
         yBottom = Math.max(yBottom, COM_SUB_BASE_MARGIN);
         yBottom = Math.min(yBottom, 1 - subH);
       } else {
@@ -16785,6 +17024,16 @@ el.dwVidPlayer.hidden = true;
   // ⚠️ 任何"早退"都必须发生在 comFeatherSync() **之后**：它是范围框唯一的定位入口，
   //    早退挪到它前面 = 关掉模拟就看不到框（正是第 2 轮那个 bug 的形态）。
   const COM_FEATHER_DEFAULT = { bandY: 0.86, bandH: 0.05 };
+  // 🔴 2026-12-10 用户「羽化带还要再小 / 下方再往下探一点」两轮定案：默认收窄 1.2% 画高。
+  //    1.5% 时带底 969 < 原字幕底 972 露 3px 残字；收到 1.2% 带底 973 刚好盖住。
+  //    与管线 edit_ffmpeg.py::_feather_tune 的 dh 默认 -0.012 同值，否则预览与成片漂移。
+  //    后端 feather-detect 返回的带是未收窄口径（PYZ 打包，84px），前端统一在这里减。
+  //    用户面板显式勾「手动微调补救」并填 dh 时，comFeather.tune 分支即用其覆盖本默认值。
+  const COM_FEATHER_DEFAULT_DH = -0.012;
+  /** 探测带的「默认收窄后」高度（占画面高比例）：带顶不变、只减底部。
+   *  未手动微调时用本值；手动微调（comFeather.tune）时用 comFeather.dh 覆盖。
+   *  字幕居中按收窄后的带中心对齐，与管线 _seg_cmd_narration 同口径。 */
+  const comFeatherDh = () => (comFeather.tune ? comFeather.dh : COM_FEATHER_DEFAULT_DH);
   /** 擦除模拟预览的**默认值**（true＝默认就在带内画出所选擦除方式的近似效果）。
    *  运行期真值在 comFeather.sim，由卡片里的「预览擦除效果」勾选框控制，可随时关掉。
    *  ⚠️ 2026-09-18 **三轮**反馈的最终口径（别再改回去）：
@@ -16849,9 +17098,11 @@ el.dwVidPlayer.hidden = true;
       const at = (vid && isFinite(vid.currentTime)) ? comFeatherBandAt(vid.currentTime) : null;
       if (at) { y = at.y; h = at.h; }
     }
-    if (comFeather.dynamic && comFeather.tune) {
-      y = Math.max(0, Math.min(0.98, y + comFeather.dy));
-      h = Math.max(0.005, Math.min(0.4, h + comFeather.dh));
+    if (comFeather.dynamic) {
+      // 默认收窄 1.5% 画高（comFeatherDh：未手动微调时=-0.015，微调时用用户 dh 覆盖）；
+      // dy 仅在勾了微调补救时生效。与管线 _apply_feather_tune 同一口径。
+      if (comFeather.tune) y = Math.max(0, Math.min(0.98, y + comFeather.dy));
+      h = Math.max(0.005, Math.min(0.4, h + comFeatherDh()));
     }
     return { y, h };
   }
@@ -18841,30 +19092,83 @@ el.dwVidPlayer.hidden = true;
       '<div style="margin-bottom:6px;">' +
       '<div style="display:flex;justify-content:space-between;font-size:12px;color:#8a8f99;"><span>音频变调（半音）</span><span id="comRandPitchVal">0.05</span></div>' +
       '<input type="range" id="comRandPitch" min="0" max="0.5" step="0.05" value="0.05" style="width:100%;"></div>' +
-      '<hr style="border:none;border-top:1px dashed #2a2f3a;margin:10px 0;">' +
-      '<div style="font-size:12px;color:#8a8f99;margin-bottom:4px;">水印（防盗 + 改指纹，可选）</div>' +
-      '<label class="com-rand-row" style="display:flex;align-items:center;gap:6px;font-size:12px;color:#c7ccd6;cursor:pointer;margin-bottom:6px;">' +
-      '<input type="checkbox" id="comRandWmOn"> 叠加水印</label>' +
-      '<div id="comRandWmAdv" style="display:none;margin-bottom:4px;">' +
+      '</div>';
+    anchor.insertAdjacentElement('afterend', panel);
+    // 🔴 2026-12-09 用户「把水印拎出来单独一个」：水印从「降低重复检测」里独立成卡片
+    const wmSubFold = document.getElementById('comSubFold');
+    // 🔴 2026-12-09 水印独立成卡：wmCard 无条件创建并填内容，只按挂载点区分
+    const wmCard = document.createElement('details');
+    {
+      wmCard.className = 'com-fold-card';
+      wmCard.id = 'comWmFold';
+      wmCard.innerHTML =
+        '<summary class="com-fold-head">' +
+        '<span class="com-fold-title">💧 水印设置</span>' +
+        '<span class="com-fold-hint">文字 / logo / 字体 / 描边 / 拖拽定位</span>' +
+        '</summary>' +
+        '<div class="com-sub-card">' +
+      // 🔴 2026-12-09 用户「不需要叠加水印这个，编辑就默认生效」：去掉勾选框，内容默认展开
+      '<div id="comRandWmAdv" style="margin-bottom:4px;">' +
       '<div style="margin-bottom:6px;">' +
       '<div style="font-size:12px;color:#8a8f99;margin-bottom:3px;">水印文字（留空则用默认 logo）</div>' +
-      '<input type="text" id="comRandWmText" placeholder="如：我的频道" style="width:100%;box-sizing:border-box;background:#1b1f2a;border:1px solid #2a2f3a;color:#c7ccd6;border-radius:4px;padding:4px 6px;font-size:12px;"></div>' +
+      '<input type="text" id="comRandWmText" placeholder="如：我的频道" style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:var(--radius-sm);border:1px solid var(--line);background:var(--surface);color:var(--text);font-size:13px;"></div>' +
       '<div style="margin-bottom:6px;">' +
       '<div style="font-size:12px;color:#8a8f99;margin-bottom:3px;">上传 logo 图片（png/jpg，可选）</div>' +
       '<input type="file" id="comRandWmLogo" accept="image/*" style="width:100%;font-size:11px;color:#8a8f99;">' +
       '<div id="comRandWmLogoName" style="font-size:11px;color:#6b7280;margin-top:2px;"></div></div>' +
-      '<div style="display:flex;gap:8px;margin-bottom:4px;">' +
-      '<div style="flex:1;">' +
-      '<div style="font-size:12px;color:#8a8f99;margin-bottom:3px;">位置</div>' +
-      '<select id="comRandWmPos" style="width:100%;background:#1b1f2a;border:1px solid #2a2f3a;color:#c7ccd6;border-radius:4px;padding:3px;font-size:12px;">' +
-      '<option value="br">右下</option><option value="bl">左下</option><option value="tr">右上</option><option value="tl">左上</option><option value="tile">平铺</option></select></div>' +
-      '<div style="flex:1;">' +
+      // 🔴 2026-12-09 用户「这个不要了，抓手没有实现」：位置下拉已删，默认即可拖
+      '<div style="margin-bottom:4px;">' +
       '<div style="font-size:12px;color:#8a8f99;margin-bottom:3px;">不透明度 <span id="comRandWmOpVal">0.35</span></div>' +
       '<input type="range" id="comRandWmOp" min="0.1" max="0.8" step="0.05" value="0.35" style="width:100%;"></div>' +
+      // 🔴 2026-12-09：字体（与字幕同款）/ 大小 / 颜色 / 描边
+      '<div style="font-size:12px;color:#8a8f99;margin-bottom:3px;">字体</div>' +
+      '<select id="comRandWmFont" aria-label="水印字体" style="width:100%;background:#1b1f2a;border:1px solid #2a2f3a;color:#c7ccd6;border-radius:4px;padding:4px 6px;font-size:12px;margin-bottom:6px;">' +
+      '<option value="">默认（思源宋体·衬线）</option>' +
+      '<option value="noto">思源宋体（衬线·历史正剧）</option>' +
+      '<option value="noto_sans">思源黑体（无衬线·都市现代）</option>' +
+      '<option value="xiaowei">站酷小薇（细宋·文艺抒情）</option>' +
+      '<option value="huangyou">庆科黄油体（圆胖·轻松喜剧）</option>' +
+      '<option value="kuaile">站酷快乐体（活泼·儿童综艺）</option>' +
+      '<option value="maobi">马善政毛笔楷书（书法·古装武侠）</option>' +
+      '<option value="longcang">龙藏体（硬笔手写·纪实日记）</option>' +
+      '<option value="dasong">汉仪大宋（本机需已安装）</option>' +
+      '<option value="kai">汉仪楷体（本机需已安装）</option>' +
+      '<option value="fangsong">汉仪仿宋（本机需已安装）</option>' +
+      '<option value="song">系统宋体（本机兜底）</option></select>' +
+      // 🔴 2026-12-09 用户「能跟字幕一样吗」：大小/描边改成字幕同款数字框+▾预设（不再是滑块）
+      '<div class="com-sub-row" style="margin-top:8px;">' +
+      '<div class="com-sub-style-row">' +
+      '<label class="com-sub-item">字号' +
+      '<span class="com-numsel" id="comRandWmSizeSel">' +
+      '<input type="number" id="comRandWmSize" min="50" max="300" step="10" value="100" inputmode="decimal">' +
+      '<button type="button" class="com-numsel-caret" id="comRandWmSizeCaret" tabindex="-1" aria-label="选择水印字号预设">▾</button>' +
+      '<div class="com-numsel-pop" id="comRandWmSizePop" hidden></div></span>' +
+      '<input type="color" id="comRandWmColor" value="#ffffff" title="水印颜色" aria-label="水印颜色"></label>' +
+      '<label class="com-sub-item">描边' +
+      '<span class="com-numsel" id="comRandWmBorderSel">' +
+      '<input type="number" id="comRandWmBorder" min="0" max="3" step="0.1" value="0" inputmode="decimal">' +
+      '<button type="button" class="com-numsel-caret" id="comRandWmBorderCaret" tabindex="-1" aria-label="选择水印描边预设">▾</button>' +
+      '<div class="com-numsel-pop" id="comRandWmBorderPop" hidden></div></span>' +
+      '<input type="color" id="comRandWmBorderColor" value="#000000" title="描边颜色" aria-label="描边颜色"></label>' +
       '</div></div>' +
+      // 🔴 2026-12-09 用户「这个投影要可选择」：投影样式下拉（自动/无/淡阴影/描边）
+      '<div style="display:flex;align-items:center;gap:8px;margin:6px 0 4px;">' +
+      '<span style="font-size:12px;color:#8a8f99;white-space:nowrap;">投影</span>' +
+      '<select id="comRandWmShadow" aria-label="水印投影样式" style="flex:1;background:#1b1f2a;border:1px solid #2a2f3a;color:#c7ccd6;border-radius:4px;padding:4px 6px;font-size:12px;">' +
+      '<option value="auto">自动（跟随描边）</option>' +
+      '<option value="none">无投影（纯字）</option>' +
+      '<option value="soft">淡阴影</option>' +
+      '<option value="stroke">描边</option></select></div>' +
+      '<div id="comRandWmFreeRow" style="font-size:11px;color:#8a8f99;margin-bottom:4px;">位置 <span id="comRandWmXY">80%, 90%</span> · 直接拖画面上的水印定位' +
+      '<button type="button" id="comWmPosReset" class="com-sub-reset" title="水印位置复位" aria-label="水印位置复位" style="margin-left:8px;">↺</button></div>' +
+      // 🔴 2026-12-09 用户「不需要了，编辑就自动显示在屏幕上」：去掉预览按钮，实时叠加已自动显示
+      '<div id="comRandWmPreviewTip" style="font-size:11px;color:#6b7280;margin-top:3px;"></div>' +
       '</div>' +
-      '</div>';
-    anchor.insertAdjacentElement('afterend', panel);
+        '</div>';
+      // 挂载：优先放字幕卡片后（独立一级卡）；字幕卡片缺失则退回降重面板后
+      if (wmSubFold) wmSubFold.insertAdjacentElement('afterend', wmCard);
+      else panel.insertAdjacentElement('afterend', wmCard);
+    }
     const onEl = panel.querySelector('#comRandOn');
     const adv = panel.querySelector('.com-rand-adv');
     const noiseEl = panel.querySelector('#comRandNoise');
@@ -18875,12 +19179,11 @@ el.dwVidPlayer.hidden = true;
     const filterVal = panel.querySelector('#comRandFilterVal');
     const speedVal = panel.querySelector('#comRandSpeedVal');
     const pitchVal = panel.querySelector('#comRandPitchVal');
-    const wmOnEl = panel.querySelector('#comRandWmOn');
-    const wmAdv = panel.querySelector('#comRandWmAdv');
-    const wmLogoEl = panel.querySelector('#comRandWmLogo');
-    const wmLogoName = panel.querySelector('#comRandWmLogoName');
-    const wmOpEl = panel.querySelector('#comRandWmOp');
-    const wmOpVal = panel.querySelector('#comRandWmOpVal');
+    // 🔴 2026-12-09 勾选框已删：wmOnEl/wmAdv 不再存在，水印默认生效
+    const wmLogoEl = wmCard.querySelector('#comRandWmLogo');
+    const wmLogoName = wmCard.querySelector('#comRandWmLogoName');
+    const wmOpEl = wmCard.querySelector('#comRandWmOp');
+    const wmOpVal = wmCard.querySelector('#comRandWmOpVal');
     const resEl = panel.querySelector('#comResScale');
     const resVal = panel.querySelector('#comResVal');
     const refresh = () => {
@@ -18895,9 +19198,6 @@ el.dwVidPlayer.hidden = true;
     if (onEl) onEl.addEventListener('change', () => {
       if (adv) adv.style.display = onEl.checked ? 'block' : 'none';
     });
-    if (wmOnEl) wmOnEl.addEventListener('change', () => {
-      if (wmAdv) wmAdv.style.display = wmOnEl.checked ? 'block' : 'none';
-    });
     // logo 上传 → 读成 base64（去掉 data: 前缀）写入 comRandWmLogoB64
     if (wmLogoEl) wmLogoEl.addEventListener('change', () => {
       const f = wmLogoEl.files && wmLogoEl.files[0];
@@ -18908,14 +19208,262 @@ el.dwVidPlayer.hidden = true;
         const comma = d.indexOf(',');
         comRandWmLogoB64 = comma >= 0 ? d.slice(comma + 1) : d;
         if (wmLogoName) wmLogoName.textContent = '已选：' + f.name;
+        try { if (typeof wmDraw === 'function') wmDraw(); } catch (_) {}   // 2026-12-09 上传后立即实时叠加
       };
       reader.onerror = () => { comRandWmLogoB64 = ''; if (wmLogoName) wmLogoName.textContent = '读取失败'; };
       reader.readAsDataURL(f);
+    });
+    // 🔴 2026-12-09 水印「实时叠加」预览：直接画在视频画面上的 canvas 层，
+    //   文字/位置/透明度/logo 一变就重绘 —— 不抽帧、不弹窗，边调边看。
+    //   规则对齐管线 edit_ffmpeg.py::_render_text_watermark（字号=画高/22、白字+黑影×0.5、
+    //   边距=max(16,画宽/60)、tile 平铺、logo 优先于文字、透明度=滑块值）。
+    const wmPreviewTip = wmCard.querySelector('#comRandWmPreviewTip');
+    const wmOverlay = document.getElementById('comWmOverlay');
+    const wmHandle = document.getElementById('comWmHandle');
+    let wmLogoImg = null;   // 用户上传 logo 解码后的 Image，避免每次重绘都 new
+    const wmTip = (msg, err) => {
+      if (wmPreviewTip) { wmPreviewTip.textContent = msg || ''; wmPreviewTip.style.color = err ? '#e06c6c' : '#6b7280'; }
+    };
+    // 手柄位置同步（参考字幕：示例元素本身就是可拖手柄）
+    const wmSyncHandle = () => {
+      if (!wmHandle || !comRandWmLastBox) { if (wmHandle) wmHandle.hidden = true; return; }
+      // 位置下拉已删：默认即可拖，不再看档位
+      const b = comRandWmLastBox;
+      const ox = wmOverlay ? (wmOverlay.offsetLeft || 0) : 0;
+      const oy = wmOverlay ? (wmOverlay.offsetTop || 0) : 0;
+      wmHandle.style.left = Math.max(0, ox + b.x - 6) + 'px';
+      wmHandle.style.top = Math.max(0, oy + b.y - 6) + 'px';
+      wmHandle.style.width = (b.w + 12) + 'px';
+      wmHandle.style.height = (b.h + 12) + 'px';
+      wmHandle.hidden = false;
+    };
+    const wmDraw = () => {
+      if (!wmOverlay) return;
+      // canvas 拿不到 2d context 时静默跳过（避免初始化重绘抛错中断后续脚本）
+      const _wmCtx = wmOverlay.getContext('2d');
+      if (!_wmCtx) return;
+      const vid = el.comPreview;
+      const on = true;   // 🔴 2026-12-09 勾选框已删，水印编辑即默认生效
+      // 视频未就绪 / 没内容可画 → 清空隐藏
+      const text = ((wmCard.querySelector('#comRandWmText') || {}).value || '').trim();
+      const hasContent = !!(comRandWmLogoB64 || text);
+      if (!on || !vid || !vid.videoWidth || !hasContent) {
+        wmOverlay.hidden = true;
+        if (wmHandle) wmHandle.hidden = true;
+        _wmCtx.clearRect(0, 0, wmOverlay.width, wmOverlay.height);
+        wmTip(on && !hasContent ? '没填文字也没传 logo，成片会用默认水印图' : '');
+        return;
+      }
+      // canvas 按视频「实际显示尺寸」铺满容器（与视频同比例缩放，落点才准）
+      const rect = vid.getBoundingClientRect();
+      const W = Math.max(2, Math.round(rect.width)), H = Math.max(2, Math.round(rect.height));
+      if (wmOverlay.width !== W || wmOverlay.height !== H) { wmOverlay.width = W; wmOverlay.height = H; }
+      wmOverlay.style.left = vid.offsetLeft + 'px';
+      wmOverlay.style.top = vid.offsetTop + 'px';
+      wmOverlay.style.width = W + 'px';
+      wmOverlay.style.height = H + 'px';
+      wmOverlay.hidden = false;
+      const c = _wmCtx;
+      c.clearRect(0, 0, W, H);
+      const op = Math.max(0.05, Math.min(1, parseFloat(wmOpEl ? wmOpEl.value : 0.35) || 0.35));
+      // 位置下拉已删：水印恒走「自由拖拽」坐标（默认右下 80%,90%）
+      const pos = 'free';
+      const sizeEl = wmCard.querySelector('#comRandWmSize');
+      const colorEl = wmCard.querySelector('#comRandWmColor');
+      const fontEl = wmCard.querySelector('#comRandWmFont');
+      const borderEl = wmCard.querySelector('#comRandWmBorder');
+      const borderColorEl = wmCard.querySelector('#comRandWmBorderColor');
+      const pct = Math.max(50, Math.min(300, parseInt(sizeEl ? sizeEl.value : 100, 10) || 100));
+      const col = (colorEl && colorEl.value) || '#ffffff';
+      const rgb = (col.replace('#','')).match(/../g) || ['ff','ff','ff'];
+      const fillStyle = 'rgb(' + rgb.map((h) => parseInt(h,16)).join(',') + ')';
+      // 字体：与字幕同款 key → 预览用 CSS 族名近似（成片走云端字体文件，字形一致）
+      const _WM_FONT_CSS = {
+        '': '"Songti SC","STSong",serif', noto: '"Songti SC","STSong",serif',
+        noto_sans: '"PingFang SC","Microsoft YaHei",sans-serif',
+        xiaowei: '"Songti SC",serif', huangyou: '"Yuanti SC","Arial Rounded MT Bold",sans-serif',
+        kuaile: '"Yuanti SC",sans-serif', maobi: '"Kaiti SC","STKaiti",serif',
+        longcang: '"Kaiti SC","STKaiti",serif', dasong: '"Songti SC",serif',
+        kai: '"Kaiti SC","STKaiti",serif', fangsong: '"Fangsong",serif', song: '"Songti SC",serif',
+      };
+      const fontCss = _WM_FONT_CSS[(fontEl && fontEl.value) || ''] || '"Songti SC",serif';
+      const bd = Math.max(0, Math.min(3, parseFloat(borderEl ? borderEl.value : 0) || 0));
+      const bdColor = (borderColorEl && borderColorEl.value) || '#000000';
+      const shadowEl = wmCard.querySelector('#comRandWmShadow');
+      const shadow = (shadowEl && shadowEl.value) || 'auto';
+      // 与后端同口径：auto 跟随描边；none 纯字；soft 淡阴影；stroke 描边
+      const doStroke = shadow === 'stroke' || (shadow === 'auto' && bd > 0);
+      const doSoft = shadow === 'soft' || (shadow === 'auto' && bd <= 0);
+      const m = Math.max(16, Math.round(W / 60));
+      const freeXY = [Math.max(0, Math.min(1, comRandWmFreeX)), Math.max(0, Math.min(1, comRandWmFreeY))];
+      // logo 优先（成片同样优先）
+      if (comRandWmLogoB64) {
+        const paintLogo = () => {
+          if (!wmLogoImg) return;
+          const scale = Math.max(0.3, Math.min(3.0, pct / 100));
+          const iw = wmLogoImg.width * scale, ih = wmLogoImg.height * scale;
+          c.save(); c.globalAlpha = op;
+          if (pos === 'tile') {
+            for (let y = 0; y < H + ih; y += ih + 40)
+              for (let x = 0; x < W + iw; x += iw + 40) c.drawImage(wmLogoImg, x, y, iw, ih);
+          } else {
+            const xy = freeXY
+              ? [freeXY[0] * (W - iw), freeXY[1] * (H - ih)]
+              : ({ br: [W - iw - m, H - ih - m], bl: [m, H - ih - m],
+                   tr: [W - iw - m, m], tl: [m, m] }[pos] || [W - iw - m, H - ih - m]);
+            c.drawImage(wmLogoImg, xy[0], xy[1], iw, ih);
+            comRandWmLastBox = { x: xy[0], y: xy[1], w: iw, h: ih };
+          }
+          c.restore();
+          wmTip('水印已实时叠加在画面上（logo）');
+          wmSyncHandle();
+        };
+        if (wmLogoImg && wmLogoImg.dataset.b64 === comRandWmLogoB64) { paintLogo(); return; }
+        const img = new Image();
+        img.dataset.b64 = comRandWmLogoB64;
+        img.onload = () => { wmLogoImg = img; paintLogo(); };
+        img.onerror = () => wmTip('logo 图片解析失败，请重新选一张', true);
+        img.src = 'data:image/png;base64,' + comRandWmLogoB64;
+        return;
+      }
+      const size = Math.max(10, Math.round(Math.max(28, Math.round(H / 22)) * pct / 100));
+      c.font = size + 'px ' + fontCss;
+      c.textBaseline = 'top';
+      const tw = c.measureText(text).width;
+      const paintAt = (x, y, alpha) => {
+        c.save(); c.globalAlpha = alpha;
+        if (doStroke) {
+          // 与成片同款描边：lineWidth ≈ 字号 3.5% × border（stroke 模式 border=0 也用 1）
+          c.lineWidth = Math.max(1, size * 0.035 * Math.max(bd, 1));
+          c.lineJoin = 'round'; c.miterLimit = 2;
+          c.strokeStyle = bdColor; c.strokeText(text, x, y);
+        } else if (doSoft) {
+          c.globalAlpha = alpha * 0.5;
+          c.fillStyle = '#000'; c.fillText(text, x + 2, y + 2);
+          c.globalAlpha = alpha;
+        }
+        // none：只画主字
+        c.fillStyle = fillStyle; c.fillText(text, x, y);
+        c.restore();
+      };
+      if (pos === 'tile') {
+        const sx = Math.max(120, tw + 80), sy = Math.max(90, size + 70);
+        for (let y = 0; y < H + sy; y += sy) for (let x = 0; x < W + sx; x += sx) paintAt(x - sx / 2, y - sy / 2, op);
+      } else {
+        const xy = freeXY
+          ? [freeXY[0] * (W - tw), freeXY[1] * (H - size)]
+          : ({ br: [W - tw - m, H - size - m], bl: [m, H - size - m],
+               tr: [W - tw - m, m], tl: [m, m] }[pos] || [W - tw - m, H - size - m]);
+        paintAt(xy[0], xy[1], op);
+        comRandWmLastBox = { x: xy[0], y: xy[1], w: tw, h: size };
+      }
+      wmTip('水印已实时叠加在画面上，调下面的选项立即更新');
+      wmSyncHandle();
+    };
+    // 控件变化 → 实时重绘（文字/位置/透明度/字体/大小/颜色/描边/开关）
+    // 🔴 2026-12-09 用户「能跟字幕一样吗」：大小/描边改成数字框+▾预设，回调 wmDraw
+    const wmSetupNumSel = (input, caret, pop, presets, decimals, unit) => {
+      if (!input || !caret || !pop) return;
+      const wrap = caret.parentElement;
+      const clamp = () => {
+        const lo = Number(input.min), hi = Number(input.max), step = Number(input.step) || 1;
+        let v = Number(input.value);
+        if (!isFinite(v) || input.value.trim() === '') v = lo;
+        v = Math.min(hi, Math.max(lo, Math.round(v / step) * step));
+        input.value = v.toFixed(decimals);
+      };
+      const render = () => {
+        pop.textContent = '';
+        presets.forEach((v) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = v.toFixed(decimals) + unit;
+          if (Math.abs(v - Number(input.value)) < 1e-9) b.classList.add('is-cur');
+          b.addEventListener('click', (ev) => {
+            ev.preventDefault(); ev.stopPropagation();
+            input.value = v.toFixed(decimals);
+            pop.hidden = true; wrap.classList.remove('is-open');
+            wmDraw();
+          });
+          pop.appendChild(b);
+        });
+      };
+      caret.addEventListener('click', (ev) => {
+        ev.preventDefault(); ev.stopPropagation();
+        if (pop.hidden) {
+          render(); pop.hidden = false; wrap.classList.add('is-open');
+          const r = wrap.getBoundingClientRect();
+          pop.style.minWidth = Math.round(Math.max(r.width, 72)) + 'px';
+          pop.style.left = Math.round(Math.min(r.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
+          pop.style.top = Math.round(r.bottom + 5) + 'px';
+        } else { pop.hidden = true; wrap.classList.remove('is-open'); }
+      });
+      input.addEventListener('input', () => wmDraw());
+      input.addEventListener('blur', clamp);
+      input.addEventListener('change', () => { clamp(); wmDraw(); });
+    };
+    wmSetupNumSel(wmCard.querySelector('#comRandWmSize'), wmCard.querySelector('#comRandWmSizeCaret'),
+                  wmCard.querySelector('#comRandWmSizePop'), [50, 75, 100, 125, 150, 200, 250, 300], 0, '%');
+    wmSetupNumSel(wmCard.querySelector('#comRandWmBorder'), wmCard.querySelector('#comRandWmBorderCaret'),
+                  wmCard.querySelector('#comRandWmBorderPop'), [0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0], 1, '×');
+    [wmOpEl, wmCard.querySelector('#comRandWmText'), wmCard.querySelector('#comRandWmColor'),
+     wmCard.querySelector('#comRandWmFont'), wmCard.querySelector('#comRandWmBorderColor'),
+     wmCard.querySelector('#comRandWmShadow')]
+      .forEach((x) => { if (!x) return;
+        // 🔴 2026-12-09「编辑就自动显示在屏幕上」：文字框边打边显示，颜色/字体/描边 selection 变化即显示
+        const live = (x === wmOpEl || x.id === 'comRandWmText' || x.type === 'color');
+        x.addEventListener(live ? 'input' : 'change', () => wmDraw());
+      });
+    // logo 换图时丢弃旧解码缓存（实际重绘由上面的 reader.onload 触发）
+    if (wmLogoEl) wmLogoEl.addEventListener('change', () => { wmLogoImg = null; });
+    // 视频载入 / 窗口缩放 / 播放头变化都要重画，保证落点与尺寸跟着变
+    if (el.comPreview) {
+      el.comPreview.addEventListener('loadedmetadata', wmDraw);
+      el.comPreview.addEventListener('resize', wmDraw);
+    }
+    window.addEventListener('resize', wmDraw);
+    // 🔴 2026-12-09 参考「字幕示例文字」做法：水印手柄本身可直接拖（pointer-events:auto），
+    //   canvas 只负责真实像素呈现，不接指针、不挡播放器。位置写 comRandWmFreeX/Y(0~1)。
+    let wmDrag = false;
+    // 每次 wmDraw 之后同步手柄位置（包一层）
+    const _wmDraw0 = wmDraw;
+    if (wmHandle) {
+      wmHandle.addEventListener('pointerdown', (ev) => {
+        if (wmHandle.hidden) return;
+        ev.preventDefault();
+        wmDrag = true;
+        try { wmHandle.setPointerCapture(ev.pointerId); } catch (_) {}
+      });
+      wmHandle.addEventListener('pointermove', (ev) => {
+        if (!wmDrag || !comRandWmLastBox) return;
+        const hb = (wmOverlay || wmHandle.parentNode).getBoundingClientRect();
+        const b = comRandWmLastBox;
+        const nx = (ev.clientX - hb.left - b.w / 2) / Math.max(1, hb.width - b.w);
+        const ny = (ev.clientY - hb.top - b.h / 2) / Math.max(1, hb.height - b.h);
+        comRandWmFreeX = Math.max(0, Math.min(1, nx));
+        comRandWmFreeY = Math.max(0, Math.min(1, ny));
+        const xy = wmCard.querySelector('#comRandWmXY');
+        if (xy) xy.textContent = Math.round(comRandWmFreeX * 100) + '%, ' + Math.round(comRandWmFreeY * 100) + '%';
+        wmDraw();
+      });
+      const endDrag = () => { wmDrag = false; };
+      wmHandle.addEventListener('pointerup', endDrag);
+      wmHandle.addEventListener('pointercancel', endDrag);
+    }
+    // ↺ 位置复位（同字幕 comSubPosReset）
+    const wmReset = wmCard.querySelector('#comWmPosReset');
+    if (wmReset) wmReset.addEventListener('click', () => {
+      comRandWmFreeX = 0.8; comRandWmFreeY = 0.9;
+      const xy = wmCard.querySelector('#comRandWmXY');
+      if (xy) xy.textContent = '80%, 90%';
+      wmDraw();
     });
     [noiseEl, filterEl, speedEl, pitchEl, wmOpEl, resEl].forEach((el) => { if (el) el.addEventListener('input', refresh); });
     // 默认勾选后必须同步展开高级项，否则会出现「勾上了但下面的滑块没出来」
     if (adv && onEl) adv.style.display = onEl.checked ? 'block' : 'none';
     refresh();
+    // 🔴 2026-12-09「编辑就默认生效」：初始化即画一次（文字框有残存内容时自动上屏）
+    if (typeof wmDraw === 'function') wmDraw();
   })();
   // 成片字体选择器（comBarFont）已迁到 index.html 的「字幕样式」区块（静态写死），
   // 仍走 !font=<key> 规格串透传，统一控制字幕 + 信息栏/知识卡；此处不再动态生成。
@@ -19462,16 +20010,20 @@ el.dwVidPlayer.hidden = true;
       if (!url) { comMusicHint('这个配乐没有试听音频', 'err'); return; }
     }
     try {
-      const a = new Audio(url);
+      // 🔴 2026-12-09：audio-preview 需鉴权，new Audio 裸请求必 401 ⇒ 走带 token 的 fetch+Blob。
+      const a = await playAuthAudio(url);
       a.volume = Math.max(0, Math.min(1, comMusic.volume));
       // 裁剪预览：本地/云端文件从 clipStart 起播，到 clipEnd 停（内置和弦无独立音源，跳过）
       const cs = Number(comMusic.clipStart) || 0;
       const ce = Number(comMusic.clipEnd) || 0;
       const canSeek = comMusic.kind === 'user';
       if (canSeek && cs > 0) {
-        a.addEventListener('loadedmetadata', () => {
+        const _seekClip = () => {
           try { a.currentTime = Math.min(cs, (a.duration || 1e9) - 0.1); } catch (_) {}
-        });
+        };
+        a.addEventListener('loadedmetadata', _seekClip);
+        // playAuthAudio 已经把音频加载并起播，loadedmetadata 早于本监听 ⇒ 立即补一次。
+        if (a.readyState >= 1) _seekClip();
       }
       if (canSeek && ce > 0) {
         a.addEventListener('timeupdate', () => {
@@ -19554,11 +20106,11 @@ el.dwVidPlayer.hidden = true;
       ? '/api/commentary/bgm/preview?id=' + encodeURIComponent(t.id)
       : t.url;
     try {
-      const a = new Audio(url);
+      // 🔴 2026-12-09：本地 preview 需鉴权，new Audio 裸请求必 401 ⇒ 带 token fetch + Blob。
+      const a = await playAuthAudio(url);
       a.volume = Math.max(0, Math.min(1, comMusic.volume));
       a.addEventListener('ended', comMusicStopAudition);
       comMusicAuditionEl = a;
-      await a.play();
       comMusicHint('试听中：' + t.name + (t.local ? '（已存到本机）' : '（云端在线试听）'), 'ok');
       if (!t.local) comMusicCloudCacheBg(t);   // 试听过的曲子悄悄缓存到本地，下次不再加载
     } catch (e) {
@@ -19605,14 +20157,14 @@ el.dwVidPlayer.hidden = true;
       ? '/api/commentary/bgm/preview?id=' + encodeURIComponent(t.id)
       : t.url;
     try {
-      const a = new Audio(url);
+      // 🔴 2026-12-09：本地 preview 需鉴权，new Audio 裸请求必 401 ⇒ 带 token fetch + Blob。
+      const a = await playAuthAudio(url);
       a.volume = Math.max(0, Math.min(1, comMusic.volume));
       a.addEventListener('ended', comMusicStopAudition);
       comMusicAuditionEl = a;
       comMusicAuditionTrackId = tid;
       comMusicAuditionBtn = btn || null;
       if (btn) btn.textContent = '⏸';
-      await a.play();
       comMusicCardTip('试听中：' + t.name + (t.local ? '' : '（云端在线试听）'), 'ok');
       if (!t.local) comMusicCloudCacheBg(t);   // 试听过的曲子悄悄缓存到本地，下次不再加载
     } catch (e) {

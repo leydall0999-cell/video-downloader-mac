@@ -2805,7 +2805,12 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
   margin-top: .45rem; font-size: .74rem; line-height: 1.5; color: var(--text-mute);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
+  /* 🔴 2026-12-11 用户「干活时固定行数，别上下跳」：产物行有无路径都占同一行高度。
+     有路径显示文字，无路径时 JS 打 hidden——这里覆盖默认 display:none 为保留占位、只是不可见，
+     这样卡片高度恒定、不随产物出现/消失忽高忽低。 */
+  min-height: 1.5em;
 }
+.com-artifact[hidden] { display: block; visibility: hidden; }
 
 /* ---- 预览与裁剪卡片 ---- */
 .com-trim-card {
@@ -2863,6 +2868,23 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
 .com-sub-preview > span:active { cursor: grabbing; }
 .com-sub-preview.is-center > span { margin-bottom: 0; }
 .com-sub-preview.is-custom > span { margin-bottom: 0; }
+/* 水印实时预览层：盖在字幕预览之上（成片里水印也在最上层），纯展示不接指针 */
+.com-wm-overlay {
+  position: absolute; z-index: 5;
+  pointer-events: none;
+  border-radius: 6px;
+}
+/* 水印拖拽手柄（2026-12-09 参考字幕示例文字的做法）：直接可拖，hover 显虚线框提示 */
+.com-wm-handle {
+  position: absolute; z-index: 6;
+  box-sizing: border-box;
+  border: 1px dashed transparent;
+  border-radius: 3px;
+  cursor: grab;
+  touch-action: none; user-select: none;
+}
+.com-wm-handle:hover { border-color: rgba(255, 214, 102, .9); background: rgba(255, 214, 102, .08); }
+.com-wm-handle:active { cursor: grabbing; border-color: rgba(255, 214, 102, 1); background: rgba(255, 214, 102, .14); }
 .com-trim-timeline {
   display: grid; grid-template-columns: 1fr 1fr; gap: .6rem 1rem; margin-top: .7rem;
 }
@@ -3899,6 +3921,18 @@ html.theme-dark .com-hover-tip {
 }
 .com-seg-note.is-ad { color: #92400e; background: rgba(245, 158, 11, .2); font-weight: 700; }
 .com-seg-time-edit { display: inline-flex; align-items: center; gap: .25rem; }
+/* 「拆成多条」大概断点（2026-12-10）：每条起始段顶部加分隔线 + 蓝色徽章，
+   与观点标签(橙)、广告段(金)区分。只是大概位置，实际切点按成片段边界定。 */
+.com-seg-row.is-part-start {
+  border-top: 2px solid var(--brand, #4f46e5);
+  padding-top: .6rem;
+  margin-top: .35rem;
+}
+.com-part-badge {
+  font-size: .72rem; font-weight: 700; color: var(--brand, #4f46e5);
+  background: rgba(79,70,229,.12); padding: .1rem .45rem; border-radius: 4px;
+  white-space: nowrap;
+}
 .com-seg-tin {
   width: 5.4em; padding: .12rem .3rem; font-size: .75rem; font-family: monospace;
   text-align: center; border: 1px solid var(--line); border-radius: 4px;

@@ -2874,6 +2874,11 @@
         <div id="comSubPreview" class="com-sub-preview" data-page-node-id="comSubPreviewLayer" hidden>
           <span id="comSubPreviewText">字幕预览：调整下方样式实时看效果</span>
         </div>
+        <!-- 🔴 2026-12-09 水印实时预览层：直接叠在画面上，随「降低重复检测」里的水印控件实时重绘。
+             按成片同一套规则画（字号/位置/平铺/透明度/黑影），pointer-events:none 不挡播放器。 -->
+        <canvas id="comWmOverlay" class="com-wm-overlay" data-page-node-id="comWmOverlayLayer" hidden></canvas>
+        <!-- 水印拖拽手柄：像字幕示例文字那样可直接拖；只在水印「自由」档显示，盖在水印像素上 -->
+        <div id="comWmHandle" class="com-wm-handle" title="拖动可调整水印位置" hidden></div>
       </div>
 <!--@@pv@@-->
         </div><!-- /com-preview-stage -->
@@ -3250,7 +3255,7 @@
       <div class="com-row com-row-2" data-page-node-id="ATOdR88BwnGYdyHUAfZ3gn">
         <div class="com-cell com-cell-r2-vision" data-page-node-id="WSTfKlbI8MHf1zrPI5Pff1">
           <label class="com-highlights-toggle" data-page-node-id="BxIHVJnwu1bmRj8kWus74v">
-            <input type="checkbox" id="comVision" checked data-page-node-id="30aLHB0UOXlGChQPjmC9Xr" />
+            <input type="checkbox" id="comVision" data-page-node-id="30aLHB0UOXlGChQPjmC9Xr" />
             <span data-page-node-id="hJpuQnajXHvvp3EbE2QB4Y"><b data-page-node-id="H6iamx35Qs1sySSd9pUpzL">启用视觉理解</b></span>
           </label>
         </div>
@@ -3857,6 +3862,8 @@
       <button type="button" class="btn btn-sm btn-secondary" id="comScriptReopen" hidden data-page-node-id="comScriptReopenBtn">📄 继续审核</button>
       <button type="button" class="btn btn-sm btn-ghost" id="comRegenScript" data-page-node-id="comRegenScriptBtn">↻ 重新生成脚本</button>
       <span class="com-review-hint" data-page-node-id="4aaw2Us3GKmf3A0Gc9txtl">解说词已生成，审核通过后再渲染成片</span>
+      <!-- 🔴 2026-12-08 用户「做完了就不要显示了或者可以点击关闭」：加 ✕ 随时收起整条 -->
+      <button type="button" class="btn btn-sm btn-ghost" id="comReviewClose" title="关闭此提示条" style="margin-left:auto" data-page-node-id="comReviewCloseBtn">✕ 关闭</button>
     </div>
             <div id="comScriptPanel" hidden data-page-node-id="iwpV5BcROX7pwMACFFXb46">
       <!-- 右上角窗口控件（2026-09-18 用户：「要放在右上角，不要放其他地方」）：

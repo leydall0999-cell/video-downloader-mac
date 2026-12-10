@@ -345,6 +345,22 @@ async def create_commentary_stash(
         except Exception:
             pass
     sha_hex = sha.hexdigest()[:16]
+    # 🔴 2026-12-07：拒绝 0 字节上传。浏览器 File 对象被 FormData/fetch 消费后
+    # 二次上传会是空流 → 空串哈希 e3b0c442… → 落 0 字节文件 → ffmpeg 崩
+    # （用户点「重试生成脚本」踩中）。前端已按 File 缓存 stash id 避免重传，
+    # 这里再兜底一道：空文件明确 409，不让坏文件进 stash。
+    try:
+        _tmp_size = tmp.stat().st_size
+    except OSError:
+        _tmp_size = 0
+    if _tmp_size <= 0:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise app.HTTPException(
+            status_code=409,
+            detail="上传的视频内容为空（可能是重试时文件流已消费），请重新选择视频文件")
     dest = app._stash_path_for(sha_hex, placeholder_ext)
     if dest.exists():
         # 内容哈希已落盘，删临时文件
