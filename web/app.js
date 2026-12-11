@@ -31037,8 +31037,12 @@ el.dwVidPlayer.hidden = true;
 })();
 
   // ===================== AI 讲史（原型 2026-12-11）=====================
-  // 给名字 → 考据 → 写稿 → 可编辑审核 → 出片。本段只做前端交互演示，
-  // 用白起真实文稿片段作样例数据；出片/考据环节为模拟，不接后端。
+  // 给名字 → 考据 → 写稿 → 可编辑审核 → 出片。
+  // ⚠️ 当前状态（2026-12-11 修正）：仅界面骨架，**未接后端**。
+  //    考据/写稿必须由后端接口（/api/story/draft）完成，而 server 端代码是编译进
+  //    .so 的，加接口要全量构建，所以本版本不产出任何文稿、也不渲染任何样例数据。
+  //    历史问题：2026-12-11 早前版本硬编码了白起样例稿，输入任何名字都显示白起，
+  //    属于误导，已彻底移除（见下方 renderNotReady）。
   (function () {
     var startBtn = document.getElementById('storyStart');
     var nameInput = document.getElementById('storyName');
@@ -31049,24 +31053,14 @@ el.dwVidPlayer.hidden = true;
     var meta = document.getElementById('storyMeta');
     if (!startBtn || !stepsBox || !parasBox) return;
 
-    // 白起文稿样例段落（演示数据，取自深度版第一集开头）
-    var SAMPLE = [
-      '战国名将如云，唯独他一个人，背上压着上百万条人命——白起。',
-      '提起这个名字，很多人第一反应是四个字：战国杀神。也有人叫他"人屠"。',
-      '先说清楚一件事："杀神"不是他的官职，也不是史书里的封号，这是后世给他起的绰号。他真正的封号叫武安君。',
-      '可两千多年过去，人们记住的不是武安君，是杀神。为什么？因为这个称号背后，是一个数字。',
-      '公元前二百六十年，长平之战。白起把赵国四十万投降的士兵，全部活埋，只放回二百四十个年纪最小的孩子回赵国报信。',
-      '四十万人。放到今天，相当于一座中等城市的人口，在几天之内从地球上消失。',
-      '就凭这一件事，后世给了他"杀神"两个字。能被称为"杀神"的人，中国历史上，就这么一个。'
-    ];
+    // 不内置任何样例文稿：输入谁就只显示谁，绝不拿别人的稿子冒充。
 
     var FLOW = [
       { t: '接收任务', d: '主题：{name}', ms: 300 },
       { t: '联网考据', d: '检索史书 · 列传 · 学界观点', ms: 700 },
       { t: '交叉验证', d: '核对生卒 · 战役 · 数字出处', ms: 700 },
       { t: '定故事线', d: '从出生到落幕，三集结构', ms: 600 },
-      { t: '撰写文稿', d: '逐集生成完整逐字稿', ms: 900 },
-      { t: '文稿就绪', d: '共 3 集 · 可进入审核', ms: 400 }
+      { t: '撰写文稿', d: '逐集生成完整逐字稿（示意）', ms: 900 }
     ];
 
     var running = false;
@@ -31090,39 +31084,32 @@ el.dwVidPlayer.hidden = true;
       return row;
     }
 
-    function renderReview(name) {
+    // 未接后端时的诚实空状态：只回显用户输入的名字，不伪造任何文稿
+    function renderNotReady(name) {
       parasBox.innerHTML = '';
-      SAMPLE.forEach(function (text, i) {
-        var row = document.createElement('div');
-        row.className = 'story-para-row';
-        var idx = document.createElement('span');
-        idx.className = 'story-para-idx';
-        idx.textContent = String(i + 1);
-        var ed = document.createElement('div');
-        ed.className = 'story-para-text';
-        ed.setAttribute('contenteditable', 'true');
-        ed.setAttribute('spellcheck', 'false');
-        ed.textContent = text;
-        var btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'story-opt-btn';
-        btn.textContent = '优化这段';
-        btn.addEventListener('click', function () {
-          if (btn.classList.contains('is-marked')) {
-            btn.classList.remove('is-marked');
-            btn.textContent = '优化这段';
-            ed.classList.remove('is-marked');
-          } else {
-            btn.classList.add('is-marked');
-            btn.textContent = '✓ 待优化';
-            ed.classList.add('is-marked');
-            syncMeta();
-          }
-        });
-        row.appendChild(idx); row.appendChild(ed); row.appendChild(btn);
-        parasBox.appendChild(row);
-      });
-      syncMeta();
+      var box = document.createElement('div');
+      box.className = 'story-notready';
+      var h = document.createElement('div');
+      h.className = 'story-notready-title';
+      h.textContent = '「' + name + '」的文稿还没有生成——当前版本未接后端';
+      var p1 = document.createElement('div');
+      p1.className = 'story-notready-body';
+      p1.textContent = '上面的进度条只是界面示意，并没有真的去考据和写稿。文稿生成需要后端接口 '
+        + '/api/story/draft，而 server 端代码是编译进 .so 的，加接口必须全量构建，'
+        + '所以这个版本只做了界面。';
+      var p2 = document.createElement('div');
+      p2.className = 'story-notready-body';
+      p2.textContent = '在接口接通之前，这里空白不代表「AI 写不出来」——它压根没开始写。';
+      box.appendChild(h); box.appendChild(p1); box.appendChild(p2);
+      parasBox.appendChild(box);
+      if (meta) meta.textContent = '未接后端 · 无文稿';
+      if (reviewCard) {
+        var btns = reviewCard.querySelectorAll('[data-story-act]');
+        for (var k = 0; k < btns.length; k++) {
+          btns[k].disabled = true;
+          btns[k].title = '未接后端，暂不可用';
+        }
+      }
     }
 
     function syncMeta() {
@@ -31141,16 +31128,22 @@ el.dwVidPlayer.hidden = true;
       stepsBox.innerHTML = '';
       reviewCard.hidden = true;
       flowCard.hidden = false;
+      var oldHint = flowCard.querySelector('.story-flow-hint');
+      if (oldHint) oldHint.parentNode.removeChild(oldHint);
+      var hintEl = document.createElement('p');
+      hintEl.className = 'story-flow-hint';
+      hintEl.textContent = '注意：以下进度条为界面示意，本版本未接后端，不会真的考据或写稿。';
+      flowCard.insertBefore(hintEl, stepsBox);
       var i = 0;
       function next() {
         if (i >= FLOW.length) {
-          var row = addStep('✓ 完成', '文稿已生成，请在下方审核', 'done');
+          var row = addStep('✓ 流程示意结束', '未接后端：没有生成任何文稿', 'done');
           startBtn.disabled = false;
-          startBtn.textContent = '重新创作';
+          startBtn.textContent = '重新输入';
           running = false;
           setTimeout(function () {
             reviewCard.hidden = false;
-            renderReview(name);
+            renderNotReady(name);
             reviewCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
           }, 500);
           return;
