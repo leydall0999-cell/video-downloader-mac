@@ -1210,6 +1210,11 @@
     // 订阅追更（桌面版功能）
     tabSubscribe: $('tabSubscribe'),
     subscribeView: $('subscribeView'),
+    storyView: $('storyView'),
+    tabStory: $('tabStory'), sTabStory: $('sTabStory'),
+    storyName: $('storyName'), storyStart: $('storyStart'),
+    storyFlowCard: $('storyFlowCard'), storySteps: $('storySteps'),
+    storyReviewCard: $('storyReviewCard'), storyParas: $('storyParas'), storyMeta: $('storyMeta'),
     subUrl: $('subUrl'),
     subName: $('subName'),
     subQuality: $('subQuality'),
@@ -21258,6 +21263,7 @@ el.dwVidPlayer.hidden = true;
     }
     const isLib = view === 'library';
     const isSub = view === 'subscribe';
+    const isStory = view === 'story';   // AI 讲史（原型，2026-12-11）
     const isTor = view === 'torrent';
     const isCom = view === 'commentary';
     const isUp = view === 'uploadconvert';
@@ -21282,10 +21288,11 @@ el.dwVidPlayer.hidden = true;
     const isProfileAbout = view === 'profile_about';
     const isProfileSupport = view === 'profile_support';   // 客服消息工作台（仅超管）
     const isProfileGroup = isProfile || isProfilePurchases || isProfileCredits || isProfileSecurity || isProfileAbout || isProfileSupport;
-    el.downloadView.hidden = isLib || isSub || isTor || isCom || isUp || isDw || isMusic || isImage || isDoc || isCp || isSr || isShare || isPage || isSt || isAppIntro || isBridge || isProfileGroup || isHome || isIdPhoto || isCd;
+    el.downloadView.hidden = isStory || isLib || isSub || isTor || isCom || isUp || isDw || isMusic || isImage || isDoc || isCp || isSr || isShare || isPage || isSt || isAppIntro || isBridge || isProfileGroup || isHome || isIdPhoto || isCd;
     if (el.homeView) el.homeView.hidden = !isHome;
     el.libraryView.hidden = !isLib;
     el.subscribeView.hidden = !isSub;
+    if (el.storyView) el.storyView.hidden = !isStory;
     el.torrentView.hidden = !isTor;
     el.commentaryView.hidden = !isCom;
     el.uploadConvertView.hidden = !isUp;
@@ -21313,10 +21320,11 @@ el.dwVidPlayer.hidden = true;
     if (el.profileSecurityPanel) el.profileSecurityPanel.hidden = !isProfileSecurity;
     if (el.profileAboutPanel) el.profileAboutPanel.hidden = !isProfileAbout;
     if (el.profileSupportPanel) el.profileSupportPanel.hidden = !isProfileSupport;
-    if (el.tabDownload) el.tabDownload.classList.toggle('is-active', !isLib && !isSub && !isTor && !isCom && !isUp && !isDw && !isAppIntro && !isMusic && !isImage && !isDoc && !isCp && !isSr && !isShare && !isPage && !isSt && !isBridge && !isProfileGroup && !isIdPhoto && !isCd);
+    if (el.tabDownload) el.tabDownload.classList.toggle('is-active', !isStory && !isLib && !isSub && !isTor && !isCom && !isUp && !isDw && !isAppIntro && !isMusic && !isImage && !isDoc && !isCp && !isSr && !isShare && !isPage && !isSt && !isBridge && !isProfileGroup && !isIdPhoto && !isCd);
     if (el.tabCloudDrive) el.tabCloudDrive.classList.toggle('is-active', isCd);
     if (el.tabLibrary) el.tabLibrary.classList.toggle('is-active', isLib);
     if (el.tabSubscribe) el.tabSubscribe.classList.toggle('is-active', isSub);
+    if (el.tabStory) el.tabStory.classList.toggle('is-active', isStory);
     if (el.tabTorrent) el.tabTorrent.classList.toggle('is-active', isTor);
     if (el.tabCommentary) el.tabCommentary.classList.toggle('is-active', isCom);
     if (el.tabUploadConvert) el.tabUploadConvert.classList.toggle('is-active', isUp);
@@ -21333,10 +21341,11 @@ el.dwVidPlayer.hidden = true;
     if (el.sTabHome) el.sTabHome.classList.toggle('is-active', isHome);
     if (el.tabDw) el.tabDw.classList.toggle('is-active', isDw);
     if (el.tabAppIntro) el.tabAppIntro.classList.toggle('is-active', isAppIntro);
-    const _isDefault = !isLib && !isSub && !isTor && !isCom && !isUp && !isDw && !isMusic && !isImage && !isDoc && !isCp && !isSr && !isShare && !isPage && !isSt && !isAppIntro && !isBridge && !isProfileGroup && !isHome && !isIdPhoto;
+    const _isDefault = !isStory && !isLib && !isSub && !isTor && !isCom && !isUp && !isDw && !isMusic && !isImage && !isDoc && !isCp && !isSr && !isShare && !isPage && !isSt && !isAppIntro && !isBridge && !isProfileGroup && !isHome && !isIdPhoto;
     if (el.sTabDownload) el.sTabDownload.classList.toggle('is-active', _isDefault);
     if (el.sTabLibrary) el.sTabLibrary.classList.toggle('is-active', isLib);
     if (el.sTabSubscribe) el.sTabSubscribe.classList.toggle('is-active', isSub);
+    if (el.sTabStory) el.sTabStory.classList.toggle('is-active', isStory);
     if (el.sTabTorrent) el.sTabTorrent.classList.toggle('is-active', isTor);
     if (el.sTabCommentary) el.sTabCommentary.classList.toggle('is-active', isCom);
     if (el.sTabUploadConvert) el.sTabUploadConvert.classList.toggle('is-active', isUp);
@@ -21844,6 +21853,7 @@ el.dwVidPlayer.hidden = true;
   el.tabDw.addEventListener('click', () => switchView('dw'));
   if (el.tabAppIntro) el.tabAppIntro.addEventListener('click', () => switchView('appIntro'));
   if (el.tabSubscribe) el.tabSubscribe.addEventListener('click', () => switchView('subscribe'));
+  if (el.tabStory) el.tabStory.addEventListener('click', () => switchView('story'));
   if (el.tabTorrent) el.tabTorrent.addEventListener('click', () => switchView('torrent'));
   if (el.tabMusicConvert) el.tabMusicConvert.addEventListener('click', () => switchView('musicconvert'));
   if (el.tabImageConvert) el.tabImageConvert.addEventListener('click', () => switchView('imageconvert'));
@@ -22391,6 +22401,7 @@ el.dwVidPlayer.hidden = true;
     [el.sTabMatting, 'matting'],
     [el.sTabIdPhoto, 'idphoto'],
     [el.sTabSubscribe, 'subscribe'],
+    [el.sTabStory, 'story'],   // AI 讲史（原型）
     [el.sTabTorrent, 'torrent'],
     [el.sTabMusicConvert, 'musicconvert'],
     [el.sTabImageConvert, 'imageconvert'],
@@ -31024,3 +31035,163 @@ el.dwVidPlayer.hidden = true;
   if (reopenBtn) reopenBtn.addEventListener('click', function () { setCollapsed(false); });
   sync();
 })();
+
+  // ===================== AI 讲史（原型 2026-12-11）=====================
+  // 给名字 → 考据 → 写稿 → 可编辑审核 → 出片。本段只做前端交互演示，
+  // 用白起真实文稿片段作样例数据；出片/考据环节为模拟，不接后端。
+  (function () {
+    var startBtn = document.getElementById('storyStart');
+    var nameInput = document.getElementById('storyName');
+    var flowCard = document.getElementById('storyFlowCard');
+    var stepsBox = document.getElementById('storySteps');
+    var reviewCard = document.getElementById('storyReviewCard');
+    var parasBox = document.getElementById('storyParas');
+    var meta = document.getElementById('storyMeta');
+    if (!startBtn || !stepsBox || !parasBox) return;
+
+    // 白起文稿样例段落（演示数据，取自深度版第一集开头）
+    var SAMPLE = [
+      '战国名将如云，唯独他一个人，背上压着上百万条人命——白起。',
+      '提起这个名字，很多人第一反应是四个字：战国杀神。也有人叫他"人屠"。',
+      '先说清楚一件事："杀神"不是他的官职，也不是史书里的封号，这是后世给他起的绰号。他真正的封号叫武安君。',
+      '可两千多年过去，人们记住的不是武安君，是杀神。为什么？因为这个称号背后，是一个数字。',
+      '公元前二百六十年，长平之战。白起把赵国四十万投降的士兵，全部活埋，只放回二百四十个年纪最小的孩子回赵国报信。',
+      '四十万人。放到今天，相当于一座中等城市的人口，在几天之内从地球上消失。',
+      '就凭这一件事，后世给了他"杀神"两个字。能被称为"杀神"的人，中国历史上，就这么一个。'
+    ];
+
+    var FLOW = [
+      { t: '接收任务', d: '主题：{name}', ms: 300 },
+      { t: '联网考据', d: '检索史书 · 列传 · 学界观点', ms: 700 },
+      { t: '交叉验证', d: '核对生卒 · 战役 · 数字出处', ms: 700 },
+      { t: '定故事线', d: '从出生到落幕，三集结构', ms: 600 },
+      { t: '撰写文稿', d: '逐集生成完整逐字稿', ms: 900 },
+      { t: '文稿就绪', d: '共 3 集 · 可进入审核', ms: 400 }
+    ];
+
+    var running = false;
+    function addStep(title, detail, state) {
+      var row = document.createElement('div');
+      row.className = 'story-step' + (state ? ' is-' + state : '');
+      var dot = document.createElement('span');
+      dot.className = 'story-step-dot';
+      var body = document.createElement('div');
+      body.className = 'story-step-body';
+      var tt = document.createElement('div');
+      tt.className = 'story-step-title';
+      tt.textContent = title;
+      var dd = document.createElement('div');
+      dd.className = 'story-step-detail';
+      dd.textContent = detail || '';
+      body.appendChild(tt); body.appendChild(dd);
+      row.appendChild(dot); row.appendChild(body);
+      stepsBox.appendChild(row);
+      stepsBox.scrollTop = stepsBox.scrollHeight;
+      return row;
+    }
+
+    function renderReview(name) {
+      parasBox.innerHTML = '';
+      SAMPLE.forEach(function (text, i) {
+        var row = document.createElement('div');
+        row.className = 'story-para-row';
+        var idx = document.createElement('span');
+        idx.className = 'story-para-idx';
+        idx.textContent = String(i + 1);
+        var ed = document.createElement('div');
+        ed.className = 'story-para-text';
+        ed.setAttribute('contenteditable', 'true');
+        ed.setAttribute('spellcheck', 'false');
+        ed.textContent = text;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'story-opt-btn';
+        btn.textContent = '优化这段';
+        btn.addEventListener('click', function () {
+          if (btn.classList.contains('is-marked')) {
+            btn.classList.remove('is-marked');
+            btn.textContent = '优化这段';
+            ed.classList.remove('is-marked');
+          } else {
+            btn.classList.add('is-marked');
+            btn.textContent = '✓ 待优化';
+            ed.classList.add('is-marked');
+            syncMeta();
+          }
+        });
+        row.appendChild(idx); row.appendChild(ed); row.appendChild(btn);
+        parasBox.appendChild(row);
+      });
+      syncMeta();
+    }
+
+    function syncMeta() {
+      if (!meta) return;
+      var marked = parasBox.querySelectorAll('.story-para-text.is-marked').length;
+      var edited = parasBox.querySelectorAll('.story-para-text').length;
+      meta.textContent = '第 1 集 · ' + edited + ' 段' + (marked ? ' · ' + marked + ' 段待优化' : '');
+    }
+
+    startBtn.addEventListener('click', function () {
+      if (running) return;
+      running = true;
+      var name = (nameInput.value || '').trim() || '历史人物';
+      startBtn.disabled = true;
+      startBtn.textContent = '创作中…';
+      stepsBox.innerHTML = '';
+      reviewCard.hidden = true;
+      flowCard.hidden = false;
+      var i = 0;
+      function next() {
+        if (i >= FLOW.length) {
+          var row = addStep('✓ 完成', '文稿已生成，请在下方审核', 'done');
+          startBtn.disabled = false;
+          startBtn.textContent = '重新创作';
+          running = false;
+          setTimeout(function () {
+            reviewCard.hidden = false;
+            renderReview(name);
+            reviewCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+          }, 500);
+          return;
+        }
+        var f = FLOW[i];
+        var row = addStep(f.t, f.d.replace('{name}', name), 'pending');
+        var dots = row.querySelector('.story-step-dot');
+        setTimeout(function () {
+          row.className = 'story-step is-active';
+          dots.textContent = '◐';
+        }, 120);
+        setTimeout(function () {
+          row.className = 'story-step is-done';
+          dots.textContent = '✓';
+          i++;
+          next();
+        }, f.ms);
+      }
+      next();
+    });
+
+    // 审核区三个动作按钮
+    if (reviewCard) {
+      reviewCard.addEventListener('click', function (e) {
+        var b = e.target.closest('[data-story-act]');
+        if (!b) return;
+        var act = b.getAttribute('data-story-act');
+        var msgs = {
+          start: '✅ 已定稿，正在进入出片流程（原型演示，未接后端）',
+          polish: '✨ 已提交全文润色（原型演示，未接后端）',
+          save: '💾 修改已保存（原型演示，未接后端）'
+        };
+        var hint = reviewCard.querySelector('.story-bar-hint');
+        if (!hint) {
+          hint = document.createElement('div');
+          hint.className = 'story-bar-hint';
+          reviewCard.querySelector('.story-bar').after(hint);
+        }
+        hint.textContent = msgs[act] || '';
+        clearTimeout(reviewCard._hintTimer);
+        reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 4000);
+      });
+    }
+  })();

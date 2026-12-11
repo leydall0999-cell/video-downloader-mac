@@ -106,6 +106,7 @@
       </div>
       <button type="button" class="sidebar-item" data-view="commentary" id="sTabCommentary" title="视频解说" data-page-node-id="cJkz5Q0hQLH5NDSnKeffPN"><span class="sidebar-item-icon" aria-hidden="true" data-page-node-id="XXgFVb8o92CXEwztojmnFQ">🎬</span><span class="sidebar-item-label" data-page-node-id="WvrVxo9TosvRdl4938VY8c">视频解说</span></button>
       <button type="button" class="sidebar-item" data-view="subtitle" id="sTabSubtitle" title="本地视频字幕提取（本地 AI 语音识别，原片没字幕也能生成）" data-page-node-id="WORHQzsV1qWTRCVrq3SM9k"><span class="sidebar-item-icon" aria-hidden="true" data-page-node-id="AKGSnoLZKGfFPs2lyzXKh4">📝</span><span class="sidebar-item-label" data-page-node-id="qQlVMvKgfjXuJzxC4xtKJV">本地字幕提取</span></button>
+      <button type="button" class="sidebar-item" data-view="story" id="sTabStory" title="AI 讲史：给一个名字，自动考据写稿并出片"><span class="sidebar-item-icon" aria-hidden="true">📜</span><span class="sidebar-item-label">AI 讲史</span></button>
           </div>
 
     <div class="sidebar-group collapsed" data-page-node-id="T5hexe5xhhGkedd2XDgmCM">
@@ -201,6 +202,7 @@
   <nav class="tabs" id="tabs" hidden data-page-node-id="3w9bffwxpAt8QzMgqmhG14">
     <button type="button" class="tab" data-view="home" id="tabHome" data-page-node-id="G4eSwqH0B9ZNjTO5202g2g">🏠 首页</button>
     <button type="button" class="tab" data-view="commentary" id="tabCommentary" data-page-node-id="QT69da59aFlhYEdFV8qnNN">🎬 视频解说</button>
+    <button type="button" class="tab" data-view="story" id="tabStory">📜 AI 讲史</button>
     <button type="button" class="tab" data-view="library" id="tabLibrary" data-page-node-id="brwxQ4IpOXGMF5uTFZvpXT">📚 媒体库</button>
     <button type="button" class="tab" data-view="download" id="tabDownload" data-page-node-id="WKJFpx8DRHCvQ2rsATklba">⬇️ 下载</button>
         <button type="button" class="tab" data-view="uploadconvert" id="tabUploadConvert" data-page-node-id="5Fiq5h3yDCmncHXaHcTA9A">🎬 视频格式转换</button>
@@ -255,7 +257,7 @@
       <section class="v5-group" style="--g1:#4F46E5;--g2:#6366F1">
         <div class="v5-group-head">
           <span class="v5-gicon" aria-hidden="true"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><rect x="2" y="3" width="12" height="9" rx="2"/><path d="M7 6.2l3 1.8-3 1.8z" fill="currentColor" stroke="none"/></svg></span>
-          <b>创作</b><em>2 项 · AI 生成</em>
+          <b>创作</b><em>3 项 · AI 生成</em>
         </div>
         <div class="v5-grid cols-2">
           <button type="button" class="v5-card lg" data-view="commentary">
@@ -265,6 +267,13 @@
               <span class="v5-card-desc">自动转写 · 提炼解说词成片</span>
             </span>
             <span class="v5-last" data-last-for="commentary" hidden></span>
+          </button>
+          <button type="button" class="v5-card lg" data-view="story">
+            <span class="v5-tile" aria-hidden="true">史</span>
+            <span class="v5-cardtxt">
+              <span class="v5-card-title">AI 讲史</span>
+              <span class="v5-card-desc">给个名字 · 考据写稿出片</span>
+            </span>
           </button>
           <button type="button" class="v5-card lg" data-view="subtitle">
             <span class="v5-tile" aria-hidden="true">幕</span>
@@ -4099,6 +4108,46 @@
     </div>
     <ul class="sub-list" id="subList" data-page-node-id="TQV2SwjB6P8rmcE8gyqfyX"></ul>
     <p class="sub-empty" id="subEmpty" hidden data-page-node-id="dVEsdiqt5oRPZKIwr3GhRe">还没有订阅。添加频道后，新视频会自动下载。</p>
+  </section>
+
+  <!-- AI 讲史视图（原型 2026-12-11）：给名字→考据→文稿→审核→出片 -->
+  <section id="storyView" class="panel" hidden aria-labelledby="storyTitle">
+    <div class="lib-head">
+      <h2 id="storyTitle" class="guide-title">📜 AI 讲史</h2>
+    </div>
+    <details class="howto" data-howto="story">
+      <summary class="howto-head"><span class="howto-ic" aria-hidden="true">💡</span><span class="howto-title">怎么用 · AI 讲史</span><span class="howto-caret" aria-hidden="true">▾</span></summary>
+      <div class="howto-body">
+        <ol class="howto-steps">
+          <li>输入一个历史人物名字，点「开始创作」。</li>
+          <li>AI 自动联网考据、定故事线、写完整文稿。</li>
+          <li>在审核区直接改字，或点段落右侧「优化这段」让 AI 精修。</li>
+          <li>满意后点「定稿，开始做视频」，自动出成片。</li>
+        </ol>
+        <p class="howto-note">这是界面原型：走一遍完整交互，出片环节为演示，尚未接后端。</p>
+      </div>
+    </details>
+    <p class="story-tip">给一个名字，AI 自动考据 → 写文稿 → 你审核 → 出成片。</p>
+    <div class="card story-input-card">
+      <h3 class="card-title">① 给 AI 一个名字</h3>
+      <div class="story-input-row">
+        <input id="storyName" class="adv-input" type="text" value="白起" placeholder="例如：白起、秦始皇、韩信…" autocomplete="off" />
+        <button id="storyStart" class="btn btn-primary">开始创作</button>
+      </div>
+    </div>
+    <div class="card story-flow-card" id="storyFlowCard" hidden>
+      <h3 class="card-title">② 创作过程</h3>
+      <div class="story-steps" id="storySteps"></div>
+    </div>
+    <div class="card story-review-card" id="storyReviewCard" hidden>
+      <h3 class="card-title">③ 文稿审核 <span class="story-meta" id="storyMeta"></span></h3>
+      <div class="story-bar">
+        <button class="btn btn-primary" data-story-act="start">✅ 定稿，开始做视频</button>
+        <button class="btn" data-story-act="polish">✨ 全文润色</button>
+        <button class="btn" data-story-act="save">💾 只保存修改</button>
+      </div>
+      <div class="story-paras" id="storyParas"></div>
+    </div>
   </section>
 
   <!-- 种子下载视图（桌面版功能） -->
