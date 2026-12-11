@@ -98,17 +98,68 @@ def _chat(prompt: str, max_tokens: int = 3000, temperature: float = 0.7, timeout
         raise app.HTTPException(status_code=502, detail="模型调用失败（HTTP %s）：%s" % (exc.code, body))
     except Exception as exc:  # noqa: BLE001
         raise app.HTTPException(status_code=502, detail="模型调用失败：%s" % exc)
+    usage = data.get("usage") or {}
+    try:
+        usage["finish_reason"] = data["choices"][0].get("finish_reason") or ""
+    except (KeyError, IndexError, TypeError):
+        usage["finish_reason"] = ""
     try:
         content = (data["choices"][0]["message"].get("content") or "").strip()
     except (KeyError, IndexError, TypeError):
         content = ""
-    return content, data.get("usage") or {}
+    return content, usage
 
 
 def _strip_fence(text: str) -> str:
     text = text.strip()
     m = re.match(r"^```[a-zA-Z]*\n(.*?)\n```$", text, re.S)
     return m.group(1).strip() if m else text
+
+
+def _extract_json(text: str):
+    """从模型输出里尽力捞出 JSON：先直接解析，再按括号配平截取。
+
+    实测两种失败：① 前面夹一句「好的，方案如下」；② 被 max_tokens 截断（此时无法救，
+    由调用方看 finish_reason=length 后加大预算重试）。
+    """
+    if not text:
+        return None
+    t = _strip_fence(text)
+    try:
+        return json.loads(t)
+    except Exception:  # noqa: BLE001
+        pass
+    starts = [i for i in (t.find("{"), t.find("[")) if i >= 0]
+    if not starts:
+        return None
+    start = min(starts)
+    open_ch = t[start]
+    close_ch = "}" if open_ch == "{" else "]"
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(start, len(t)):
+        ch = t[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(t[start:i + 1])
+                except Exception:  # noqa: BLE001
+                    return None
+    return None
 
 
 def _plan_prompt(name: str, episodes: int) -> str:
@@ -137,6 +188,29 @@ def _draft_prompt(name: str, ep_title: str, ep_summary: str, key_points, paragra
     ) % (name, ep_title, ep_summary, pts, paragraphs)
 
 
+# 模型爱在正文里塞「本章盘点/本节小结」这类元叙述，以及夹带英文单词。
+# 实测两处都出现过（"neighbours 之类的事"、"according to 《明史》"、"本章盘点的重点：…"），
+# 光靠提示词压不住，所以在切段时做确定性清理。
+_META_PAT = re.compile(
+    r"^(本章|本节|本集)\s*(盘点|小结|总结|要点|回顾|梳理)"
+    r"|^(以上|综上|总之)|^总结一下|^小\s*结"
+)
+_LATIN_PAT = re.compile(r"(?<![A-Za-z])[A-Za-z]{2,}(?![A-Za-z])")
+_CJK_PAT = re.compile(r"[\u4e00-\u9fff]")
+
+
+def _clean_latin(s: str) -> str:
+    """中文段落里夹带的英文单词直接摘掉（中文占比足够时才动手，避免误伤专名）。"""
+    if len(_CJK_PAT.findall(s)) < 10:
+        return s
+    s2 = _LATIN_PAT.sub("", s)
+    s2 = re.sub(r"\s{2,}", " ", s2).strip()
+    s2 = re.sub(r"([，。；：、])\s+", r"\1", s2)   # 「， 之类」→「，之类」
+    s2 = re.sub(r"\s+([，。；：、])", r"\1", s2)
+    s2 = re.sub(r"^[，、,;；:：]\s*", "", s2)
+    return s2 or s
+
+
 def _split_draft(text: str):
     text = _strip_fence(text)
     body, sources = text, ""
@@ -149,8 +223,12 @@ def _split_draft(text: str):
             continue
         s = re.sub(r"^\s*\d+[.、)）]\s*", "", s)          # 去掉模型自作主张的编号
         s = re.sub(r"^第[一二三四五六七八九十百\d]+段[：:]\s*", "", s)
-        if s:
-            lines.append(s)
+        if not s:
+            continue
+        if _META_PAT.search(s):                        # 元叙述不是解说词，丢掉
+            continue
+        s = _clean_latin(s)
+        lines.append(s)
     src_list = [x.strip() for x in re.split(r"[、,，;；]", sources.strip()) if x.strip()]
     return lines, src_list
 
@@ -180,9 +258,8 @@ def story_draft(payload: StoryDraftRequest) -> dict:
     t0 = time.time()
     plan_raw, plan_usage = _chat(_plan_prompt(name, episodes), max_tokens=1600, temperature=0.5)
     plan = {}
-    try:
-        plan = json.loads(_strip_fence(plan_raw))
-    except Exception:  # noqa: BLE001
+    plan = _extract_json(plan_raw)
+    if not isinstance(plan, dict):
         plan = {"episodes": [], "raw": plan_raw[:800]}
     eps = plan.get("episodes") or []
     cur = None
@@ -280,7 +357,8 @@ def _section_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, all_t
         "3. 要讲制度、数字、人物关系这类硬信息，不要只写「很惨」「很厉害」这种空话。\n"
         "4. **全文必须是中文**，禁止夹带任何英文单词（实测模型会冒出 neighbors、actually 这类词），"
         "外来词用中文表述。\n"
-        "5. 每段单独一行，不要编号、不要小标题、不要解释、不要空行。\n"
+        "5. **不要写「本章盘点」「本节小结」「以上就是」这类元叙述**，每一段都必须是能直接配音的正文。\n"
+        "6. 每段单独一行，不要编号、不要小标题、不要解释、不要空行。\n"
     ) % (name, ep_no, ep_title, ep_summary, order, k, total, sec.get("title", ""), pts, tail, per_sec)
 
 
@@ -299,10 +377,9 @@ def _run_full(job_id: str) -> None:
     try:
         name = job["name"]
         ep_no = job["episode"]
-        plan_raw, _ = _chat(_plan_prompt(name, job["episodes"]), max_tokens=1600, temperature=0.5)
-        try:
-            plan = json.loads(_strip_fence(plan_raw))
-        except Exception:  # noqa: BLE001
+        plan_raw, _ = _chat(_plan_prompt(name, job["episodes"]), max_tokens=2400, temperature=0.5)
+        plan = _extract_json(plan_raw)
+        if not isinstance(plan, dict):
             plan = {"episodes": []}
         eps = plan.get("episodes") or []
         cur = None
@@ -316,18 +393,27 @@ def _run_full(job_id: str) -> None:
         job["title"] = cur.get("title", "")
         job["summary"] = cur.get("summary", "")
 
-        out_raw, _ = _chat(
-            _outline_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
-                            cur.get("key_points"), job["sections"], job["per_sec"]),
-            max_tokens=2000, temperature=0.5,
-        )
-        try:
-            outline = json.loads(_strip_fence(out_raw))
-        except Exception:  # noqa: BLE001
-            outline = {}
-        secs = outline.get("sections") or []
+        # 大纲这一步实测会因 max_tokens 不够被截断（8 章 × 3 要点 ≈ 950 tokens，
+        # 给 2000 时 finish_reason=length，JSON 断在半截）。所以：预算给足 + 失败重试一次。
+        out_prompt = _outline_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
+                                     cur.get("key_points"), job["sections"], job["per_sec"])
+        out_raw, out_usage = _chat(out_prompt, max_tokens=4000, temperature=0.5)
+        outline = _extract_json(out_raw)
+        secs = (outline or {}).get("sections") or []
         if not secs:
-            raise RuntimeError("章节大纲解析失败，模型没有按 JSON 输出")
+            why = "被截断" if (out_usage or {}).get("finish_reason") == "length" else "不是 JSON"
+            job["current"] = "章节大纲%s，加大预算重试…" % why
+            out_raw2, out_usage2 = _chat(
+                out_prompt + "\n再次强调：只输出 JSON 对象本身，不要任何解释文字、不要代码围栏。",
+                max_tokens=6000, temperature=0.2,
+            )
+            outline = _extract_json(out_raw2)
+            secs = (outline or {}).get("sections") or []
+            if not secs:
+                raise RuntimeError(
+                    "章节大纲解析失败（两次都失败，第一次%s）。模型原始输出开头：%s"
+                    % (why, (out_raw2 or out_raw)[:160])
+                )
         secs = sorted(secs, key=lambda s: int(s.get("no") or 0))
         job["total"] = len(secs)
         job["section_titles"] = [s.get("title", "") for s in secs]
