@@ -129,6 +129,9 @@ def _extract_json(text: str):
         return json.loads(t)
     except Exception:  # noqa: BLE001
         pass
+    fixed = _repair_json(t)
+    if fixed is not None:
+        return fixed
     starts = [i for i in (t.find("{"), t.find("[")) if i >= 0]
     if not starts:
         return None
@@ -158,7 +161,50 @@ def _extract_json(text: str):
                 try:
                     return json.loads(t[start:i + 1])
                 except Exception:  # noqa: BLE001
-                    return None
+                    return _repair_json(t[start:i + 1])
+    return None
+
+
+def _repair_json(text: str):
+    """修复被截断的 JSON：按括号栈补全，或回退到最后一个完整分隔点。
+
+    实测：模型输出偶尔在 JSON 中途停住（finish_reason 还报 stop），
+    表现为 `Expecting ',' delimiter: ... column N`（N 正好等于长度）。
+    这时按括号栈把缺的 `}` / `]` 补上，最多丢掉最后一个没写完的条目。
+    """
+    t = (text or "").strip()
+    if not t:
+        return None
+    stack = []
+    in_str = False
+    esc = False
+    marks = []
+    for i, ch in enumerate(t):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+            marks.append((i, list(stack)))
+        elif ch == ",":
+            marks.append((i, list(stack)))
+    for idx, st in reversed(marks):
+        head = t[:idx] if t[idx] == "," else t[:idx + 1]
+        cand = head + "".join(reversed(st))
+        try:
+            return json.loads(cand)
+        except Exception:  # noqa: BLE001
+            continue
     return None
 
 
@@ -334,7 +380,7 @@ def _outline_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, key_p
         "硬性要求：\n"
         "1. 章节按时间/因果顺序推进，从开场到收尾，**不得重复同一事件**。\n"
         "2. 每章标题要具体（不要「第一部分」这种空标题）。\n"
-        "3. 每章给 3 个必须讲到的要点，要点要带制度、数字、人物关系这类硬信息。\n"
+        "3. 每章给 3 个必须讲到的要点，**每条不超过 30 字**，要带制度、数字、人物关系这类硬信息。\n"
         "4. 只输出 JSON，不要解释、不要代码围栏。格式：\n"
         '{"sections":[{"no":1,"title":"...","points":["...","...","..."]}]}\n'
     ) % (name, ep_no, ep_title, ep_summary, pts, sections, per_sec)
@@ -397,7 +443,7 @@ def _run_full(job_id: str) -> None:
         # 给 2000 时 finish_reason=length，JSON 断在半截）。所以：预算给足 + 失败重试一次。
         out_prompt = _outline_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
                                      cur.get("key_points"), job["sections"], job["per_sec"])
-        out_raw, out_usage = _chat(out_prompt, max_tokens=4000, temperature=0.5)
+        out_raw, out_usage = _chat(out_prompt, max_tokens=5000, temperature=0.5)
         outline = _extract_json(out_raw)
         secs = (outline or {}).get("sections") or []
         if not secs:
