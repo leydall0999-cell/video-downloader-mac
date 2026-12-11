@@ -31214,23 +31214,25 @@ el.dwVidPlayer.hidden = true;
       }
     }
 
-    function startDraft() {
-      if (running) return;
-      var name = (nameInput.value || '').trim();
-      if (!name) { nameInput.focus(); return; }
-      running = true;
-      startBtn.disabled = true;
-      startBtn.textContent = '创作中…';
-      stepsBox.innerHTML = '';
-      clearReview();
-      reviewCard.hidden = true;
-      flowCard.hidden = false;
-      var oldHint = flowCard.querySelector('.story-flow-hint');
-      if (oldHint) oldHint.parentNode.removeChild(oldHint);
+    function enableSaveOnly() {
+      if (!reviewCard) return;
+      var btns = reviewCard.querySelectorAll('[data-story-act]');
+      for (var k = 0; k < btns.length; k++) {
+        var act = btns[k].getAttribute('data-story-act');
+        btns[k].disabled = (act !== 'save');
+        btns[k].title = btns[k].disabled ? '出片/全文润色下一步接入' : '';
+      }
+    }
 
-      addStep('接收任务', '主题：' + name, 'done');
-      var s2 = addStep('分集方案 + 撰写第 1 集文稿', '调用云端模型，约 10-20 秒…', 'active');
+    function finishRun() {
+      running = false;
+      startBtn.disabled = false;
+      startBtn.textContent = '重新创作';
+    }
 
+    // 快样：一次调用出 12 段，十几秒
+    function runQuick(name) {
+      var s2 = addStep('分集方案 + 撰写第 1 集文稿（快样 12 段）', '调用云端模型，约 10-20 秒…', 'active');
       fetch('/api/story/draft', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -31259,13 +31261,90 @@ el.dwVidPlayer.hidden = true;
         setStep(s2, 'fail', '请求失败：' + e);
         reviewCard.hidden = false;
         showNotice('请求没发出去', ['前端调用 /api/story/draft 失败：' + e], 'error');
-      }).then(function () {
-        running = false;
-        startBtn.disabled = false;
-        startBtn.textContent = '重新创作';
-      });
+      }).then(finishRun);
     }
 
+    // 完整一集：后端按章节分批生成，前端轮询进度、边出边显示
+    function runFull(name) {
+      var step = addStep('分批生成完整一集', '规划章节…', 'active');
+      var rendered = 0;
+      reviewCard.hidden = false;
+      fetch('/api/story/full/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name, episode: 1, episodes: 3, sections: 8, paragraphs_per_section: 25 })
+      }).then(function (r) {
+        return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+      }).then(function (res) {
+        var d = res.d || {};
+        if (!res.ok || !d.job_id) throw new Error(d.detail || '启动失败');
+        var jobId = d.job_id;
+        return new Promise(function (resolve, reject) {
+          var timer = setInterval(function () {
+            fetch('/api/story/full/' + jobId).then(function (r) { return r.json(); }).then(function (j) {
+              if (!j || j.detail) return;
+              if (j.status === 'error') {
+                clearInterval(timer);
+                reject(new Error(j.error || '生成失败'));
+                return;
+              }
+              var ps = j.paragraphs || [];
+              setStep(step, 'active', (j.current || '生成中') + ' · 已 ' + ps.length + ' 段 / ' + (j.words || 0) + ' 字');
+              for (; rendered < ps.length; rendered++) {
+                parasBox.appendChild(buildPara(ps[rendered], rendered, name));
+              }
+              if (meta) {
+                meta.textContent = (j.title ? j.title + ' · ' : '') + '第 ' + (j.episode || 1) + ' 集 · '
+                  + ps.length + ' 段 / ' + (j.words || 0) + ' 字';
+              }
+              if (j.status === 'done') {
+                clearInterval(timer);
+                resolve(j);
+              }
+            }).catch(function () { /* 单次轮询失败不致命，下一轮继续 */ });
+          }, 1500);
+        });
+      }).then(function (j) {
+        setStep(step, 'done', '共 ' + (j.section_titles || []).length + ' 章 · ' + (j.paragraphs || []).length
+          + ' 段 · ' + (j.words || 0) + ' 字 · 用时 ' + Math.round((j.elapsed_ms || 0) / 1000) + 's');
+        addStep('落盘', j.saved_path || '', 'done');
+        addStep('可进入审核', '逐段可改，或点「优化这段」让模型精修', 'done');
+        if (j.sources && j.sources.length) {
+          var src = document.createElement('div');
+          src.className = 'story-sources';
+          src.textContent = '史料出处：' + j.sources.join('、');
+          parasBox.appendChild(src);
+        }
+        if (meta) {
+          meta.textContent = (j.title ? j.title + ' · ' : '') + '第 ' + (j.episode || 1) + ' 集 · '
+            + (j.paragraphs || []).length + ' 段 / ' + (j.words || 0) + ' 字';
+        }
+        enableSaveOnly();
+        reviewCard._savedPath = j.saved_path || '';
+      }).catch(function (e) {
+        setStep(step, 'fail', '失败：' + (e && e.message ? e.message : e));
+        showNotice('生成失败', [String(e && e.message ? e.message : e), '可点「重新创作」再试一次。'], 'error');
+      }).then(finishRun);
+    }
+
+    function startDraft() {
+      if (running) return;
+      var name = (nameInput.value || '').trim();
+      if (!name) { nameInput.focus(); return; }
+      var modeEl = document.querySelector('input[name="storyMode"]:checked');
+      var mode = modeEl ? modeEl.value : 'full';
+      running = true;
+      startBtn.disabled = true;
+      startBtn.textContent = '创作中…';
+      stepsBox.innerHTML = '';
+      clearReview();
+      reviewCard.hidden = true;
+      flowCard.hidden = false;
+      var oldHint = flowCard.querySelector('.story-flow-hint');
+      if (oldHint) oldHint.parentNode.removeChild(oldHint);
+      addStep('接收任务', '主题：' + name, 'done');
+      if (mode === 'quick') runQuick(name); else runFull(name);
+    }
     startBtn.addEventListener('click', startDraft);
 
     // 审核区三个动作

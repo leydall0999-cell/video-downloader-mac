@@ -41,6 +41,19 @@ class StoryPolishRequest(BaseModel):
     instruction: str = ""
 
 
+class StoryFullRequest(BaseModel):
+    """完整一集：按章节分批生成，避免单次调用撑不住 8000 字。"""
+    name: str = ""
+    episode: int = 1
+    episodes: int = 3
+    sections: int = 8
+    paragraphs_per_section: int = 25
+
+
+# job_id -> 进度字典。进程内共享，够用（单机桌面应用，无多副本）
+STORY_JOBS = {}
+
+
 def _llm_config():
     cfg = app.get_llm_config() or {}
     base = (cfg.get("base_url") or "").strip().rstrip("/")
@@ -227,3 +240,180 @@ def story_polish(payload: StoryPolishRequest) -> dict:
     if not content:
         raise app.HTTPException(status_code=502, detail="模型没有返回内容，请重试")
     return {"text": content, "usage": usage}
+
+
+# ─────────────────────── 完整一集：分批生成 ───────────────────────
+# 单次调用写不出 8000 字（上下文与一致性都会崩），所以先让模型把一集拆成 N 个章节，
+# 再逐章生成：每章带上「全片章节顺序 + 上一章结尾原文」，避免重复与断裂。
+
+
+def _outline_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, key_points, sections: int,
+                    per_sec: int) -> str:
+    pts = "；".join(key_points or []) or "按故事线自然展开"
+    return (
+        "你是严谨的历史解说总编。正在为「%s」制作第 %d 集《%s》。\n"
+        "本集主旨：%s\n本集必须讲到的关键事件：%s\n\n"
+        "请把这一集拆成 %d 个**连续**章节，每章大约 %d 段解说（每段 45-90 字）。\n"
+        "硬性要求：\n"
+        "1. 章节按时间/因果顺序推进，从开场到收尾，**不得重复同一事件**。\n"
+        "2. 每章标题要具体（不要「第一部分」这种空标题）。\n"
+        "3. 每章给 3 个必须讲到的要点，要点要带制度、数字、人物关系这类硬信息。\n"
+        "4. 只输出 JSON，不要解释、不要代码围栏。格式：\n"
+        '{"sections":[{"no":1,"title":"...","points":["...","...","..."]}]}\n'
+    ) % (name, ep_no, ep_title, ep_summary, pts, sections, per_sec)
+
+
+def _section_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, all_titles, sec, k: int,
+                    total: int, prev_tail: str, per_sec: int) -> str:
+    order = " → ".join(all_titles) if all_titles else ""
+    pts = "；".join(sec.get("points") or [])
+    tail = ("上一章结尾是：「%s」——本章开头要自然接上，不要重复上一章讲过的事。\n" % prev_tail) if prev_tail else ""
+    return (
+        "你在为「%s」第 %d 集《%s》写解说词，本集主旨：%s\n"
+        "全片章节顺序：%s\n\n"
+        "现在写第 %d/%d 章《%s》，本章必须讲到：%s\n"
+        "%s\n"
+        "硬性要求：\n"
+        "1. 写 %d 段，每段 45-90 字，口语化、可直接拿去配音。\n"
+        "2. 只写正史可考内容（如《明史》《明太祖实录》《国榷》等），不得采用演义、野史、影视剧情，"
+        "不得虚构对白与心理活动。\n"
+        "3. 要讲制度、数字、人物关系这类硬信息，不要只写「很惨」「很厉害」这种空话。\n"
+        "4. **全文必须是中文**，禁止夹带任何英文单词（实测模型会冒出 neighbors、actually 这类词），"
+        "外来词用中文表述。\n"
+        "5. 每段单独一行，不要编号、不要小标题、不要解释、不要空行。\n"
+    ) % (name, ep_no, ep_title, ep_summary, order, k, total, sec.get("title", ""), pts, tail, per_sec)
+
+
+def _sources_prompt(name: str, ep_title: str) -> str:
+    return (
+        "「%s」第《%s》集的解说稿刚写完。请列出该稿依据的主要史料 5-8 条，"
+        "只要书名/篇名（形如《明史·太祖本纪》），用「、」分隔，一行输出，不要任何解释。"
+    ) % (name, ep_title)
+
+
+def _run_full(job_id: str) -> None:
+    job = STORY_JOBS.get(job_id)
+    if not job:
+        return
+    t0 = time.time()
+    try:
+        name = job["name"]
+        ep_no = job["episode"]
+        plan_raw, _ = _chat(_plan_prompt(name, job["episodes"]), max_tokens=1600, temperature=0.5)
+        try:
+            plan = json.loads(_strip_fence(plan_raw))
+        except Exception:  # noqa: BLE001
+            plan = {"episodes": []}
+        eps = plan.get("episodes") or []
+        cur = None
+        for e in eps:
+            if int(e.get("no") or 0) == ep_no:
+                cur = e
+                break
+        if cur is None and eps:
+            cur = eps[min(ep_no - 1, len(eps) - 1)]
+        cur = cur or {"no": ep_no, "title": "第 %d 集" % ep_no, "summary": "按正史故事线展开", "key_points": []}
+        job["title"] = cur.get("title", "")
+        job["summary"] = cur.get("summary", "")
+
+        out_raw, _ = _chat(
+            _outline_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
+                            cur.get("key_points"), job["sections"], job["per_sec"]),
+            max_tokens=2000, temperature=0.5,
+        )
+        try:
+            outline = json.loads(_strip_fence(out_raw))
+        except Exception:  # noqa: BLE001
+            outline = {}
+        secs = outline.get("sections") or []
+        if not secs:
+            raise RuntimeError("章节大纲解析失败，模型没有按 JSON 输出")
+        secs = sorted(secs, key=lambda s: int(s.get("no") or 0))
+        job["total"] = len(secs)
+        job["section_titles"] = [s.get("title", "") for s in secs]
+
+        prev_tail = ""
+        for idx, sec in enumerate(secs, 1):
+            job["current"] = "第 %d/%d 章《%s》" % (idx, len(secs), sec.get("title", ""))
+            lines, _ = _chat(
+                _section_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
+                                job["section_titles"], sec, idx, len(secs), prev_tail, job["per_sec"]),
+                max_tokens=max(4000, job["per_sec"] * 220),
+                temperature=0.8,
+            )
+            ps, _ = _split_draft(lines)
+            if not ps:  # 空返回（思考 token 吃满）→ 重试一次
+                lines, _ = _chat(
+                    _section_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
+                                    job["section_titles"], sec, idx, len(secs), prev_tail, job["per_sec"]),
+                    max_tokens=max(5000, job["per_sec"] * 260),
+                    temperature=0.8,
+                )
+                ps, _ = _split_draft(lines)
+            if ps:
+                job["paragraphs"].extend(ps)
+                prev_tail = " ".join(ps[-2:])
+            job["done"] = idx
+            job["words"] = sum(len(p) for p in job["paragraphs"])
+
+        src_raw, _ = _chat(_sources_prompt(name, cur.get("title", "")), max_tokens=800, temperature=0.3)
+        srcs = [x.strip() for x in re.split(r"[、,，;；\n]", _strip_fence(src_raw)) if x.strip()]
+        job["sources"] = [s for s in srcs if s.startswith("《") or "·" in s][:8]
+
+        payload = {
+            "name": name, "episode": ep_no, "title": cur.get("title", ""),
+            "summary": cur.get("summary", ""), "plan": eps,
+            "paragraphs": job["paragraphs"], "sources": job["sources"],
+            "words": job["words"], "sections": job.get("section_titles"),
+            "elapsed_ms": int((time.time() - t0) * 1000),
+        }
+        job["saved_path"] = _save(name, payload)
+        job["status"] = "done"
+        job["elapsed_ms"] = payload["elapsed_ms"]
+    except Exception as exc:  # noqa: BLE001
+        job["status"] = "error"
+        job["error"] = str(exc)[:300]
+        job["elapsed_ms"] = int((time.time() - t0) * 1000)
+
+
+@router.post("/api/story/full/start")
+def story_full_start(payload: StoryFullRequest) -> dict:
+    """启动「完整一集」生成任务，返回 job_id 供前端轮询进度。"""
+    name = (payload.name or "").strip()
+    if not name:
+        raise app.HTTPException(status_code=400, detail="请先输入一个历史人物名字")
+    if len(name) > 20:
+        raise app.HTTPException(status_code=400, detail="名字太长了")
+    # 清理超过 2 小时的旧任务，避免常驻进程里越攒越多
+    now = time.time()
+    for k in [k for k, v in STORY_JOBS.items() if now - (v.get("started") or now) > 7200]:
+        STORY_JOBS.pop(k, None)
+
+    job_id = app.uuid.uuid4().hex[:12]
+    STORY_JOBS[job_id] = {
+        "status": "running", "name": name,
+        "episode": max(1, min(int(payload.episode or 1), 12)),
+        "episodes": max(1, min(int(payload.episodes or 3), 8)),
+        "sections": max(2, min(int(payload.sections or 8), 14)),
+        "per_sec": max(8, min(int(payload.paragraphs_per_section or 25), 40)),
+        "done": 0, "total": 0, "current": "规划章节…",
+        "paragraphs": [], "sources": [], "title": "", "summary": "",
+        "words": 0, "error": "", "saved_path": "", "started": now,
+    }
+    app.executor.submit(_run_full, job_id)
+    return {"job_id": job_id}
+
+
+@router.get("/api/story/full/{job_id}")
+def story_full_status(job_id: str) -> dict:
+    job = STORY_JOBS.get(job_id)
+    if not job:
+        raise app.HTTPException(status_code=404, detail="任务不存在或已过期")
+    return {
+        "status": job["status"], "name": job["name"], "episode": job["episode"],
+        "title": job.get("title", ""), "done": job["done"], "total": job["total"],
+        "current": job.get("current", ""), "section_titles": job.get("section_titles") or [],
+        "paragraphs": job["paragraphs"], "sources": job["sources"], "words": job.get("words", 0),
+        "error": job.get("error", ""), "saved_path": job.get("saved_path", ""),
+        "elapsed_ms": job.get("elapsed_ms") or int((time.time() - (job.get("started") or time.time())) * 1000),
+    }

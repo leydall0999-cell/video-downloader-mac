@@ -18,6 +18,15 @@ from typing import Any
 # 版本降序。每项：version / date / items（面向用户的白话说明，一条一件事）
 CHANGELOG: list[dict[str, Any]] = [
     {
+        "version": "1.1.51",
+        "date": "2026-12-11",
+        "items": [
+            "AI 讲史：支持生成「完整一集」——自动拆章节、分批写，边写边显示进度（实测 202 段 / 1.39 万字 / 约 53 分钟）",
+            "AI 讲史：新增「快样 12 段」模式，十几秒先看味道",
+            "AI 讲史：文稿提示词加了「禁止夹带英文单词」，避免出现 neighbors 这类串词",
+        ],
+    },
+    {
         "version": "1.1.50",
         "date": "2026-12-11",
         "items": [
