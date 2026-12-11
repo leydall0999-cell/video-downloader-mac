@@ -8233,3 +8233,13 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
   color: var(--text-mute); cursor: pointer; }
 #storyView .story-opt-btn:hover { border-color: var(--brand, #4F46E5); color: var(--brand, #4F46E5); }
 #storyView .story-opt-btn.is-marked { background: #f59e0b; color: #fff; border-color: #f59e0b; }
+#storyView .story-para-actions { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: .35rem; }
+#storyView .story-opt-panel { display: flex; gap: .35rem; align-items: center; margin-top: .3rem; }
+#storyView .story-opt-input { min-width: 260px; height: 30px; font-size: .8rem; }
+#storyView .story-sources { margin-top: .8rem; padding-top: .7rem; border-top: 1px dashed var(--border, #e5e5e0);
+  font-size: .78rem; line-height: 1.7; color: var(--text-mute, #6b7280); }
+#storyView .story-notready.is-error { background: #fef2f2; border-color: #fecaca; color: #7f1d1d; }
+#storyView .story-notready.is-error .story-notready-title { color: #991b1b; }
+#storyView .story-notready.is-error .story-notready-body { color: #b91c1c; }
+#storyView .story-step.is-fail { opacity: 1; }
+#storyView .story-step.is-fail .story-step-dot { background: #dc2626; color: #fff; border-color: #dc2626; }

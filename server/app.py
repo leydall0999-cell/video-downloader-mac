@@ -4713,6 +4713,8 @@ from routers import subtitles as _subtitles_rtr
 app.include_router(_subtitles_rtr.router)
 from routers import llm as _llm_rtr
 app.include_router(_llm_rtr.router)
+from routers import story as _story_rtr
+app.include_router(_story_rtr.router)
 from routers import vision as _vision_rtr
 app.include_router(_vision_rtr.router)
 from routers import process as _process_rtr

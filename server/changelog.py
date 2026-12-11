@@ -18,6 +18,16 @@ from typing import Any
 # 版本降序。每项：version / date / items（面向用户的白话说明，一条一件事）
 CHANGELOG: list[dict[str, Any]] = [
     {
+        "version": "1.1.50",
+        "date": "2026-12-11",
+        "items": [
+            "AI 讲史：输入人物名字，真实生成 3 集分集方案 + 第 1 集解说稿（只依据正史，末行标出处）",
+            "AI 讲史：文稿逐段可编辑，每段可写要求让 AI 单独精修",
+            "AI 讲史：文稿自动落盘到 ~/WorkBuddy/创作/讲史/<名字>/draft_ep1.json",
+            "修正：此前讲史页是纯界面演示，输入任何名字都显示白起的样例稿，已彻底移除",
+        ],
+    },
+    {
         "version": "1.1.49",
         "date": "2026-12-11",
         "items": [],

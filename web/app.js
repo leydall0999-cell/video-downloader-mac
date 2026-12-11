@@ -31055,20 +31055,14 @@ el.dwVidPlayer.hidden = true;
 
     // 不内置任何样例文稿：输入谁就只显示谁，绝不拿别人的稿子冒充。
 
-    var FLOW = [
-      { t: '接收任务', d: '主题：{name}', ms: 300 },
-      { t: '联网考据', d: '检索史书 · 列传 · 学界观点', ms: 700 },
-      { t: '交叉验证', d: '核对生卒 · 战役 · 数字出处', ms: 700 },
-      { t: '定故事线', d: '从出生到落幕，三集结构', ms: 600 },
-      { t: '撰写文稿', d: '逐集生成完整逐字稿（示意）', ms: 900 }
-    ];
-
     var running = false;
+
     function addStep(title, detail, state) {
       var row = document.createElement('div');
       row.className = 'story-step' + (state ? ' is-' + state : '');
       var dot = document.createElement('span');
       dot.className = 'story-step-dot';
+      dot.textContent = state === 'done' ? '✓' : (state === 'active' ? '◐' : '');
       var body = document.createElement('div');
       body.className = 'story-step-body';
       var tt = document.createElement('div');
@@ -31084,107 +31078,218 @@ el.dwVidPlayer.hidden = true;
       return row;
     }
 
-    // 未接后端时的诚实空状态：只回显用户输入的名字，不伪造任何文稿
-    function renderNotReady(name) {
-      parasBox.innerHTML = '';
-      var box = document.createElement('div');
-      box.className = 'story-notready';
-      var h = document.createElement('div');
-      h.className = 'story-notready-title';
-      h.textContent = '「' + name + '」的文稿还没有生成——当前版本未接后端';
-      var p1 = document.createElement('div');
-      p1.className = 'story-notready-body';
-      p1.textContent = '上面的进度条只是界面示意，并没有真的去考据和写稿。文稿生成需要后端接口 '
-        + '/api/story/draft，而 server 端代码是编译进 .so 的，加接口必须全量构建，'
-        + '所以这个版本只做了界面。';
-      var p2 = document.createElement('div');
-      p2.className = 'story-notready-body';
-      p2.textContent = '在接口接通之前，这里空白不代表「AI 写不出来」——它压根没开始写。';
-      box.appendChild(h); box.appendChild(p1); box.appendChild(p2);
-      parasBox.appendChild(box);
-      if (meta) meta.textContent = '未接后端 · 无文稿';
-      if (reviewCard) {
-        var btns = reviewCard.querySelectorAll('[data-story-act]');
-        for (var k = 0; k < btns.length; k++) {
-          btns[k].disabled = true;
-          btns[k].title = '未接后端，暂不可用';
-        }
+    function setStep(row, state, detail) {
+      if (!row) return;
+      row.className = 'story-step is-' + state;
+      var dot = row.querySelector('.story-step-dot');
+      if (dot) dot.textContent = state === 'done' ? '✓' : (state === 'active' ? '◐' : '✕');
+      if (detail) {
+        var dd = row.querySelector('.story-step-detail');
+        if (dd) dd.textContent = detail;
       }
     }
 
-    function syncMeta() {
-      if (!meta) return;
-      var marked = parasBox.querySelectorAll('.story-para-text.is-marked').length;
-      var edited = parasBox.querySelectorAll('.story-para-text').length;
-      meta.textContent = '第 1 集 · ' + edited + ' 段' + (marked ? ' · ' + marked + ' 段待优化' : '');
+    function clearReview() {
+      parasBox.innerHTML = '';
+      if (meta) meta.textContent = '';
+      if (reviewCard) {
+        var btns = reviewCard.querySelectorAll('[data-story-act]');
+        for (var k = 0; k < btns.length; k++) btns[k].disabled = true;
+        var src = reviewCard.querySelector('.story-sources');
+        if (src) src.parentNode.removeChild(src);
+      }
     }
 
-    startBtn.addEventListener('click', function () {
+    function showNotice(title, bodyLines, tone) {
+      parasBox.innerHTML = '';
+      var box = document.createElement('div');
+      box.className = 'story-notready' + (tone === 'error' ? ' is-error' : '');
+      var h = document.createElement('div');
+      h.className = 'story-notready-title';
+      h.textContent = title;
+      box.appendChild(h);
+      (bodyLines || []).forEach(function (t) {
+        var p = document.createElement('div');
+        p.className = 'story-notready-body';
+        p.textContent = t;
+        box.appendChild(p);
+      });
+      parasBox.appendChild(box);
+    }
+
+    // 单段：可编辑正文 + 「优化这段」（内联输入要求，不弹系统框）
+    function buildPara(text, i, name) {
+      var row = document.createElement('div');
+      row.className = 'story-para-row';
+      var idx = document.createElement('span');
+      idx.className = 'story-para-idx';
+      idx.textContent = String(i + 1);
+      var ed = document.createElement('div');
+      ed.className = 'story-para-text';
+      ed.setAttribute('contenteditable', 'true');
+      ed.setAttribute('spellcheck', 'false');
+      ed.textContent = text;
+
+      var right = document.createElement('div');
+      right.className = 'story-para-actions';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'story-opt-btn';
+      btn.textContent = '优化这段';
+
+      var panel = document.createElement('div');
+      panel.className = 'story-opt-panel';
+      panel.hidden = true;
+      var inp = document.createElement('input');
+      inp.className = 'adv-input story-opt-input';
+      inp.type = 'text';
+      inp.placeholder = '想要什么效果？例如：更有悬念 / 更口语 / 加个数字';
+      var go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'btn btn-primary btn-sm';
+      go.textContent = '优化';
+      var cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'btn btn-ghost btn-sm';
+      cancel.textContent = '取消';
+      panel.appendChild(inp); panel.appendChild(go); panel.appendChild(cancel);
+
+      btn.addEventListener('click', function () {
+        panel.hidden = !panel.hidden;
+        if (!panel.hidden) inp.focus();
+      });
+      cancel.addEventListener('click', function () { panel.hidden = true; });
+      go.addEventListener('click', function () {
+        var ins = (inp.value || '').trim();
+        go.disabled = true;
+        go.textContent = '优化中…';
+        fetch('/api/story/polish', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: name, text: ed.textContent, instruction: ins })
+        }).then(function (r) {
+          return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+        }).then(function (res) {
+          if (res.ok && res.d && res.d.text) {
+            ed.textContent = res.d.text;
+            panel.hidden = true;
+            inp.value = '';
+          } else {
+            alert('优化失败：' + ((res.d && res.d.detail) || '未知错误'));
+          }
+        }).catch(function (e) {
+          alert('优化失败：' + e);
+        }).then(function () {
+          go.disabled = false;
+          go.textContent = '优化';
+        });
+      });
+
+      right.appendChild(btn);
+      right.appendChild(panel);
+      row.appendChild(idx); row.appendChild(ed); row.appendChild(right);
+      return row;
+    }
+
+    function renderDraft(out, name) {
+      clearReview();
+      var list = out.paragraphs || [];
+      list.forEach(function (t, i) { parasBox.appendChild(buildPara(t, i, name)); });
+      if (meta) {
+        meta.textContent = (out.title ? out.title + ' · ' : '') + '第 ' + (out.episode || 1) + ' 集 · ' + list.length + ' 段';
+      }
+      if (out.sources && out.sources.length) {
+        var src = document.createElement('div');
+        src.className = 'story-sources';
+        src.textContent = '史料出处：' + out.sources.join('、');
+        parasBox.appendChild(src);
+      }
+      if (reviewCard) {
+        var btns = reviewCard.querySelectorAll('[data-story-act]');
+        for (var k = 0; k < btns.length; k++) {
+          btns[k].disabled = (btns[k].getAttribute('data-story-act') !== 'save');
+          btns[k].title = btns[k].disabled ? '下一步接入' : '';
+        }
+        reviewCard._savedPath = out.saved_path || '';
+      }
+    }
+
+    function startDraft() {
       if (running) return;
+      var name = (nameInput.value || '').trim();
+      if (!name) { nameInput.focus(); return; }
       running = true;
-      var name = (nameInput.value || '').trim() || '历史人物';
       startBtn.disabled = true;
       startBtn.textContent = '创作中…';
       stepsBox.innerHTML = '';
+      clearReview();
       reviewCard.hidden = true;
       flowCard.hidden = false;
       var oldHint = flowCard.querySelector('.story-flow-hint');
       if (oldHint) oldHint.parentNode.removeChild(oldHint);
-      var hintEl = document.createElement('p');
-      hintEl.className = 'story-flow-hint';
-      hintEl.textContent = '注意：以下进度条为界面示意，本版本未接后端，不会真的考据或写稿。';
-      flowCard.insertBefore(hintEl, stepsBox);
-      var i = 0;
-      function next() {
-        if (i >= FLOW.length) {
-          var row = addStep('✓ 流程示意结束', '未接后端：没有生成任何文稿', 'done');
-          startBtn.disabled = false;
-          startBtn.textContent = '重新输入';
-          running = false;
-          setTimeout(function () {
-            reviewCard.hidden = false;
-            renderNotReady(name);
-            reviewCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-          }, 500);
+
+      addStep('接收任务', '主题：' + name, 'done');
+      var s2 = addStep('分集方案 + 撰写第 1 集文稿', '调用云端模型，约 10-20 秒…', 'active');
+
+      fetch('/api/story/draft', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name, episode: 1, paragraphs: 12, episodes: 3 })
+      }).then(function (r) {
+        return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+      }).then(function (res) {
+        var d = res.d || {};
+        if (!res.ok || !(d.paragraphs && d.paragraphs.length)) {
+          setStep(s2, 'fail', '失败：' + (d.detail || '未返回文稿'));
+          reviewCard.hidden = false;
+          showNotice('「' + name + '」的文稿没生成成功', [
+            d.detail || '模型没有返回内容。',
+            '点「重新创作」可以再试一次；若连续失败，多半是模型额度或网络问题。'
+          ], 'error');
           return;
         }
-        var f = FLOW[i];
-        var row = addStep(f.t, f.d.replace('{name}', name), 'pending');
-        var dots = row.querySelector('.story-step-dot');
-        setTimeout(function () {
-          row.className = 'story-step is-active';
-          dots.textContent = '◐';
-        }, 120);
-        setTimeout(function () {
-          row.className = 'story-step is-done';
-          dots.textContent = '✓';
-          i++;
-          next();
-        }, f.ms);
-      }
-      next();
-    });
+        setStep(s2, 'done', '共 ' + (d.plan || []).length + ' 集方案 · 本集 ' + d.paragraphs.length + ' 段 · 用时 '
+          + (Math.round((d.elapsed_ms || 0) / 100) / 10) + 's');
+        addStep('落盘', d.saved_path || '', 'done');
+        addStep('可进入审核', '正文可逐段编辑，或点「优化这段」让模型精修', 'done');
+        reviewCard.hidden = false;
+        renderDraft(d, name);
+        reviewCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }).catch(function (e) {
+        setStep(s2, 'fail', '请求失败：' + e);
+        reviewCard.hidden = false;
+        showNotice('请求没发出去', ['前端调用 /api/story/draft 失败：' + e], 'error');
+      }).then(function () {
+        running = false;
+        startBtn.disabled = false;
+        startBtn.textContent = '重新创作';
+      });
+    }
 
-    // 审核区三个动作按钮
+    startBtn.addEventListener('click', startDraft);
+
+    // 审核区三个动作
     if (reviewCard) {
       reviewCard.addEventListener('click', function (e) {
         var b = e.target.closest('[data-story-act]');
-        if (!b) return;
+        if (!b || b.disabled) return;
         var act = b.getAttribute('data-story-act');
-        var msgs = {
-          start: '✅ 已定稿，正在进入出片流程（原型演示，未接后端）',
-          polish: '✨ 已提交全文润色（原型演示，未接后端）',
-          save: '💾 修改已保存（原型演示，未接后端）'
-        };
         var hint = reviewCard.querySelector('.story-bar-hint');
         if (!hint) {
           hint = document.createElement('div');
           hint.className = 'story-bar-hint';
           reviewCard.querySelector('.story-bar').after(hint);
         }
-        hint.textContent = msgs[act] || '';
+        var path = reviewCard._savedPath || '';
+        if (act === 'save') {
+          hint.textContent = '💾 文稿已落盘：' + (path || '（路径未知）') + ' · 页面上的改动不会自动回写，下一步接入';
+        } else if (act === 'start') {
+          hint.textContent = '出片还差一步：需要先指定参考视频（影视素材来源），这部分下一步接入。';
+        } else if (act === 'polish') {
+          hint.textContent = '全文润色下一步接入；现在可以点每段右侧「优化这段」逐段精修。';
+        }
         clearTimeout(reviewCard._hintTimer);
-        reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 4000);
+        reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 6000);
       });
     }
   })();
