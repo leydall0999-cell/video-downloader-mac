@@ -4114,17 +4114,20 @@
   <section id="storyView" class="panel" hidden aria-labelledby="storyTitle">
     <div class="lib-head">
       <h2 id="storyTitle" class="guide-title">📜 AI 讲史</h2>
+    <button type="button" class="howto-btn" title="查看操作引导（可随时重新查看）" aria-label="查看操作引导">?</button>
     </div>
     <details class="howto" data-howto="story">
       <summary class="howto-head"><span class="howto-ic" aria-hidden="true">💡</span><span class="howto-title">怎么用 · AI 讲史</span><span class="howto-caret" aria-hidden="true">▾</span></summary>
       <div class="howto-body">
         <ol class="howto-steps">
-          <li>输入一个历史人物名字，点「开始创作」。</li>
-          <li>AI 真实生成「3 集分集方案 + 第 1 集文稿」（约 10-20 秒），并落盘到 <code>~/WorkBuddy/创作/讲史/&lt;名字&gt;/</code>。</li>
-          <li>在审核区直接改字，或点段落右侧「优化这段」写要求让 AI 精修。</li>
-          <li>（下一步接入）定稿后按参考视频自动出片。</li>
+          <li>输入一个历史人物名字（如白起、刘备），点「开始创作」。</li>
+          <li>模式选「完整一集」会分批生成约 8000 字正文；选「快样 12 段」十几秒先看味道。</li>
+          <li>生成中右侧步骤条会实时显示进度，写完自动落盘到 <code>~/WorkBuddy/创作/讲史/&lt;名字&gt;/</code>。</li>
+          <li>在审核区直接改字，或点段落右侧「优化这段」写一句要求让 AI 精修。</li>
+          <li>改完点「只保存修改」写回文件；「定稿，开始做视频」等出片接通后才可用。</li>
         </ol>
         <p class="howto-note">当前版本已接通云端模型：文稿是真生成的（只依据正史，末行标出处）。<b>「全文润色」与「出片」尚未接入</b>，按钮已置灰。</p>
+        <div class="howto-foot"><button type="button" class="howto-close">✕ 关闭引导</button><span class="howto-foot-hint">需要时点页面右上角的问号按钮重新打开</span></div>
       </div>
     </details>
     <p class="story-tip">给一个名字 → 真实生成分集方案与第 1 集文稿 → 你逐段改或让 AI 精修。出片下一步接入。</p>

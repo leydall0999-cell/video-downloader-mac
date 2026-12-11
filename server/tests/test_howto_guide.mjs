@@ -6,7 +6,7 @@
  * 原生 <details class="howto"> 折叠条，首次进入该功能时由 app.js 自动展开一次。
  *
  * 本守卫钉死四件事，任何一条被改坏都会立刻变红：
- *   ① 覆盖完整 —— 18 个功能入口（含去水印 4 个子面板）每个都有且仅有一条引导；
+ *   ① 覆盖完整 —— 21 个功能入口（含去水印 4 个子面板、AI 讲史）每个都有且仅有一条引导；
  *   ② 落在对的位置 —— 每条引导必须在自己那个视图/子面板的区间内，不能串台；
  *   ③ 文案不脱节 —— 引导里用「」引出来的每个控件名，都必须在 index.html / app.js
  *      里真实存在（改了按钮文案却忘了改引导 → 立刻红）；
@@ -65,7 +65,8 @@ const EXPECT = new Map([
   ['idphoto',       ['id="idphotoView"', 'id="profileView"']],
   ['library',       ['id="libraryView"', 'id="commentaryView"']],
   ['commentary',    ['id="commentaryView"', 'id="subscribeView"']],
-  ['subscribe',     ['id="subscribeView"', 'id="torrentView"']],
+  ['subscribe',     ['id="subscribeView"', 'id="storyView"']],
+  ['story',         ['id="storyView"', 'id="torrentView"']],
   ['torrent',       ['id="torrentView"', 'id="libModal"']],
 ]);
 
@@ -216,8 +217,8 @@ ok(/@keyframes howtoFlash\s*\{/.test(cssCode),
 // 背景：引导条只在首次进入时自动展开一次；没有这个按钮，用户忘了就没有入口。
 const BTN_RE = /<button type="button" class="howto-btn"[^>]*>\?<\/button>/g;
 const btnCount = (indexHtml.match(BTN_RE) || []).length;
-eq(btnCount, 17,
-  `「?」查看引导按钮应恰好 17 个（12 个纯标题视图 + 4 个 lib-head 视图 + 下载页），实际 ${btnCount} 个`);
+eq(btnCount, 18,
+  `「?」查看引导按钮应恰好 18 个（12 个纯标题视图 + 5 个 lib-head 视图 + 下载页），实际 ${btnCount} 个`);
 
 const TITLE_IDS = ['ucTitle', 'musTitle', 'imgTitle', 'docTitle', 'cpTitle', 'srTitle',
   'shareTitle', 'pageTitle', 'bridgeTitle', 'sbTitle', 'dwTitle', 'idpTitle'];
@@ -232,7 +233,7 @@ for (const id of TITLE_IDS) {
     'JS 一旦用 textContent 改标题文案，会把「?」按钮一起抹掉');
 }
 
-for (const view of ['libraryView', 'commentaryView', 'subscribeView', 'torrentView']) {
+for (const view of ['libraryView', 'commentaryView', 'subscribeView', 'storyView', 'torrentView']) {
   const vi = indexHtml.indexOf(`<section id="${view}"`);
   ok(vi > 0, `找不到 <section id="${view}">`);
   const end = indexHtml.indexOf('<details class="howto"', vi);
