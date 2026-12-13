@@ -351,6 +351,11 @@ textarea::placeholder { color: #b8c2d2; opacity: 1; }
   box-shadow: 0 8px 18px rgba(79, 70, 229, .26);
 }
 .btn-primary:hover:not(:disabled) { background: linear-gradient(135deg, var(--brand-strong), #5457ea); }
+/* 2026-12-11 用户实测：主按钮置灰时只靠 opacity .55 的紫色渐变，看着仍像能点，
+   点了没反应 ⇒「没办法进行下一步」。禁用态必须一眼看出不可点：去渐变、去阴影、字变灰。 */
+.btn-primary:disabled, .btn-primary[aria-disabled="true"] {
+  background: #e4e7f1; color: #a8adc0; box-shadow: none; opacity: 1;
+}
 .btn-block { width: 100%; margin-top: 1rem; }
 
 /* 在线观看 + 清晰度选择 */
@@ -8218,9 +8223,48 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 
 /* 审核区 */
 #storyView .story-meta { font-size: .76rem; font-weight: 400; color: var(--text-mute); margin-left: .5rem; }
+/* 审完再分集（2026-12-14） */
+#storyView .story-split-panel { border: 1px solid var(--brand, #4F46E5); border-radius: 10px; padding: .7rem .9rem; margin: .2rem 0 .8rem; background: var(--panel-soft, #fafbff); }
+#storyView .story-split-head { font-weight: 600; font-size: .92rem; color: var(--text); margin-bottom: .45rem; }
+#storyView .story-split-hint { font-weight: 400; font-size: .78rem; color: var(--muted, #8b90a6); margin-left: .4rem; }
+#storyView .story-split-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; font-size: .86rem; }
+#storyView .story-split-row input[type="number"] { width: 4.5rem; }
+#storyView .story-split-status { font-size: .82rem; color: var(--brand, #4F46E5); }
+#storyView .story-split-result { margin-top: .55rem; border-top: 1px dashed var(--line, #e3e5ee); padding-top: .45rem; }
+#storyView .story-split-ep { font-size: .84rem; color: var(--text); padding: .2rem 0; line-height: 1.5; }
+#storyView .story-split-tip { font-size: .78rem; color: var(--muted, #8b90a6); margin-top: .4rem; line-height: 1.6; }
 #storyView .story-bar { display: flex; gap: .55rem; flex-wrap: wrap; margin-bottom: .35rem; }
 #storyView .story-bar .btn { min-height: 34px; }
 #storyView .story-bar-hint { font-size: .82rem; color: var(--brand, #4F46E5); margin: .3rem 0 .6rem; min-height: 1.1rem; }
+#storyView .story-bar-note { font-size: .78rem; color: var(--muted, #8b90a6); line-height: 1.6; margin: .1rem 0 .55rem; }
+#storyView .story-render-panel { border: 1px solid var(--line, #e3e5ee); border-radius: 10px; padding: .75rem .9rem; margin: .2rem 0 .8rem; background: var(--panel-soft, #fafbff); }
+#storyView .story-render-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin: .2rem 0; font-size: .86rem; }
+#storyView .story-render-label { color: var(--muted, #8b90a6); }
+#storyView .story-render-path { color: var(--text); word-break: break-all; max-width: 100%; }
+#storyView .story-render-row input[type="number"] { width: 5rem; }
+#storyView .story-render-progress { font-size: .82rem; color: var(--brand, #4F46E5); margin-top: .45rem; line-height: 1.6; min-height: 1.2rem; }
+#storyView .story-render-result { font-size: .84rem; margin-top: .35rem; word-break: break-all; }
+#storyView .story-materials { border-top: 1px dashed var(--line, #e3e5ee); margin-top: .5rem; padding-top: .5rem; display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; }
+#storyView .story-materials-title { font-size: .82rem; color: var(--muted, #8b90a6); }
+/* 整部剧入口：剧集目录一键全用（2026-12-14） */
+#storyView .story-series-bar { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap;
+  padding: .5rem .65rem; border-radius: 8px; background: var(--bg-soft, #f3f5fb);
+  border: 1px solid var(--line, #e3e5ee); }
+#storyView .story-series-text { font-size: .84rem; color: var(--text, #2c3040); }
+#storyView .story-materials-tip { font-size: .82rem; line-height: 1.6; }
+#storyView .story-materials-item { display: block; width: 100%; text-align: left; font-size: .82rem; padding: .45rem .6rem; border: 1px solid var(--line, #e3e5ee); border-radius: 8px; background: transparent; color: var(--text); cursor: pointer; word-break: break-all; }
+#storyView .story-materials-item:hover { background: var(--panel-soft, #fafbff); }
+/* 下载完成自动识别出来的本机素材：左边一道主色，和在线候选区分开 */
+#storyView .story-downloaded { border-left: 3px solid var(--brand, #4f46e5); padding-left: .55rem; margin: .2rem 0 .5rem; display: grid; gap: .3rem; }
+#storyView .story-downloaded .story-materials-item { border-color: var(--brand-soft, #eef2ff); background: var(--brand-soft, #eef2ff); }
+#storyView .story-materials-item.is-short { color: var(--muted, #8b90a6); }
+#storyView .story-materials-item.is-online { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
+#storyView .story-materials-item.is-online span { flex: 1; min-width: 0; }
+#storyView .story-materials-item.is-derivative { color: var(--muted, #8b90a6); opacity: .72; }
+/* 整集长片（P11/第3集/≥15分钟）：能出片但画面会和旁白错位，用警示色标出来，
+   别和「✔ 画面」的干净空镜混在一起看。 */
+#storyView .story-materials-item.is-longform { border-color: var(--warn-line, #f0d9a8); background: var(--warn-soft, #fffbf0); color: var(--warn-text, #8a6a1f); }
+#storyView .story-materials-item.is-longform:hover { background: var(--warn-soft-hover, #fff6e0); }
 #storyView .story-paras { display: flex; flex-direction: column; gap: .4rem; margin-top: .5rem; }
 #storyView .story-para-row { display: flex; gap: .6rem; align-items: flex-start;
   border: 1px solid var(--line); border-radius: 9px; padding: .6rem .7rem; background: var(--bg-card, #fff); }

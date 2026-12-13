@@ -4121,16 +4121,17 @@
       <div class="howto-body">
         <ol class="howto-steps">
           <li>输入一个历史人物名字（如白起、刘备），点「开始创作」。</li>
-          <li>模式选「完整一集」会分批生成约 8000 字正文；选「快样 12 段」十几秒先看味道。</li>
-          <li>生成中右侧步骤条会实时显示进度，写完自动落盘到 <code>~/WorkBuddy/创作/讲史/&lt;名字&gt;/</code>。</li>
+          <li>默认「完整一生」会分批写完整个人（约 400-700 段）；只想先看效果，选「快样 12 段」十几秒出样。</li>
+          <li>生成中右侧步骤条会实时显示进度，写完自动落盘到 <code>~/WorkBuddy/创作/讲史/&lt;名字&gt;/</code>（未分集存 full.json）。</li>
           <li>在审核区直接改字，或点段落右侧「优化这段」写一句要求让 AI 精修。</li>
-          <li>改完点「只保存修改」写回文件；「定稿，开始做视频」等出片接通后才可用。</li>
+          <li>审完在「④ 决定分集」填集数、点「按章节分集」，各集写入 draft_epN.json；再选「出第几集」点「定稿，开始做视频」出片。</li>
+          <li>出片素材可以是整部剧：点「📂 本地文件夹找」选剧集目录 → 点「🎬 整部剧全用」。<b>每一集都会读进去</b>，再按每条旁白的内容挑对应画面（首次读画面约十几分钟，读完缓存，下次秒过）。</li>
         </ol>
-        <p class="howto-note">当前版本已接通云端模型：文稿是真生成的（只依据正史，末行标出处）。<b>「全文润色」与「出片」尚未接入</b>，按钮已置灰。</p>
+        <p class="howto-note">文稿只依据正史生成、末行标出处；出片复用视频解说引擎（配音 + 字幕 + 合成），素材只在本机读取、不上传。<b>「全文润色」尚未接入</b>，按钮已置灰。</p>
         <div class="howto-foot"><button type="button" class="howto-close">✕ 关闭引导</button><span class="howto-foot-hint">需要时点页面右上角的问号按钮重新打开</span></div>
       </div>
     </details>
-    <p class="story-tip">给一个名字 → 真实生成分集方案与第 1 集文稿 → 你逐段改或让 AI 精修。出片下一步接入。</p>
+    <p class="story-tip">给一个名字 → 一次写完整个人一生（不分集）→ 你审完全文 → 再决定切成几集 → 分好集才去做片。</p>
     <div class="card story-input-card">
       <h3 class="card-title">① 给 AI 一个名字</h3>
       <div class="story-input-row">
@@ -4138,7 +4139,8 @@
         <button id="storyStart" class="btn btn-primary">开始创作</button>
       </div>
       <div class="story-mode">
-        <label><input type="radio" name="storyMode" value="full" checked /> <span>完整一集（约 100-200 段 / 8000 字，1-3 分钟，分批生成）</span></label>
+        <label><input type="radio" name="storyMode" value="life" checked /> <span>完整一生（约 400-700 段，写完全文再审，审完再决定分集，推荐）</span></label>
+        <label><input type="radio" name="storyMode" value="full" /> <span>完整一集（约 100-200 段 / 8000 字，1-3 分钟，分批生成）</span></label>
         <label><input type="radio" name="storyMode" value="quick" /> <span>快样 12 段（十几秒，先看味道）</span></label>
       </div>
     </div>
@@ -4148,10 +4150,41 @@
     </div>
     <div class="card story-review-card" id="storyReviewCard" hidden>
       <h3 class="card-title">③ 文稿审核 <span class="story-meta" id="storyMeta"></span></h3>
+      <div class="story-split-panel" id="storySplitPanel" hidden>
+        <div class="story-split-head">④ 审完了？现在决定分集 <span class="story-split-hint">按章节边界切，不会把一段故事切两半</span></div>
+        <div class="story-split-row">
+          <label>切成几集 <input type="number" id="storySplitCount" class="adv-input" min="1" max="12" step="1" value="3" /></label>
+          <button type="button" class="btn btn-primary btn-sm" id="storySplitGo">✂️ 按章节分集</button>
+          <span class="story-split-status" id="storySplitStatus"></span>
+        </div>
+        <div class="story-split-result" id="storySplitResult" hidden></div>
+      </div>
       <div class="story-bar">
         <button class="btn btn-primary" data-story-act="start">✅ 定稿，开始做视频</button>
         <button class="btn" data-story-act="polish">✨ 全文润色</button>
         <button class="btn" data-story-act="save">💾 只保存修改</button>
+      </div>
+      <div class="story-render-panel" id="storyRenderPanel" hidden>
+        <div class="story-render-row">
+          <span class="story-render-label">素材：</span>
+          <span class="story-render-path" id="storyRenderPath">未选择</span>
+          <button type="button" class="btn btn-sm" id="storyFindMaterials">🔍 自动找素材</button>
+          <button type="button" class="btn btn-sm" id="storyFindFromFolder" title="选一个本地文件夹（如外置盘上的剧集目录），只扫这个文件夹里的视频当素材">📂 本地文件夹找</button>
+          <button type="button" class="btn btn-sm" id="storyRenderPick">手动选视频</button>
+        </div>
+        <div class="story-materials" id="storyMaterials" hidden></div>
+        <div class="story-render-row">
+          <label>出片段数 <input type="number" id="storyRenderLimit" class="adv-input" min="0" max="500" step="1" value="12" /> （0 = 全部）</label>
+          <label title="先用视觉模型把素材逐帧读一遍，再按每句旁白的语义挑画面；首次要等几分钟（读完缓存，下次秒过）。不勾则沿用按段数均分"><input type="checkbox" id="storyVisionOn" checked /> 🧠 读懂画面再配画面</label>
+          <select id="storyVisionInterval" class="adv-input" title="抽帧密度：越密越准、越慢">
+            <option value="20">粗读 20 秒/帧</option>
+            <option value="12" selected>标准 12 秒/帧</option>
+            <option value="8">细读 8 秒/帧</option>
+          </select>
+          <button type="button" class="btn btn-primary btn-sm" id="storyRenderGo">开始出片</button>
+        </div>
+        <div class="story-render-progress" id="storyRenderProgress"></div>
+        <div class="story-render-result" id="storyRenderResult" hidden></div>
       </div>
       <div class="story-paras" id="storyParas"></div>
     </div>

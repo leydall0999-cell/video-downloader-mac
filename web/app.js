@@ -31037,12 +31037,10 @@ el.dwVidPlayer.hidden = true;
 })();
 
   // ===================== AI 讲史（原型 2026-12-11）=====================
-  // 给名字 → 考据 → 写稿 → 可编辑审核 → 出片。
-  // ⚠️ 当前状态（2026-12-11 修正）：仅界面骨架，**未接后端**。
-  //    考据/写稿必须由后端接口（/api/story/draft）完成，而 server 端代码是编译进
-  //    .so 的，加接口要全量构建，所以本版本不产出任何文稿、也不渲染任何样例数据。
-  //    历史问题：2026-12-11 早前版本硬编码了白起样例稿，输入任何名字都显示白起，
-  //    属于误导，已彻底移除（见下方 renderNotReady）。
+  // 给名字 → 考据 → 写稿 → 可编辑审核 → 保存 / 出片。
+  // 全部走真后端：/api/story/{draft,full/start,full/{id},save,render}。
+  // 历史问题：早前版本硬编码了白起样例稿，输入任何名字都显示白起，已彻底移除。
+  // 出片复用「视频解说」引擎：文稿 → script.json → --edit-only → 配音/字幕/画面合成。
   (function () {
     var startBtn = document.getElementById('storyStart');
     var nameInput = document.getElementById('storyName');
@@ -31051,6 +31049,61 @@ el.dwVidPlayer.hidden = true;
     var reviewCard = document.getElementById('storyReviewCard');
     var parasBox = document.getElementById('storyParas');
     var meta = document.getElementById('storyMeta');
+    var renderPanel = document.getElementById('storyRenderPanel');
+    var renderPath = document.getElementById('storyRenderPath');
+    var renderPick = document.getElementById('storyRenderPick');
+    var renderLimit = document.getElementById('storyRenderLimit');
+    var renderGo = document.getElementById('storyRenderGo');
+    var renderProgress = document.getElementById('storyRenderProgress');
+    var renderResult = document.getElementById('storyRenderResult');
+    var visionOnEl = document.getElementById('storyVisionOn');
+    var visionIvEl = document.getElementById('storyVisionInterval');
+    // 读懂画面（2026-12-13）：「准备结果」只有 ok 才把 use_vision 传给后端；
+    // 视觉模型不可用时置 fail，出片照常走「按段数均分」，不让用户卡在这一步。
+    var _visionPrepared = '';
+    var findBtn = document.getElementById('storyFindMaterials');
+    var materialsBox = document.getElementById('storyMaterials');
+    var renderVideo = '';
+    // 整部剧素材（2026-12-14）：用户给一整个剧集文件夹时，不能只拿其中一集当参考片。
+    // seriesVideos 一非空，出片就把这几十集全部交给后端 —— 逐集读画面、按内容配画面。
+    var seriesVideos = [];
+    var seriesMeta = null;   // {count, folder, seconds, estReadSec}
+    var _visionTaskId = '';  // 预读任务 id：出片时凭它直接取「已配好的画面」，不用干等
+    // 审完再分集（2026-12-14）：完整一生大稿审完后，用户自己决定切成几集。
+    var splitPanel = document.getElementById('storySplitPanel');
+    var splitCount = document.getElementById('storySplitCount');
+    var splitGo = document.getElementById('storySplitGo');
+    var splitStatus = document.getElementById('storySplitStatus');
+    var splitResult = document.getElementById('storySplitResult');
+    // 登录门禁：story/post 与 commentary/get 都要 Bearer token，裸 fetch 会被自家门禁 401。
+    function storyHeaders() {
+      var t = '';
+      try { t = localStorage.getItem('vdl_auth_token') || sessionStorage.getItem('vdl_auth_token') || ''; } catch (_) {}
+      return t ? { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + t }
+               : { 'Content-Type': 'application/json' };
+    }
+
+    // WKWebView 对页面加载后的 POST 偶发直接拦截（"Load failed" / "Failed to fetch"），
+    // 请求压根没发出去；读画面/出片这两处第一次点最容易撞上。这里只对「网络层失败」
+    // 自动重试 3 次 + 指数退避（500/1000/2000ms），HTTP 业务错误照原样返回交给调用方。
+    function storyFetchRetry(url, init, onRetry) {
+      var delays = [500, 1000, 2000];
+      function isNet(e) {
+        var m = (e && (e.message || e.toString())) || '';
+        return /Load failed|Failed to fetch|NetworkError|ERR_|AbortError|aborted/i.test(m);
+      }
+      function attempt(n) {
+        return fetch(url, init).catch(function (e) {
+          if (!isNet(e)) throw e;
+          if (n >= 4) throw new Error('网络请求失败（已自动重试 3 次仍被拦截），请再点一次');
+          if (onRetry) onRetry(n, delays[n - 1] || 2000);
+          return new Promise(function (res) { setTimeout(res, delays[n - 1] || 2000); })
+            .then(function () { return attempt(n + 1); });
+        });
+      }
+      return attempt(1);
+    }
+
     if (!startBtn || !stepsBox || !parasBox) return;
 
     // 不内置任何样例文稿：输入谁就只显示谁，绝不拿别人的稿子冒充。
@@ -31097,6 +31150,26 @@ el.dwVidPlayer.hidden = true;
         for (var k = 0; k < btns.length; k++) btns[k].disabled = true;
         var src = reviewCard.querySelector('.story-sources');
         if (src) src.parentNode.removeChild(src);
+        var note = reviewCard.querySelector('.story-bar-note');
+        if (note) note.parentNode.removeChild(note);
+        if (renderPanel) {
+          renderPanel.hidden = true;
+          var epPick = renderPanel.querySelector('.story-episode-picker');
+          if (epPick) epPick.parentNode.removeChild(epPick);
+        }
+        if (materialsBox) materialsBox.hidden = true;
+        if (splitPanel) splitPanel.hidden = true;
+        if (splitResult) { splitResult.hidden = true; splitResult.innerHTML = ''; }
+        if (splitStatus) splitStatus.textContent = '';
+        reviewCard._isLife = false;
+        reviewCard._sectionBreaks = [];
+        reviewCard._storyEpisodes = [];
+        reviewCard._storySources = [];
+        renderVideo = '';
+        seriesVideos = [];
+        seriesMeta = null;
+        _visionTaskId = '';
+        _visionPrepared = '';
       }
     }
 
@@ -31116,6 +31189,907 @@ el.dwVidPlayer.hidden = true;
       });
       parasBox.appendChild(box);
     }
+
+    /* ---------------- 定稿出片：选参考视频 → 复用解说引擎渲染 ---------------- */
+    function renderMsg(text) { if (renderProgress) renderProgress.textContent = text; }
+
+    function useVideo(path, label, risk) {
+      renderVideo = path;
+      // 手动挑单条 = 明确不整部剧，清掉系列池，免得后端仍按 42 集铺素材
+      seriesVideos = [];
+      seriesMeta = null;
+      _visionTaskId = '';
+      _visionPrepared = '';        // 换了素材，上一批的画面索引状态作废
+      if (renderPath) renderPath.textContent = label || path;
+      if (renderPanel) renderPanel.hidden = false;
+      if (renderResult) renderResult.hidden = true;
+      var warn = '';
+      if (risk && risk.longform) {
+        // 整集长片能出片。不勾「读懂画面」时管线是「一条参考视频按段数均分」——
+        // 25 分钟的《大明风云》P11 被切成 12 段，解说讲 17 岁大旱，画面是登基大典。
+        // 勾了就先逐帧读一遍再按内容配，所以这里只说「慢」不再断言「必然错位」。
+        var _m = risk.duration > 0 ? Math.round(risk.duration / 60) + ' 分钟' : '整集';
+        warn = ' ⚠ 这是' + _m + '长片' + (visionWanted()
+             ? '：勾着「读懂画面再配画面」时它会先逐帧读一遍再按内容配（首次要等几分钟），'
+             + '比空镜素材慢但画面能对上。'
+             : '，不勾「读懂画面」时画面会按段数均分，和旁白内容大概率对不上'
+             + '（还带着原片字幕/水印）。建议勾上「读懂画面」，或改用上面的空镜素材。');
+      } else if (risk && risk.fits === false) {
+        // 空镜往往只有十几秒，比整段旁白短。多素材模式不会循环播放同一段画面，
+        // 素材不够铺满时后端会直接拒绝并说清还差多少秒，这里先提醒一句。
+        warn = ' ⚠ 这段画面只有 ' + Math.round(risk.duration || 0) + ' 秒，比旁白短；'
+             + '素材不够铺满时会提示你再下几段（不会重复播放同一段画面）。';
+      }
+      renderMsg('已选参考视频：' + (label || path) + '。' + (warn || '点「开始出片」即可。'));
+    }
+
+    // 整部剧：把文件夹里的每一集都放进素材池（不是挑一集当参考片）。
+    // 🔴 2026-12-14 用户：「我整部剧给你怎么就参考其中一集呢？不应该整部剧都读进去吗」
+    //    —— 旧逻辑只会从候选里挑「最干净的一条」，42 集剧集全被标为整集长片，
+    //    结果画面全来自其中某一集，内容当然对不上。
+    function useSeries(list, folder) {
+      var arr = (list || []).filter(function (x) { return x && x.path; });
+      if (!arr.length) return;
+      // 按「第 N 集」的数字排序：候选是按相关度/体积排的，直接拿会乱序
+      function epNo(x) {
+        var m = String(x.title || '').match(/第\s*(\d+)\s*[集话回]/);
+        return m ? parseInt(m[1], 10) : 99999;
+      }
+      arr.sort(function (a, b) { return epNo(a) - epNo(b); });
+      seriesVideos = arr.map(function (x) { return x.path; });
+      renderVideo = seriesVideos[0];
+      _visionPrepared = '';
+      _visionTaskId = '';
+      var secs = 0;
+      arr.forEach(function (x) { secs += (x.duration || 0); });
+      seriesMeta = {
+        count: seriesVideos.length, folder: folder || '', seconds: secs,
+        title: String(arr[0].title || '').replace(/[\s·]*第\s*\d+\s*[集话回][\s\S]*$/, '')
+      };
+      if (renderPath) {
+        var hrs = secs > 0 ? ' · 约 ' + (Math.round(secs / 360) / 10) + ' 小时' : '';
+        renderPath.textContent = '整部剧 ' + seriesMeta.count + ' 集' + hrs
+          + (seriesMeta.title ? '（' + seriesMeta.title + '）' : '');
+      }
+      if (renderPanel) renderPanel.hidden = false;
+      if (renderResult) renderResult.hidden = true;
+      // 整集长片「按段数均分」必然错位，整部剧默认就打开「读懂画面」；
+      // 用户自己关掉也尊重，只是会提示后果。
+      if (visionOnEl && !visionOnEl.checked) visionOnEl.checked = true;
+      var mins = seriesMeta.count >= 8 ? '约十几分钟' : '几分钟';
+      renderMsg('已把整部剧 ' + seriesMeta.count + ' 集全部放进素材池'
+        + (secs > 0 ? '（合计约 ' + (Math.round(secs / 360) / 10) + ' 小时）' : '')
+        + '。点「开始出片」会先逐集读这 ' + seriesMeta.count + ' 集的画面（首次' + mins
+        + '，读完缓存），再按每条旁白的内容挑对应画面。');
+    }
+
+    // 「已下载到本机」区块：素材一落地就自动识别出来，不用用户再去文件对话框翻。
+    // 主路径是**直接用下载任务返回的本机绝对路径**（local_path）——精确到那一个文件，
+    // 不用猜名字、不用重扫目录；网页版没有 local_path 时才退回扫本机。
+    var downloadedBox = null;
+    var downloadedItems = [];
+    var lastCandidates = [];   // 最近一次「找素材」的本机候选（已按相关度排序）
+    var lastFindFolder = '';   // 最近一次是否按「指定文件夹」找的： Specified 时不自动联网补素材
+
+    function renderDownloaded() {
+      if (!materialsBox) return;
+      if (downloadedBox && downloadedBox.parentNode) downloadedBox.parentNode.removeChild(downloadedBox);
+      downloadedBox = null;
+      if (!downloadedItems.length) return;
+      downloadedBox = document.createElement('div');
+      downloadedBox.className = 'story-downloaded';
+      var h = document.createElement('div');
+      h.className = 'story-materials-title';
+      h.textContent = '✔ 已下载到本机，可直接使用（' + downloadedItems.length + ' 个）：';
+      downloadedBox.appendChild(h);
+      downloadedItems.forEach(function (it) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'story-materials-item' + (it.longform ? ' is-longform' : '');
+        var mb = it.size > 0 ? ' · ' + Math.round(it.size / 1048576 * 10) / 10 + 'MB' : '';
+        var lf = it.longform ? '⚠ 整集长片 · ' : '✔ ';
+        b.textContent = lf + it.title + mb;
+        b.title = it.longform
+          ? '整集/长片：画面会按段数均分，和旁白内容大概率错位，建议改用空镜素材'
+          : (it.path || '点它作为参考视频');
+        b.addEventListener('click', function () {
+          useVideo(it.path, it.title, { longform: it.longform, derivative: it.derivative,
+                                        duration: it.duration });
+        });
+        downloadedBox.appendChild(b);
+      });
+      materialsBox.insertBefore(downloadedBox, materialsBox.firstChild);
+    }
+
+    function addDownloaded(path, title, size, meta) {
+      if (!path) { refreshDownloaded(); return; }
+      downloadedItems = downloadedItems.filter(function (x) { return x.path !== path; });
+      var _m = meta || {};
+      downloadedItems.unshift({
+        path: path, title: title || '已下载素材', size: size || 0,
+        longform: !!_m.longform, derivative: !!_m.derivative,
+        duration: _m.duration || 0, fits: _m.fits !== false
+      });
+      renderDownloaded();
+    }
+
+    // 从一堆候选里挑「最适合出片」的那条：干净空镜 > 短片段 > 整集长片/二创。
+    // 之所以不能直接取 [0]：本机候选按相关度排，别人一整集解说片的相关度最高
+    // （标题里全是人物名），取第一条必然拿到它 —— 实测就是这么出的错片。
+    function pickClean(list) {
+      if (!list || !list.length) return null;
+      var i;
+      // 第一优先：干净 + 画面够长（能直接出片且不会错位）
+      for (i = 0; i < list.length; i++) {
+        var a = list[i];
+        if (!a.longform && !a.derivative && a.fits !== false) return a;
+      }
+      // 第二优先：干净但偏短（出片会被「参考视频太短」拦下，至少不会白渲 20 分钟）
+      for (i = 0; i < list.length; i++) {
+        if (!list[i].longform && !list[i].derivative) return list[i];
+      }
+      return list[0];
+    }
+
+    // 兜底（网页版没有 local_path 时）：只扫本机，不联网。
+    function refreshDownloaded() {
+      if (!materialsBox) return;
+      var lim = parseInt((renderLimit && renderLimit.value) || '12', 10);
+      if (isNaN(lim) || lim < 1) lim = 12;
+      fetch('/api/story/materials', {
+        method: 'POST', headers: storyHeaders(),
+        body: JSON.stringify({
+          name: reviewCard._storyName || '', episode: reviewCard._storyEpisode || 1,
+          limit: lim, local_only: true
+        })
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        var list = (d && d.candidates) || [];
+        if (downloadedBox && downloadedBox.parentNode) downloadedBox.parentNode.removeChild(downloadedBox);
+        downloadedBox = null;
+        if (!list.length) return;
+        downloadedBox = document.createElement('div');
+        downloadedBox.className = 'story-downloaded';
+        var h = document.createElement('div');
+        h.className = 'story-materials-title';
+        h.textContent = '✔ 已下载到本机，可直接使用（' + list.length + ' 个）：';
+        downloadedBox.appendChild(h);
+        list.forEach(function (c) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'story-materials-item' + (c.fits ? '' : ' is-short')
+            + (c.longform ? ' is-longform' : '');
+          var mark = c.longform ? '⚠ 整集长片 · ' : (c.fits ? '✔ ' : '⚠ 画面不足 ');
+          b.textContent = mark + c.title + ' · ' + c.duration + ' 秒';
+          b.title = c.longform
+            ? '整集/长片：画面按段数均分，和旁白内容大概率错位，建议换空镜'
+            : (c.fits ? '点它作为参考视频' : '视频比旁白短，后面的段落可能被跳过');
+          b.addEventListener('click', function () {
+            useVideo(c.path, c.title, { longform: c.longform, duration: c.duration });
+          });
+          downloadedBox.appendChild(b);
+        });
+        materialsBox.insertBefore(downloadedBox, materialsBox.firstChild);
+      }).catch(function () { /* 刷新失败不影响主流程 */ });
+    }
+
+    // 素材池现有总时长（秒）：已下载到本机的 + 本机候选里干净的，按路径去重。
+    // 不算整集长片/二创：它们不进素材带（会重新制造画面错位）。
+    function materialSeconds() {
+      var all = (downloadedItems || []).concat(lastCandidates || []);
+      var seen = {}, sum = 0;
+      for (var i = 0; i < all.length; i++) {
+        var it = all[i];
+        if (!it || !it.path || it.longform || it.derivative) continue;
+        if (seen[it.path]) continue;
+        seen[it.path] = 1;
+        sum += Number(it.duration || 0) || 0;
+      }
+      return sum;
+    }
+
+    // 按缺口自动下载原始素材（空镜库优先），下完自动选中一条并提示。
+    // 空镜普遍 8~15 秒，所以按「未知时长按 12 秒估」凑条数，多备 10% 抵误差。
+    function autoGrabMaterials(online, gapSec) {
+      var haveTitles = {};
+      (downloadedItems || []).forEach(function (x) { if (x && x.title) haveTitles[x.title] = 1; });
+      var pool = online.filter(function (c) {
+        return c.url && !c.longform && !c.derivative && !haveTitles[c.title];
+      });
+      // 接口已按「原始素材优先」排好，这里再稳一次：万一拿到的是旧缓存/旧后端，
+      // 也不至于把中文站二创排到前面先下。
+      pool.sort(function (a, b) { return (b.original ? 1 : 0) - (a.original ? 1 : 0); });
+      var picked = [], acc = 0, CAP = 8;
+      for (var i = 0; i < pool.length && picked.length < CAP; i++) {
+        picked.push(pool[i]);
+        acc += Number(pool[i].duration || 0) || 12;
+        if (acc >= gapSec * 1.1) break;
+      }
+      if (!picked.length) return;
+      var status = document.createElement('div');
+      status.className = 'story-materials-tip';
+      materialsBox.appendChild(status);
+      var done = 0, gotSec = 0;
+      var seq = Promise.resolve();
+      picked.forEach(function (c, k) {
+        seq = seq.then(function () {
+          status.textContent = '正在自动补素材 ' + (k + 1) + '/' + picked.length
+            + '（还差约 ' + Math.round(Math.max(0, gapSec - gotSec)) + ' 秒）…';
+          return downloadCandidate(c).then(function () {
+            done += 1;
+            gotSec += Number(c.duration || 0) || 12;
+          }).catch(function () { /* 单条失败不影响其他 */ });
+        });
+      });
+      seq.then(function () {
+        if (!done) {
+          status.textContent = '自动补素材没成功（下载都失败了）。请手动下几段空镜，或把出片段数调小。';
+          return;
+        }
+        status.textContent = '已自动补 ' + done + ' 段素材（约 ' + Math.round(gotSec) + ' 秒），'
+          + '列在上方「已下载到本机」里；点「开始出片」会自动用上。';
+        if (!renderVideo) {
+          var best = pickClean(downloadedItems) || pickClean(lastCandidates);
+          if (best && best.path) useVideo(best.path, best.title, best);
+        }
+      });
+    }
+
+    // 「自动找素材」的收尾判定：够就说够，不够就补，补不了就说清为什么。
+    // 原来联网 0 条时这里什么都不做，用户点完只看到本机那几条 —— 就是「没反应」。
+    function ensureEnoughMaterial(d, online) {
+      var needSec = Number(d && d.need_seconds) || 0;
+      if (needSec <= 0) return;
+      var haveSec = materialSeconds();
+      if (haveSec >= needSec) return;
+      var gap = needSec - haveSec;
+      // 用户亲自选了文件夹：只展示这个文件夹里的候选，不自动联网下一堆空镜
+      // 把他的选择淹没（他要的就是从这堆里挑）。
+      if (lastFindFolder) return;
+      if ((online || []).length) {
+        autoGrabMaterials(online, gap);
+        return;
+      }
+      var tip = document.createElement('div');
+      tip.className = 'story-materials-tip';
+      tip.textContent = '本机素材还差约 ' + Math.round(gap) + ' 秒；'
+        + (d.online_error ? '联网查找失败（' + String(d.online_error).slice(0, 60) + '），'
+                          : '网上也没找到合适的空镜，')
+        + '请手动下几段，或把出片段数调小。';
+      materialsBox.appendChild(tip);
+    }
+
+    // 🔴 2026-12-13 修复：桌面壳 choose_folder() 用 osascript ... 2>&1，
+    // 把 Cocoa 警告（如 "+[CATransaction synchronize] called within transaction"）
+    // 混进了返回的目录路径前面，导致后端拿脏路径当目录 → 扫不到任何文件。
+    // 这里把真正的绝对路径抠出来：取第一个 "/" 到末尾（macOS 绝对路径以 / 开头，
+    // osascript 的路径输出恒在最后一行；中文/空格路径都能整段保留）。
+    function cleanFolderPath(raw) {
+      var s = (raw || '').trim();
+      if (!s) return '';
+      // osascript 的 POSIX path 输出恒在最后一行有效输出，警告日志在它之前。
+      var lines = s.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean);
+      if (!lines.length) return '';
+      var last = lines[lines.length - 1];
+      if (last.charAt(0) === '/') return last;                 // 最理想：末行即纯路径
+      // 警告与路径挤在同一行：从行内找 macOS 绝对路径锚点，取最后一个锚点至行尾。
+      var anchors = last.match(/\/(?:Volumes|Users|private|tmp|home)\//g);
+      if (anchors) {
+        var at = last.lastIndexOf(anchors[anchors.length - 1]);
+        if (at >= 0) return last.slice(at).trim();
+      }
+      var i = last.indexOf('/');                               // 兜底
+      return i >= 0 ? last.slice(i).trim() : s;
+    }
+    function findMaterials(folder) {
+      if (!materialsBox) return;
+      folder = cleanFolderPath(folder);
+      lastFindFolder = folder;
+      materialsBox.hidden = false;
+      downloadedBox = null;   // 整块重绘：DOM 清空后旧引用失效
+      // 🔴 2026-12-12 用户「这个素材不足我点击自动寻找素材也没有增加素材啊」：
+      //    原来这里还有一行 `downloadedItems = []` —— 它是「已下载到本机」的**唯一**
+      //    数据源，清掉等于每点一次「自动找素材」就把之前下好的素材从素材池里删掉。
+      //    实测表现：第一次找到 3 条本机候选、下好 2 条空镜；再点一次，列表回到
+      //    那 3 条，刚下的空镜凭空消失，用户当然觉得「点了没反应」。
+      //    文件还在磁盘上，只是 UI 忘了它 —— 所以这里绝不能清。
+      materialsBox.textContent = folder
+        ? '正在扫描你选的文件夹「' + folder + '」里的视频（含子文件夹）…'
+        : '正在扫描本机视频，同时上网找正版空镜（Mixkit / Pexels / Pixabay / 百度 / B 站，约 10~20 秒）…';
+      var lim = parseInt((renderLimit && renderLimit.value) || '12', 10);
+      if (isNaN(lim) || lim < 1) lim = 12;
+      fetch('/api/story/materials', {
+        method: 'POST', headers: storyHeaders(),
+        body: JSON.stringify({ name: reviewCard._storyName || '', episode: reviewCard._storyEpisode || 1, limit: lim, folder: folder })
+      }).then(function (r) {
+        return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+      }).then(function (res) {
+        var d = res.d || {};
+        if (!res.ok) throw new Error(d.detail || '查找失败');
+        materialsBox.textContent = '';
+        var list = d.candidates || [];
+        // 整部剧入口（2026-12-14）：用户选的多半是「某剧 全 42 集」这种目录，
+        // 原来只能一集一集点、最后只参考其中一集；这里给一个「全用」按钮。
+        var _frm = list.filter(function (c) { return c && c.from_folder; });
+        if (folder && _frm.length >= 3) {
+          var _secs = 0;
+          _frm.forEach(function (c) { _secs += (c.duration || 0); });
+          var sb = document.createElement('div');
+          sb.className = 'story-series-bar';
+          var st = document.createElement('div');
+          st.className = 'story-series-text';
+          st.textContent = '整部剧：' + _frm.length + ' 集'
+            + (_secs > 0 ? ' · 合计约 ' + (Math.round(_secs / 360) / 10) + ' 小时' : '');
+          var sgo = document.createElement('button');
+          sgo.type = 'button';
+          sgo.className = 'btn btn-primary btn-sm';
+          sgo.textContent = '🎬 整部剧全用（' + _frm.length + ' 集）';
+          sgo.title = '把这些集全部当素材：逐集读画面，再按每条旁白的内容挑画面（不是只参考其中一集）';
+          sgo.addEventListener('click', function () { useSeries(_frm, folder); });
+          sb.appendChild(st); sb.appendChild(sgo);
+          materialsBox.appendChild(sb);
+        }
+        var head = document.createElement('div');
+        head.className = 'story-materials-title';
+        head.textContent = list.length
+          ? (folder ? '文件夹「' + folder + '」里找到 ' : '找到 ')
+            + list.length + ' 个候选'
+            + (folder ? '（整集长片会标注，点它选用）：' : '（按相关度；旁白约需 ' + d.need_seconds + ' 秒）：')
+          : (folder ? '这个文件夹里没找到视频（扫了 ' + (d.scanned || 0) + ' 个文件）。'
+                    : '本机没找到相关视频（扫了 ' + (d.scanned || 0) + ' 个文件）。');
+        materialsBox.appendChild(head);
+        if (!list.length && !(d.online || []).length) {
+          var tip = document.createElement('div');
+          tip.className = 'story-materials-tip';
+          tip.textContent = '本机和网上都没找到。建议搜：' + (d.query || '')
+            + (d.online_error ? '（网络查找失败：' + d.online_error + '）' : '');
+          materialsBox.appendChild(tip);
+          var cp = document.createElement('button');
+          cp.type = 'button'; cp.className = 'btn btn-sm'; cp.textContent = '复制搜索词';
+          cp.addEventListener('click', function () {
+            try { navigator.clipboard.writeText(d.query || ''); cp.textContent = '已复制'; }
+            catch (e) { cp.textContent = '复制失败，请手动选中'; }
+          });
+          materialsBox.appendChild(cp);
+        }
+        lastCandidates = list;
+        list.forEach(function (c) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'story-materials-item' + (c.fits ? '' : ' is-short');
+          b.textContent = (c.fits ? '✔ ' : '⚠ 画面不足 ') + c.title
+            + ' · ' + c.duration + ' 秒 · 命中：' + (c.matched || []).join('、');
+          b.title = c.fits ? '点它作为参考视频' : '视频比旁白短，后面的段落可能被跳过';
+          b.addEventListener('click', function () {
+            useVideo(c.path, c.title, { longform: !!c.longform, duration: c.duration });
+          });
+          materialsBox.appendChild(b);
+        });
+        var online = d.online || [];
+        if (online.length) {
+          var cleanN = online.filter(function (c) { return !c.derivative; }).length;
+          // 原始素材条数单独报：用户要的是「没有经过二次加工」的画面，
+          // 只写「N 个干净画面」分不出「干净」和「原始」的差别。
+          var origN = online.filter(function (c) { return !!c.original; }).length;
+          var oh = document.createElement('div');
+          oh.className = 'story-materials-title';
+          // 来源名按实际拿到的写，不写死：某个源挂了就别在标题里吹它有结果。
+          var srcNames = { mixkit: 'Mixkit', pexels: 'Pexels', pixabay: 'Pixabay',
+                           baidu: '百度聚合', bilibili: 'B 站' };
+          var haveSrc = [];
+          online.forEach(function (c) {
+            var nm = srcNames[c.source];
+            if (nm && haveSrc.indexOf(nm) < 0) haveSrc.push(nm);
+          });
+          oh.textContent = '全网找到 ' + online.length + ' 个（'
+            + (haveSrc.join(' + ') || '全网') + '，正版空镜优先'
+            + (origN ? ' · ' + origN + ' 个原始素材' : '')
+            + (cleanN ? ' · ' + cleanN + ' 个干净画面' : '') + '）：';
+          materialsBox.appendChild(oh);
+          online.forEach(function (c) {
+            var ob = document.createElement('div');
+            ob.className = 'story-materials-item is-online'
+              + (c.derivative ? ' is-derivative' : '')
+              + (c.longform ? ' is-longform' : '');
+            var label = document.createElement('span');
+            var dur = (c.duration || 0) > 0 ? ' · ' + Math.round(c.duration / 60) + ' 分钟' : '';
+            var plat = c.platform ? '[' + c.author + '] ' : '';
+            // 四态：二创（标题已明说）> 整集长片（P11/第 3 集/≥15 分钟）> 原始素材
+            // （空镜库直出，画面没有二次加工）> 干净画面。
+            // 「原始素材」单列一档：用户要的是不带别人字幕/水印/解说音的纯画面，
+            // 光写「✔ 画面」看不出差别，中文站那些干净标题的片段其实也带原字幕。
+            var _mk = c.derivative ? '⚠ 疑似二创 · '
+                    : (c.longform ? '⚠ 整集长片 · '
+                    : (c.original ? '✔ 原始素材 · ' : '✔ 画面 · '));
+            label.textContent = _mk + plat + c.title + dur;
+            if (c.derivative) label.title = '标题含解说/解读等词，可能是别人剪好的成品，画面未必适合当参考';
+            else if (c.longform) label.title = '整集/长片：会按段数均分给旁白，画面与内容大概率错位，建议优先选空镜';
+            else if (c.original) label.title = '正版空镜库直出：画面没有二次加工，不带别人的字幕、水印和解说音';
+            var dl = document.createElement('button');
+            dl.type = 'button'; dl.className = 'btn btn-sm btn-primary';
+            dl.textContent = '下载这个';
+            dl.addEventListener('click', function () {
+              dl.disabled = true; dl.textContent = '下载中…';
+              var _risk = { longform: !!c.longform, derivative: !!c.derivative,
+                            duration: c.duration || 0, fits: c.fits !== false };
+              downloadCandidate(c).then(function (t) {
+                dl.textContent = '✔ 已下载';
+                // 自动选中：用户点「下载这个」本来就是为了拿它出片，
+                // 识别出来却还要人再点一次、甚至再弹文件对话框，等于白做。
+                // 🔴 但「整集长片/二创」不能自动选：实测自动选中了
+                //    《大明风云》P11（1548 秒，别人剪好的解说片），
+                //    出片后画面是登基大典、解说讲 17 岁全家饿死，
+                //    屏幕上还滚着原 UP 主的字幕和 bilibili 水印。
+                if (t.local_path && !renderVideo) {
+                  if (_risk.longform || _risk.derivative) {
+                    renderMsg('已下载：' + c.title
+                      + ' —— 但这条是整集/二创长片（自带原片字幕、水印），'
+                      + '整段均分给旁白会画面错位，所以没自动选中。'
+                      + '要用它请在上方「已下载到本机」里点那条（会有警告）。');
+                  } else {
+                    useVideo(t.local_path, c.title, _risk);
+                    renderMsg('已下载并自动识别：' + c.title
+                      + '，已自动选为参考视频。点「开始出片」即可。');
+                  }
+                } else {
+                  renderMsg('已下载并自动识别：' + c.title
+                    + '（在上方「已下载到本机」里点一下选用）');
+                }
+              }).catch(function (e) {
+                dl.disabled = false; dl.textContent = '下载失败，重试';
+                renderMsg('下载失败：' + (e && e.message ? e.message : e));
+              });
+            });
+            ob.appendChild(label); ob.appendChild(dl);
+            materialsBox.appendChild(ob);
+          });
+        }
+        // 「已下载到本机」最后画：它排在候选之后，且 renderDownloaded 只认
+        // materialsBox 里的 downloadedBox，前面 textContent='' 已把旧节点清掉。
+        renderDownloaded();
+        // 本机+已下素材够不够？不够就自动把原始素材下下来。
+        // 用户点「自动找素材」的期待是「素材变多」，不是「多一列还要我一条条点下载」。
+        ensureEnoughMaterial(d, online);
+      }).catch(function (e) {
+        renderDownloaded();
+        materialsBox.textContent = '查找失败：' + (e && e.message ? e.message : e);
+      });
+    }
+    if (findBtn) findBtn.addEventListener('click', function () { findMaterials(); });
+
+    // 从本地文件夹找素材：桌面壳走 choose_folder 原生桥（返回 Promise），
+    // 拿到目录后只扫这个文件夹；网页版没有桥接就如实提示，别静默失败。
+    var folderBtn = document.getElementById('storyFindFromFolder');
+    if (folderBtn) folderBtn.addEventListener('click', function () {
+      var desktop = window.VDL && window.VDL.desktop;
+      if (!desktop || typeof desktop.chooseFolder !== 'function') {
+        renderMsg('从本地文件夹找素材只在桌面版可用；网页版请用「自动找素材」或「手动选视频」。');
+        return;
+      }
+      var oldText = folderBtn.textContent;
+      folderBtn.disabled = true; folderBtn.textContent = '选择文件夹中…';
+      var p;
+      try { p = desktop.chooseFolder(); } catch (e) { p = Promise.resolve(''); }
+      Promise.resolve(p).then(function (folder) {
+        folderBtn.disabled = false; folderBtn.textContent = oldText;
+        if (!folder) {
+          renderMsg('已取消选择文件夹。');
+          return;
+        }
+        findMaterials(folder);
+      }).catch(function () {
+        folderBtn.disabled = false; folderBtn.textContent = oldText;
+        renderMsg('打开文件夹选择器失败，请重试。');
+      });
+    });
+
+    function pickRenderVideo() {
+      var api = window.VDL && window.VDL.desktop;
+      if (!api || typeof api.chooseFiles !== 'function') {
+        renderMsg('出片需要桌面版的文件选择能力；请从桌面应用里打开本页。');
+        return;
+      }
+      api.chooseFiles('video').then(function (list) {
+        if (!list || !list.length) return;
+        // 一次选了多个文件（⌘/Shift 多选，或整部剧）→ 全部进素材池，
+        // 不能只取 list[0]（2026-12-14 用户：「整部剧怎么就参考其中一集」）
+        if (list.length > 1) {
+          useSeries(list.map(function (p) {
+            var nm = String(p).split('/').pop().replace(/\.[^.]+$/, '');
+            return { path: p, title: nm, duration: 0 };
+          }), '');
+          return;
+        }
+        renderVideo = list[0];
+        seriesVideos = []; seriesMeta = null; _visionTaskId = ''; _visionPrepared = '';
+        if (renderPath) renderPath.textContent = renderVideo;
+        if (renderPanel) renderPanel.hidden = false;
+        if (renderResult) renderResult.hidden = true;
+        renderMsg('已选参考视频。建议先出 12 段看效果；旁白总时长别超过视频时长。');
+      }).catch(function (e) { renderMsg('选视频失败：' + e); });
+    }
+
+    function pollRender(jobId) {
+      var ticks = 0;
+      var timer = setInterval(function () {
+        fetch('/api/commentary/' + jobId, { headers: storyHeaders() }).then(function (r) { return r.json(); }).then(function (j) {
+          if (!j || j.detail) return;
+          var steps = j.steps || [];
+          var last = steps.length ? steps[steps.length - 1] : null;
+          ticks++;
+          renderMsg('出片中… ' + j.status
+            + (last ? ' · ' + (last.name || '') + (last.detail ? '：' + last.detail : '') : '')
+            + '（已等 ' + (ticks * 2) + ' 秒）');
+          if (j.status === 'completed' || j.status === 'error' || j.status === 'failed') {
+            clearInterval(timer);
+            if (renderResult) {
+              renderResult.hidden = false;
+              renderResult.textContent = j.status === 'completed'
+                ? '✅ 成片：' + (j.output_path || '（路径未知）')
+                : '❌ 出片失败：' + (j.error || '未知错误');
+            }
+          }
+        }).catch(function () { /* 单轮轮询失败不致命 */ });
+      }, 2000);
+    }
+
+    // 「开始出片」的选素材决策：能自动认出就直接用，实在没有才弹文件对话框。
+    function startRender() {
+      // 整部剧已选好：直接走（单条那套「只剩整集长片」的警告不适用）
+      if (seriesVideos.length) {
+        // 整部剧不读画面＝把这几十集从头顺序均分给旁白，内容必然对不上，
+        // 与其白渲半小时，不如先拦一下说清原因（再点一次仍可硬出）。
+        if (!visionWanted()) {
+          renderMsg('整部剧有 ' + seriesVideos.length + ' 集，按段数均分只会从头顺序铺画面，'
+            + '和旁白内容对不上。请勾上「🧠 读懂画面再配画面」再出片（首次读画面要十几分钟，读完缓存）。');
+          if (visionOnEl) visionOnEl.checked = true;   // 替用户勾上，别让他再点一次
+          return;
+        }
+        doRender();
+        return;
+      }
+      if (renderVideo) { doRender(); return; }
+      // 挑「最干净」的那条，而不是数组第一条：第一条往往是相关度最高、
+      // 但其实是别人整集解说片的那个（实测就选了《大明风云》P11）。
+      var _first = pickClean(downloadedItems) || pickClean(lastCandidates);
+      if (_first && _first.path) {
+        var _lf = !!(_first.longform || _first.derivative);
+        var _short = _first.fits === false;
+        useVideo(_first.path, _first.title, _first);
+        if (_lf) {
+          // 手上只有整集长片：先说清后果再让他决定，不替他出片。
+          // 勾了「读懂画面」会先逐帧读一遍再按内容配，不再必然错位；
+          // 没勾就是按段数均分，必须如实说清，别让他等 20 分钟才发现不对。
+          renderMsg(visionWanted()
+            ? '只剩这条整集长片可用（' + (_first.title || '') + '）：已勾「读懂画面」，'
+              + '点「开始出片」会先逐帧读一遍再按内容配画面（首次要等几分钟）。'
+            : '只剩这条整集长片可用（' + (_first.title || '') + '）：画面会按段数均分，'
+              + '和旁白内容大概率对不上。要硬出就再点一次「开始出片」；'
+              + '更稳的做法是勾上「读懂画面再配画面」，或先点「找素材」下载几段空镜。');
+          return;
+        }
+        if (_short) {
+          // 多素材模式不循环、不重复画面；不够铺满时后端会拒绝并说清还差多少秒。
+          renderMsg('这段画面只有 ' + Math.round(_first.duration || 0) + ' 秒，比旁白短。'
+            + '素材不够铺满会提示补素材 —— 继续出片…');
+        }
+        doRender();
+        return;
+      }
+      // 还没扫过本机：先自动扫一次（只扫本机、不联网，实测 0.1 秒），
+      // 有相关素材就直接用 —— 不该因为「用户没手动点过」就弹窗让人翻目录。
+      var nm = (reviewCard._storyName || '').trim();
+      if (!nm) { pickRenderVideo(); return; }
+      if (renderGo) { renderGo.disabled = true; renderGo.textContent = '正在识别素材…'; }
+      var lim0 = parseInt((renderLimit && renderLimit.value) || '12', 10);
+      if (isNaN(lim0) || lim0 < 1) lim0 = 12;
+      fetch('/api/story/materials', {
+        method: 'POST', headers: storyHeaders(),
+        body: JSON.stringify({
+          name: nm, episode: reviewCard._storyEpisode || 1, limit: lim0, local_only: true
+        })
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        var cs = (d && d.candidates) || [];
+        if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
+        if (cs.length) {
+          lastCandidates = cs;
+          var _c0 = pickClean(cs);
+          useVideo(_c0.path, _c0.title, _c0);
+          if (_c0.longform || _c0.derivative) {
+            renderMsg('本机只有整集长片（' + (_c0.title || '') + '）：画面会和旁白错位。'
+              + '要硬出就再点一次「开始出片」；建议先下载几段空镜。');
+            return;
+          }
+          if (_c0.fits === false) {
+            renderMsg('本机这段画面只有 ' + Math.round(_c0.duration || 0) + ' 秒，比旁白短。'
+              + '素材不够铺满会提示补素材 —— 继续出片…');
+          }
+          doRender();
+        } else {
+          renderMsg('本机没找到可用素材，请手动选一个视频。');
+          pickRenderVideo();
+        }
+      }).catch(function () {
+        if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
+        pickRenderVideo();
+      });
+    }
+
+    // 收集「干净素材」交给后端拼素材带（多素材出片）。
+    // 只收 longform/derivative 之外的：整集长片混进来会让素材带开头就是别人的片子。
+    function cleanVideos() {
+      // 整部剧：一集都不能少（旧逻辑会把整集长片全剔掉、最多留 8 条空镜）
+      if (seriesVideos.length) return seriesVideos.slice();
+      if (!renderVideo) return [];
+      var all = (downloadedItems || []).concat(lastCandidates || []);
+      var cur = null;
+      for (var i = 0; i < all.length; i++) { if (all[i].path === renderVideo) cur = all[i]; }
+      // 用户硬选了整集长片：单条走老路（均分到底），不把长片和空镜混着拼
+      if (cur && (cur.longform || cur.derivative)) return [];
+      var out = [], seen = {};
+      for (var j = 0; j < all.length; j++) {
+        var it = all[j];
+        if (!it || !it.path || it.longform || it.derivative) continue;
+        if (seen[it.path]) continue;
+        seen[it.path] = 1;
+        out.push(it.path);
+        if (out.length >= 8) break;   // 8 条够轮换了，再多只是拖慢拼接
+      }
+      return out;
+    }
+
+    // 下载一个在线候选，下完 resolve（本机路径已在 addDownloaded 里登记）。
+    // 抽成函数是为了「素材不够自动补」能复用同一套提交+轮询逻辑，
+    // 而不是把 onClick 里那坨再抄一遍。
+    function downloadCandidate(c) {
+      return new Promise(function (resolve, reject) {
+        fetch('/api/download', {
+          method: 'POST', headers: storyHeaders(),
+          body: JSON.stringify({ url: c.url, title: c.title })
+        }).then(function (r) {
+          return r.json().then(function (x) { return { ok: r.ok, d: x }; });
+        }).then(function (res) {
+          if (!res.ok) throw new Error(res.d.detail || '提交失败');
+          var tid = res.d.task_id, tries = 0;
+          var timer = setInterval(function () {
+            tries += 1;
+            if (tries > 150) { clearInterval(timer); reject(new Error('下载超时')); return; }
+            fetch('/api/tasks/' + encodeURIComponent(tid), { headers: storyHeaders() })
+              .then(function (r) { return r.json(); })
+              .then(function (t) {
+                if (!t) return;
+                if (t.status === 'completed') {
+                  clearInterval(timer);
+                  addDownloaded(t.local_path, c.title, t.filesize, {
+                    longform: !!c.longform, derivative: !!c.derivative,
+                    duration: c.duration || 0, fits: c.fits !== false
+                  });
+                  resolve(t);
+                } else if (t.status === 'failed' || t.status === 'canceled') {
+                  clearInterval(timer);
+                  reject(new Error(t.error || t.status));
+                }
+              }).catch(function () { /* 单轮失败不致命 */ });
+          }, 2000);
+        }).catch(reject);
+      });
+    }
+
+    // 「素材不够就找」：后端算清缺口（gap 秒）后由这里自动找素材、下够、再重试出片。
+    // 最多补 2 轮，避免网上也没素材时无限循环。
+    var _autoFillRound = 0;
+    function autoFillMaterials(info) {
+      if (_autoFillRound >= 2) {
+        renderMsg('自动补了两轮还是不够（还差 ' + Math.round(info.gap || 0) + ' 秒）。'
+          + '请手动再下几段空镜，或把出片段数调小。');
+        return;
+      }
+      _autoFillRound += 1;
+      renderMsg('素材不够（还差 ' + Math.round(info.gap || 0) + ' 秒），正在自动找素材补上…');
+      var lim = parseInt((renderLimit && renderLimit.value) || '12', 10);
+      if (isNaN(lim) || lim < 1) lim = 12;
+      fetch('/api/story/materials', {
+        method: 'POST', headers: storyHeaders(),
+        body: JSON.stringify({
+          name: reviewCard._storyName || '', episode: reviewCard._storyEpisode || 1, limit: lim
+        })
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        var online = (d && d.online) || [];
+        // 只补干净素材：整集长片/二创补进来会重新制造错位。
+        // 另外跳过「已经下过」的：每次下载都会新建一个任务目录，路径不同，
+        // 后端按路径去重挡不住，只能在这里按标题挡。
+        var haveTitles = {};
+        (downloadedItems || []).forEach(function (x) { if (x && x.title) haveTitles[x.title] = 1; });
+        var todo = online.filter(function (c) {
+          return c.url && !c.longform && !c.derivative && !haveTitles[c.title];
+        }).slice(0, Math.max(1, info.suggest || 3));
+        if (!todo.length) {
+          renderMsg('网上也没找到可用的干净素材。请手动下几段空镜，或把出片段数调小。');
+          return;
+        }
+        renderMsg('正在自动下载 ' + todo.length + ' 段素材（补 ' + Math.round(info.gap || 0) + ' 秒）…');
+        var done = 0;
+        var seq = Promise.resolve();
+        todo.forEach(function (c) {
+          seq = seq.then(function () {
+            return downloadCandidate(c).then(function () {
+              done += 1;
+              renderMsg('已补 ' + done + '/' + todo.length + ' 段素材…');
+            }).catch(function () { /* 单条失败不影响其他 */ });
+          });
+        });
+        seq.then(function () {
+          if (!done) {
+            renderMsg('自动补素材没成功。请手动下几段空镜，或把出片段数调小。');
+            return;
+          }
+          renderMsg('已补 ' + done + ' 段素材，重新出片…');
+          doRender();
+        });
+      }).catch(function () {
+        renderMsg('自动找素材失败。请手动下几段空镜，或把出片段数调小。');
+      });
+    }
+
+    function visionWanted() {
+      return !!(visionOnEl && visionOnEl.checked);
+    }
+    function visionIntervalVal() {
+      var v = parseInt((visionIvEl && visionIvEl.value) || '12', 10);
+      if (isNaN(v)) v = 12;
+      return Math.max(6, Math.min(30, v));
+    }
+
+    // 读懂画面：先把素材读成画面索引（后台任务 + 进度），读完再出片。
+    // 任何一步失败都不拦出片 —— 置 fail 后照常走「按段数均分」。
+    function prepareVisionThenRender() {
+      var vids = cleanVideos();
+      if (!vids.length && renderVideo) vids = [renderVideo];
+      if (!vids.length) { doRender(true); return; }
+      _visionPrepared = '';
+      _visionTaskId = '';
+      if (renderGo) { renderGo.disabled = true; renderGo.textContent = seriesVideos.length ? '逐集读画面…' : '读懂画面…'; }
+      if (renderResult) renderResult.hidden = true;
+      var _lim = parseInt((renderLimit && renderLimit.value) || '0', 10);
+      if (isNaN(_lim) || _lim < 0) _lim = 0;
+      renderMsg(seriesVideos.length
+        ? '整部剧 ' + vids.length + ' 集：先逐集读画面，读完再按每条旁白的内容配画面。'
+          + '首次约十几分钟（每集约 ' + visionIntervalVal() + ' 秒抽 1 帧、按集数自动调稀），读完缓存，下次出片秒过…'
+        : '正在让视觉模型逐帧读素材：' + vids.length + ' 条 · 每 '
+          + visionIntervalVal() + ' 秒一帧 · 多条并行读取。首次约几分钟，读完会缓存，下次出片秒过…');
+      storyFetchRetry('/api/story/vision/prepare', {
+        method: 'POST', headers: storyHeaders(),
+        body: JSON.stringify({
+          videos: vids,
+          interval: visionIntervalVal(),
+          // 让后端直接从磁盘读这一集文稿来配画面（和出片读同一份，正文天然一致）
+          name: reviewCard._storyName || '',
+          episode: reviewCard._storyEpisode || 1,
+          subject: reviewCard._storyName || '',
+          limit: _lim
+        })
+      }, function (n) {
+        renderMsg('预读请求被 WebKit 拦截，自动重试 ' + n + '/3…');
+      }).then(function (r) {
+        return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+      }).then(function (res) {
+        var d = res.d || {};
+        if (!res.ok || !d.task_id) throw new Error(d.detail || '预读失败');
+        _visionTaskId = d.task_id;
+        if (d.estimate_seconds > 0) {
+          renderMsg('已开始读 ' + d.total + ' 集画面（预估约 '
+            + Math.max(1, Math.round(d.estimate_seconds / 60)) + ' 分钟）…');
+        }
+        if (d.status === 'ready' || d.status === 'done') { finishVision('ok', d); return; }
+        pollVision(d.task_id);
+      }).catch(function (e) {
+        finishVision('fail', { error: (e && e.message) || String(e) });
+      });
+    }
+
+    function pollVision(tid) {
+      fetch('/api/story/vision/prepare/' + encodeURIComponent(tid), { headers: storyHeaders() })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (!d || d.status === 'running') {
+            var _msg = (d && d.stage === 'plan')
+              ? '画面读完了，正在按内容配画面' + (d.current ? '：' + d.current : '') + '…'
+              : '读懂画面：已读 ' + ((d && d.done) || 0) + '/' + ((d && d.total) || 0)
+                + ' 集' + (d && d.current ? '（当前：' + d.current + '）' : '');
+            renderMsg(_msg + ' · 已等 ' + Math.round(((d && d.elapsed_ms) || 0) / 1000) + ' 秒');
+            setTimeout(function () { pollVision(tid); }, 2500);
+            return;
+          }
+          if (d.status === 'done' || d.status === 'ready') { finishVision('ok', d); return; }
+          finishVision('fail', d);
+        }).catch(function () {
+          finishVision('fail', {});
+        });
+    }
+
+    function finishVision(ok, d) {
+      _visionPrepared = (ok === 'ok') ? 'ok' : 'fail';
+      if (ok === 'ok') {
+        var _n = d && d.total ? d.total + ' 集 / ' : '';
+        renderMsg('已读懂' + _n + ((d && d.frames) || 0) + ' 帧画面'
+          + (d && d.model ? '（模型 ' + d.model + '）' : '')
+          + (d && d.plan_ok ? '，并按内容配好 ' + (d.sentences || 0) + ' 段旁白' : '')
+          + '。开始出片…');
+      } else if (seriesVideos.length) {
+        // 整部剧没读成时按段数均分＝画面全按顺序铺，和旁白基本对不上。
+        // 与其白渲二三十分钟，不如停在这里说清楚，让用户重试。
+        renderMsg('⚠ 这一遍画面没读成（' + ((d && d.error) || '未知原因') + '）：'
+          + '整部剧不能按顺序均分（' + seriesVideos.length + ' 集会从头铺，和旁白对不上）。'
+          + '已停下，请再点一次「开始出片」重试（索引会缓存，读过的集不用重读）。');
+        if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
+        return;
+      } else {
+        renderMsg('⚠ 视觉模型这次没用上（' + ((d && d.error) || '未知原因')
+          + '）：退回按段数均分出片。可以先照常出，或稍后再试一次。');
+      }
+      doRender(true);
+    }
+
+    function doRender(skipVision) {
+      if (!skipVision && visionWanted()) { prepareVisionThenRender(); return; }
+      var lim = parseInt((renderLimit && renderLimit.value) || '0', 10);
+      if (isNaN(lim) || lim < 0) lim = 0;
+      if (renderGo) { renderGo.disabled = true; renderGo.textContent = '提交中…'; }
+      if (renderResult) renderResult.hidden = true;
+      var _vids = cleanVideos();
+      renderMsg(seriesVideos.length
+        ? '提交渲染任务…（素材：整部剧 ' + seriesVideos.length + ' 集，已按旁白内容配好画面）'
+        : (_vids.length > 1
+          ? '提交渲染任务…（' + _vids.length + ' 段素材按旁白段落拼接）'
+          : '提交渲染任务…'));
+      storyFetchRetry('/api/story/render', {
+        method: 'POST',
+        headers: storyHeaders(),
+        body: JSON.stringify({
+          name: reviewCard._storyName || '',
+          episode: reviewCard._storyEpisode || 1,
+          video: seriesVideos.length ? seriesVideos[0] : renderVideo,
+          videos: _vids,
+          limit: lim,
+          use_vision: _visionPrepared === 'ok',
+          vision_interval: visionIntervalVal(),
+          vision_task: _visionTaskId || ''
+        })
+      }, function (n) {
+        renderMsg('提交请求被 WebKit 拦截，自动重试 ' + n + '/3…');
+      }).then(function (r) {
+        return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+      }).then(function (res) {
+        var d = res.d || {};
+        // 后端算出来素材不够铺满旁白：不报错，自动去网上找素材补上再重试。
+        if (d.status === 'need_material') {
+          autoFillMaterials(d);
+          return;
+        }
+        // 素材带拼接失败（ffmpeg 出错等）：必须如实说是「拼接失败」，
+        // 不能笼统写成「提交失败」让人以为是自己操作问题。
+        if (d.status === 'material_error') {
+          renderMsg('❌ 素材拼接失败：' + (d.message || '未知原因')
+            + '。可以先少选几段素材再试，或把出片段数调小。');
+          return;
+        }
+        if (!res.ok || !d.job_id) throw new Error(d.detail || '提交失败');
+        _autoFillRound = 0;   // 成功提交，补素材轮次归零
+        // 读懂画面是否真的按内容配对：后端返回 by_llm（模型选中的句数），
+        // 只报「读了几帧」用户看不出效果，必须说清「几句是按画面内容配的」。
+        var _vi = d.vision || {};
+        var _vm = (_vi.ok && _vi.by_llm != null)
+          ? '，其中 ' + _vi.by_llm + '/' + (_vi.sentences || d.paragraphs || 0) + ' 句按画面内容配对'
+          : '';
+        renderMsg('已提交：' + d.paragraphs + ' 段 · 参考视频 ' + d.video_duration + ' 秒' + _vm + '。');
+        pollRender(d.job_id);
+      }).catch(function (e) {
+        renderMsg('❌ 提交失败：' + (e && e.message ? e.message : e));
+      }).then(function () {
+        if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
+      });
+    }
+    if (renderPick) renderPick.addEventListener('click', pickRenderVideo);
+    if (renderGo) renderGo.addEventListener('click', startRender);
 
     // 单段：可编辑正文 + 「优化这段」（内联输入要求，不弹系统框）
     function buildPara(text, i, name) {
@@ -31165,7 +32139,7 @@ el.dwVidPlayer.hidden = true;
         go.textContent = '优化中…';
         fetch('/api/story/polish', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: storyHeaders(),
           body: JSON.stringify({ name: name, text: ed.textContent, instruction: ins })
         }).then(function (r) {
           return r.json().then(function (d) { return { ok: r.ok, d: d }; });
@@ -31207,10 +32181,13 @@ el.dwVidPlayer.hidden = true;
       if (reviewCard) {
         var btns = reviewCard.querySelectorAll('[data-story-act]');
         for (var k = 0; k < btns.length; k++) {
-          btns[k].disabled = (btns[k].getAttribute('data-story-act') !== 'save');
-          btns[k].title = btns[k].disabled ? '下一步接入' : '';
+          btns[k].disabled = (btns[k].getAttribute('data-story-act') === 'polish');
+          btns[k].title = btns[k].disabled ? '全文润色下一步接入' : '';
         }
         reviewCard._savedPath = out.saved_path || '';
+        reviewCard._storyName = name;
+        reviewCard._storyEpisode = out.episode || 1;
+        reviewCard._storyTitle = out.title || '';
       }
     }
 
@@ -31219,9 +32196,144 @@ el.dwVidPlayer.hidden = true;
       var btns = reviewCard.querySelectorAll('[data-story-act]');
       for (var k = 0; k < btns.length; k++) {
         var act = btns[k].getAttribute('data-story-act');
-        btns[k].disabled = (act !== 'save');
-        btns[k].title = btns[k].disabled ? '出片/全文润色下一步接入' : '';
+        btns[k].disabled = (act === 'polish');   // 只有全文润色未接；保存与出片都可用
+        btns[k].title = btns[k].disabled ? '全文润色下一步接入' : '';
       }
+      // 常驻说明：光把按钮置灰不够 —— 用户会反复点「定稿」问「怎么进行下一步」。
+      // 这里直说卡在哪、现在能做什么，不让人猜。
+      var bar = reviewCard.querySelector('.story-bar');
+      if (bar && !reviewCard.querySelector('.story-bar-note')) {
+        var note = document.createElement('div');
+        note.className = 'story-bar-note';
+        note.textContent = '出片复用视频解说引擎（配音 + 字幕 + 合成）：点「定稿，开始做视频」会先在本机自动找相关视频，'
+          + '也可以手动选。建议先出 12 段看效果；旁白总时长别超过视频时长。';
+        bar.after(note);
+      }
+    }
+
+    // 收集审核区当前文字（用户改过的为准），供分集/保存共用
+    function collectStoryParas() {
+      var rows = parasBox.querySelectorAll('.story-para-text');
+      var texts = [];
+      for (var i = 0; i < rows.length; i++) {
+        var t = (rows[i].textContent || '').trim();
+        if (t) texts.push(t);
+      }
+      return texts;
+    }
+
+    // 完整一生写完 → 显示「决定分集」面板；出片按钮先锁住，分完集才放行
+    function showSplitPanel(sectionTitles) {
+      if (!splitPanel) return;
+      splitPanel.hidden = false;
+      if (splitCount && sectionTitles && sectionTitles.length) {
+        splitCount.max = String(Math.min(12, sectionTitles.length));
+      }
+      if (splitStatus) splitStatus.textContent = '';
+      if (splitResult) splitResult.hidden = true;
+      // 分集前禁用「定稿做视频」，逼用户先分集（否则会把整本当一集出片）
+      var startBtnEl = reviewCard.querySelector('[data-story-act="start"]');
+      if (startBtnEl) {
+        startBtnEl.disabled = true;
+        startBtnEl.title = '请先在上方的「④ 决定分集」切成几集，再按集出片';
+      }
+      // life 模式下「只保存修改」写回 full.json（不会覆盖已分出的各集），
+      // 这里只改提示语，不禁用——否则用户改完字没分集就关窗口，改动会白丢。
+      var saveBtnEl = reviewCard.querySelector('[data-story-act="save"]');
+      if (saveBtnEl) {
+        saveBtnEl.title = '完整一生模式：修改写回 full.json，不影响已分出的各集';
+      }
+    }
+
+    // 按章节边界分集：前端收集审后全文 + 章节区间，后端切分并写 draft_ep<N>.json
+    function runSplit() {
+      if (!reviewCard._isLife) return;
+      var n = parseInt((splitCount && splitCount.value) || '3', 10);
+      if (!(n >= 1 && n <= 12)) { if (splitStatus) splitStatus.textContent = '集数请填 1-12'; return; }
+      var paras = collectStoryParas();
+      if (!paras.length) { if (splitStatus) splitStatus.textContent = '没有可分的正文'; return; }
+      var breaks = reviewCard._sectionBreaks || [];
+      if (!breaks.length) { if (splitStatus) splitStatus.textContent = '缺少章节信息，无法分集'; return; }
+
+      if (splitGo) { splitGo.disabled = true; splitGo.textContent = '分集中…'; }
+      if (splitStatus) splitStatus.textContent = '正在按章节边界切分…';
+      storyFetchRetry('/api/story/split', {
+        method: 'POST', headers: storyHeaders(),
+        body: JSON.stringify({
+          name: reviewCard._storyName || '',
+          title: reviewCard._storyTitle || '',
+          paragraphs: paras,
+          section_breaks: breaks,
+          sources: reviewCard._storySources || [],
+          episodes: n,
+          mode: 'even'
+        })
+      }).then(function (res) {
+        var d = res.d || {};
+        if (!res.ok) throw new Error(d.detail || '分集失败');
+        return d;
+      }).then(function (d) {
+        var eps = d.episodes || [];
+        if (splitStatus) splitStatus.textContent = '✅ 已切成 ' + d.total_episodes + ' 集';
+        if (splitResult) {
+          splitResult.hidden = false;
+          splitResult.innerHTML = '';
+          eps.forEach(function (ep) {
+            var row = document.createElement('div');
+            row.className = 'story-split-ep';
+            row.textContent = '第 ' + ep.episode + ' 集《' + ep.title + '》 · 第 '
+              + ep.chapters[0] + '-' + ep.chapters[1] + ' 章 · ' + ep.paragraphs + ' 段 / ' + ep.words + ' 字';
+            splitResult.appendChild(row);
+          });
+          var tip = document.createElement('div');
+          tip.className = 'story-split-tip';
+          tip.textContent = '各集已写入文稿目录。出片时在下方「出第几集」选择集数 → 点「定稿，开始做视频」。'
+            + '（若又改了字，再点一次「按章节分集」同步到各集）';
+          splitResult.appendChild(tip);
+        }
+        // 分完集放行出片；把集数选择器显示出来
+        var startBtnEl = reviewCard.querySelector('[data-story-act="start"]');
+        if (startBtnEl) { startBtnEl.disabled = false; startBtnEl.title = ''; }
+        reviewCard._storyEpisodes = eps;
+        showEpisodePicker(eps);
+      }).catch(function (e) {
+        if (splitStatus) splitStatus.textContent = '❌ 分集失败：' + (e && e.message ? e.message : e);
+      }).then(function () {
+        if (splitGo) { splitGo.disabled = false; splitGo.textContent = '✂️ 按章节分集'; }
+      });
+    }
+
+    // 出片面板加一个「出第几集」下拉（仅完整一生模式分集后出现）
+    function showEpisodePicker(eps) {
+      if (!renderPanel) return;
+      var old = renderPanel.querySelector('.story-episode-picker');
+      if (old) old.parentNode.removeChild(old);
+      var wrap = document.createElement('div');
+      wrap.className = 'story-render-row story-episode-picker';
+      var lab = document.createElement('label');
+      lab.textContent = '出第几集 ';
+      var sel = document.createElement('select');
+      sel.className = 'adv-input';
+      sel.id = 'storyEpisodePick';
+      eps.forEach(function (ep) {
+        var opt = document.createElement('option');
+        opt.value = String(ep.episode);
+        opt.textContent = '第 ' + ep.episode + ' 集 · ' + ep.title + '（' + ep.paragraphs + ' 段）';
+        sel.appendChild(opt);
+      });
+      lab.appendChild(sel);
+      wrap.appendChild(lab);
+      // 插到「出片段数」那一行之前
+      var limitRow = document.getElementById('storyRenderLimit');
+      if (limitRow && limitRow.closest('.story-render-row')) {
+        renderPanel.insertBefore(wrap, limitRow.closest('.story-render-row'));
+      } else {
+        renderPanel.insertBefore(wrap, renderPanel.firstChild);
+      }
+      sel.addEventListener('change', function () {
+        reviewCard._storyEpisode = parseInt(sel.value, 10) || 1;
+      });
+      reviewCard._storyEpisode = 1;
     }
 
     function finishRun() {
@@ -31235,7 +32347,7 @@ el.dwVidPlayer.hidden = true;
       var s2 = addStep('分集方案 + 撰写第 1 集文稿（快样 12 段）', '调用云端模型，约 10-20 秒…', 'active');
       fetch('/api/story/draft', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: storyHeaders(),
         body: JSON.stringify({ name: name, episode: 1, paragraphs: 12, episodes: 3 })
       }).then(function (r) {
         return r.json().then(function (d) { return { ok: r.ok, d: d }; });
@@ -31264,15 +32376,18 @@ el.dwVidPlayer.hidden = true;
       }).then(finishRun);
     }
 
-    // 完整一集：后端按章节分批生成，前端轮询进度、边出边显示
-    function runFull(name) {
-      var step = addStep('分批生成完整一集', '规划章节…', 'active');
+    // 完整一集 / 完整一生：后端按章节分批生成，前端轮询进度、边出边显示
+    function runFull(name, life) {
+      var step = addStep(life ? '分批写完整个人一生（暂不分集）' : '分批生成完整一集', '规划章节…', 'active');
       var rendered = 0;
       reviewCard.hidden = false;
+      reviewCard._isLife = !!life;
       fetch('/api/story/full/start', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: name, episode: 1, episodes: 3, sections: 8, paragraphs_per_section: 25 })
+        headers: storyHeaders(),
+        body: JSON.stringify(life
+          ? { name: name, scope: 'life', sections: 24, paragraphs_per_section: 25 }
+          : { name: name, episode: 1, episodes: 3, sections: 8, paragraphs_per_section: 25 })
       }).then(function (r) {
         return r.json().then(function (d) { return { ok: r.ok, d: d }; });
       }).then(function (res) {
@@ -31281,8 +32396,26 @@ el.dwVidPlayer.hidden = true;
         var jobId = d.job_id;
         return new Promise(function (resolve, reject) {
           var timer = setInterval(function () {
-            fetch('/api/story/full/' + jobId).then(function (r) { return r.json(); }).then(function (j) {
-              if (!j || j.detail) return;
+            fetch('/api/story/full/' + jobId, { headers: storyHeaders() }).then(function (r) {
+              return r.json().then(function (d) { return { ok: r.ok, status: r.status, d: d }; });
+            }).then(function (res) {
+              var j = res.d || {};
+              // 🔴 任务只存在进程内存里：应用一重启/热更，旧 job 就没了。
+              //    原先这里 `if (j.detail) return` 静默吞掉 404，界面永远卡在「生成中」，
+              //    按钮全灰、用户只能干等（2026-12-11 实测）。必须显式报错并解锁。
+              if (!res.ok || j.detail) {
+                clearInterval(timer);
+                var why = j.detail || ('HTTP ' + res.status);
+                setStep(step, 'fail', '任务已丢失：' + why);
+                showNotice('生成中断', [
+                  '后端任务已不存在（' + why + '）。最常见原因是这期间应用重启过：进度只存在内存里。',
+                  '已显示的 ' + rendered + ' 段还在审核区，可以直接改字后点「只保存修改」。',
+                  '点上方「重新创作」可从头再来。'
+                ], 'error');
+                enableSaveOnly();
+                finishRun();
+                return;
+              }
               if (j.status === 'error') {
                 clearInterval(timer);
                 reject(new Error(j.error || '生成失败'));
@@ -31308,7 +32441,8 @@ el.dwVidPlayer.hidden = true;
         setStep(step, 'done', '共 ' + (j.section_titles || []).length + ' 章 · ' + (j.paragraphs || []).length
           + ' 段 · ' + (j.words || 0) + ' 字 · 用时 ' + Math.round((j.elapsed_ms || 0) / 1000) + 's');
         addStep('落盘', j.saved_path || '', 'done');
-        addStep('可进入审核', '逐段可改，或点「优化这段」让模型精修', 'done');
+        addStep(life ? '审完整本 → 再决定分集' : '可进入审核',
+                life ? '逐段可改；审完在下方「④ 决定分集」切成几集再做片' : '逐段可改，或点「优化这段」让模型精修', 'done');
         if (j.sources && j.sources.length) {
           var src = document.createElement('div');
           src.className = 'story-sources';
@@ -31316,11 +32450,26 @@ el.dwVidPlayer.hidden = true;
           parasBox.appendChild(src);
         }
         if (meta) {
-          meta.textContent = (j.title ? j.title + ' · ' : '') + '第 ' + (j.episode || 1) + ' 集 · '
-            + (j.paragraphs || []).length + ' 段 / ' + (j.words || 0) + ' 字';
+          meta.textContent = life
+            ? ((j.title ? j.title + ' · ' : '') + '完整本（未分集）· ' + (j.paragraphs || []).length + ' 段 / ' + (j.words || 0) + ' 字')
+            : ((j.title ? j.title + ' · ' : '') + '第 ' + (j.episode || 1) + ' 集 · '
+               + (j.paragraphs || []).length + ' 段 / ' + (j.words || 0) + ' 字');
         }
         enableSaveOnly();
         reviewCard._savedPath = j.saved_path || '';
+        reviewCard._storyName = name;
+        reviewCard._storyEpisode = j.episode || 1;
+        reviewCard._storyTitle = j.title || '';
+        reviewCard._storySources = j.sources || [];
+        // 完整一生：记下章节边界与全文，显示「决定分集」面板；出片按钮先禁用，分完集才放行
+        if (life) {
+          reviewCard._sectionBreaks = j.section_breaks || [];
+          reviewCard._isLife = true;
+          showSplitPanel(j.section_titles || []);
+        } else if (splitPanel) {
+          splitPanel.hidden = true;
+          reviewCard._isLife = false;
+        }
       }).catch(function (e) {
         setStep(step, 'fail', '失败：' + (e && e.message ? e.message : e));
         showNotice('生成失败', [String(e && e.message ? e.message : e), '可点「重新创作」再试一次。'], 'error');
@@ -31338,14 +32487,18 @@ el.dwVidPlayer.hidden = true;
       startBtn.textContent = '创作中…';
       stepsBox.innerHTML = '';
       clearReview();
+      // 中途任务丢失时，审核区已有的段落也要能真的存盘（不能只留屏幕上）
+      reviewCard._storyName = name;
+      reviewCard._storyEpisode = 1;
       reviewCard.hidden = true;
       flowCard.hidden = false;
       var oldHint = flowCard.querySelector('.story-flow-hint');
       if (oldHint) oldHint.parentNode.removeChild(oldHint);
       addStep('接收任务', '主题：' + name, 'done');
-      if (mode === 'quick') runQuick(name); else runFull(name);
+      if (mode === 'quick') runQuick(name); else runFull(name, mode === 'life');
     }
     startBtn.addEventListener('click', startDraft);
+    if (splitGo) splitGo.addEventListener('click', runSplit);
 
     // 审核区三个动作
     if (reviewCard) {
@@ -31361,9 +32514,62 @@ el.dwVidPlayer.hidden = true;
         }
         var path = reviewCard._savedPath || '';
         if (act === 'save') {
-          hint.textContent = '💾 文稿已落盘：' + (path || '（路径未知）') + ' · 页面上的改动不会自动回写，下一步接入';
+          // 2026-12-11 用户实测：这个按钮原来只弹一句「不会自动回写」，文件根本没变 —— 假的。
+          // 现在真回写：把审核区每一段的当前文字收起来 POST 回去，只覆盖 paragraphs/words。
+          var rows = parasBox.querySelectorAll('.story-para-text');
+          var texts = [];
+          for (var ri = 0; ri < rows.length; ri++) {
+            var t = (rows[ri].textContent || '').trim();
+            if (t) texts.push(t);
+          }
+          if (!texts.length) {
+            hint.textContent = '没有可保存的段落。';
+            return;
+          }
+          var label = b.textContent;
+          b.disabled = true;
+          b.textContent = '保存中…';
+          fetch('/api/story/save', {
+            method: 'POST',
+            headers: storyHeaders(),
+            body: JSON.stringify({
+              name: reviewCard._storyName || '',
+              episode: reviewCard._storyEpisode || 1,
+              title: reviewCard._storyTitle || '',
+              paragraphs: texts,
+              scope: reviewCard._isLife ? 'life' : ''
+            })
+          }).then(function (r) {
+            return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+          }).then(function (res) {
+            var d = res.d || {};
+            if (res.ok && d.saved) {
+              reviewCard._savedPath = d.path || path;
+              hint.textContent = '✅ 已写回文件：' + d.path + ' · ' + d.paragraphs + ' 段 / ' + d.words + ' 字';
+              clearTimeout(reviewCard._hintTimer);
+              reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 20000);
+            } else {
+              hint.textContent = '❌ 保存失败：' + (d.detail || '未知错误');
+            }
+          }).catch(function (e) {
+            hint.textContent = '❌ 保存失败：' + e;
+          }).then(function () {
+            b.disabled = false;
+            b.textContent = label;
+          });
+          return;
         } else if (act === 'start') {
-          hint.textContent = '出片还差一步：需要先指定参考视频（影视素材来源），这部分下一步接入。';
+          if (renderPanel) renderPanel.hidden = false;
+          if (!renderVideo) {
+            // 用户要「app 自己找素材」：先自动在本机挑，挑不到再让他手动选。
+            // 联网找要开真实浏览器抓 Pexels/Pixabay，10~20 秒，先说清楚别让人以为卡死。
+            renderMsg('正在找素材：先扫本机，再上 Mixkit / Pexels / Pixabay / 百度 / B 站 找'
+              + '（约 10~20 秒，画面优先）…也可以点「手动选视频」。');
+            findMaterials();
+          } else {
+            renderMsg('已选素材：' + renderVideo + '。点「开始出片」即可。');
+          }
+          return;
         } else if (act === 'polish') {
           hint.textContent = '全文润色下一步接入；现在可以点每段右侧「优化这段」逐段精修。';
         }

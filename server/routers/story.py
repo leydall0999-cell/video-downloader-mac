@@ -12,20 +12,139 @@
    否则会拼成 `/v4/v1/chat/completions` 而 404。
 4. 文稿落盘到 `~/WorkBuddy/创作/讲史/<名字>/draft_ep<N>.json`，与讲史 skill 的目录约定一致。
 """
+import glob
+import html as ihtml
 import json
+import logging
 import os
 import re
+import shutil
+import subprocess
+import tempfile
+import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
+_log = logging.getLogger(__name__)
+
 import app
+import platforms
 from fastapi import APIRouter
 from pydantic import BaseModel
+
+# 整集长片判定放在独立模块里（story_filters），免得测试导入本模块时
+# 因为 `import app` 的循环依赖炸掉。
+from story_filters import is_longform, rotate_candidates
+from reel_builder import InsufficientMaterial, build_material_reel, reel_durations
 
 router = APIRouter()
 
 STORY_ROOT = os.path.join(os.path.expanduser("~"), "WorkBuddy", "创作", "讲史")
+
+def _ffprobe_bin() -> str:
+    """找 ffprobe：先看 ffmpeg 同目录（打包版就在旁边），再 PATH，最后解说运行环境。
+
+    2026-12-12：原来只查 PATH 与 COMMENTARY_RT.ffmpeg_dir。分发版 App 里 ffprobe
+    就躺在 FFMPEG_BIN 同级（Contents/MacOS/bin/ffprobe），但 PATH 里没有、ffmpeg_dir
+    又依赖运行时探测，一旦拿不到空串就导致素材带拼不出来 —— 而错误被上层吞掉后
+    变成一句跟真实原因无关的长度提示。同目录直查最稳，也不依赖任何运行时状态。
+    """
+    try:
+        d = os.path.dirname(os.path.abspath(getattr(app, "FFMPEG_BIN", "") or ""))
+        if d:
+            p = os.path.join(d, "ffprobe")
+            if os.path.isfile(p) and os.access(p, os.X_OK):
+                return p
+    except Exception:
+        pass
+    path = os.environ.get("PATH", "") or ""
+    p = shutil.which("ffprobe", path=path) or ""
+    if p:
+        return p
+    try:
+        d = getattr(app.COMMENTARY_RT, "ffmpeg_dir", "") or ""
+        if d:
+            return shutil.which("ffprobe", path=d + os.pathsep + path) or ""
+    except Exception:
+        pass
+    return ""
+
+
+def _build_material_reel(videos: list, durs: list, out_path: str, plan: list = None) -> str:
+    """多素材拼素材带（实现见 reel_builder，单独成模块是为了能脱离 app 测试）。
+
+    plan 给定时按「语义计划」铺（读懂画面后的逐句配画面），否则按顺序均分。
+    """
+    return build_material_reel(videos, durs, out_path, app.FFMPEG_BIN, _ffprobe_bin(), plan=plan)
+
+
+def _plan_by_vision(videos: list, paras: list, durs: list, interval: float = 0.0,
+                    out_path: str = "", subject: str = "") -> tuple:
+    """读懂画面：取/建素材画面索引 → 按语义给每句旁白挑画面。
+
+    返回 (plan, info)。plan 为 None 表示不可用（视觉未配置 / 端点全挂 / 索引为空），
+    出片自动退回原来的「按顺序均分」—— 绝不因为看图失败就出不了片。
+    """
+    try:
+        import story_vision as sv
+    except Exception as e:  # noqa: BLE001
+        return None, {"ok": False, "reason": "模块导入失败：%s" % e}
+    try:
+        iv = max(6.0, min(30.0, float(interval or sv.DEFAULT_INTERVAL)))
+        # 抽帧预算按素材条数摊（单集 420，整部剧 42 集约 35/集）：
+        # 不摊的话「整部剧全读」要几小时，摊完十几分钟能读完且候选帧仍够用。
+        _iv, mf = sv.index_budget(len(videos), iv)
+        indexes = sv.ensure_indexes(videos, app.FFMPEG_BIN, _ffprobe_bin(),
+                                    interval=iv, max_frames=mf)
+        if not indexes:
+            return None, {"ok": False,
+                          "reason": "视觉模型未配置或全部端点失败（已退回按顺序均分）"}
+        plan, info = sv.plan_by_vision(videos, paras, durs, indexes)
+        # 语义复选（2026-12-13）：字面打分只负责粗筛，最终由模型**看着逐帧画面描述**
+        # 挑一句一帧。字面打分认不出「佃农 = 茅屋破衣」，会把「红色官服」判成相关
+        # 配到大殿百官；模型能。模型不可用时保留打分结果，不影响出片。
+        try:
+            # 候选帧上限跟着索引规模走：整部剧 42 集默认只取 120 帧（≈每集 3 帧）
+            # 会让「按内容配」退化成瞎配，所以多集时放宽到 600 帧（纯文本，不吃图）。
+            _tot = sum(len((x or {}).get("frames") or []) for x in indexes.values())
+            _llm_max = 120 if len(videos) <= 3 else max(120, min(600, _tot))
+            plan_llm, info_llm = sv.plan_by_llm(paras, durs, videos, indexes, chat=_chat,
+                                                max_frames=_llm_max, subject=subject)
+            if plan_llm:
+                plan, info = plan_llm, info_llm
+                info["pick"] = "llm"
+            else:
+                info = dict(info or {})
+                info["pick"] = "score"
+                info["llm_reason"] = (info_llm or {}).get("reason", "")
+        except Exception as e:  # noqa: BLE001
+            info = dict(info or {})
+            info["pick"] = "score"
+            info["llm_reason"] = str(e)[:120]
+        if not plan:
+            return None, {"ok": False, "reason": "没有可用的画面点（已退回按顺序均分）",
+                          "info": info}
+        info = dict(info or {})
+        info.update({"ok": True, "indexed": len(indexes), "interval": iv,
+                     "max_frames": mf,
+                     "model": (indexes.get(videos[0]) or {}).get("model", "")})
+        if out_path:
+            # 逐句选择落盘：用户/我事后核对「这句为什么配这个画面」的唯一凭据
+            try:
+                with open(out_path, "w", encoding="utf-8") as fh:
+                    json.dump({"info": {k: v for k, v in info.items() if k != "trace"},
+                               "list": [{"vidx": vi, "start": s, "take": t}
+                                        for vi, s, t in plan],
+                               "trace": info.get("trace") or []},
+                              fh, ensure_ascii=False, indent=1)
+            except Exception:
+                pass
+        return plan, info
+    except Exception as e:  # noqa: BLE001
+        _log.warning("[story] 读懂画面异常，退回均分：%s", e)
+        return None, {"ok": False, "reason": "异常：%s" % str(e)[:160]}
 
 
 class StoryDraftRequest(BaseModel):
@@ -42,12 +161,83 @@ class StoryPolishRequest(BaseModel):
 
 
 class StoryFullRequest(BaseModel):
-    """完整一集：按章节分批生成，避免单次调用撑不住 8000 字。"""
+    """按章节分批生成，避免单次调用撑不住 8000 字。
+    scope=episode：老行为，只写第 episode 集；
+    scope=life：一次写完整个人一生（不分集），落 full.json，审完再由 /split 决定分集。
+    """
     name: str = ""
     episode: int = 1
     episodes: int = 3
     sections: int = 8
     paragraphs_per_section: int = 25
+    scope: str = "episode"   # episode | life
+
+
+class StorySplitRequest(BaseModel):
+    """审完整本大稿后决定分集：按章节边界把段落切成 N 集，各写 draft_ep<N>.json。"""
+    name: str = ""
+    title: str = ""
+    paragraphs: list[str] = []
+    section_breaks: list[dict] = []   # 每章 {no,title,start,end}（段落索引区间）
+    sources: list[str] = []
+    episodes: int = 3                 # 想切成几集
+    mode: str = "even"                # even=章节尽量均分 | manual=按 cuts 指定
+    cuts: list[int] = []              # manual 模式：每集结束的章节号
+
+
+class StorySaveRequest(BaseModel):
+    """审核区回写：用户改完字点「只保存修改」时提交的段落。
+
+    scope=life 时写回 full.json（未分集大稿），不要拿整本正文覆盖 draft_ep1.json。
+    """
+    name: str = ""
+    episode: int = 1
+    title: str = ""
+    paragraphs: list[str] = []
+    scope: str = ""
+
+
+class StoryRenderRequest(BaseModel):
+    """定稿出片：用本地参考视频当画面，审核后的文稿当解说词。"""
+    name: str = ""
+    episode: int = 1
+    video: str = ""          # 桌面壳选文件拿到的本机绝对路径，不上传
+    # 多素材出片（2026-12-12）：传一组干净素材，后端按段落时长拼成一条素材带。
+    # 单条 video 撑不满旁白（空镜往往十几秒）时，靠它把画面补齐；
+    # 为空则退回老行为（video 一条均分到底）。
+    videos: list[str] = []
+    limit: int = 0           # 0 = 全部段落；>0 = 只出前 N 段（先看味道）
+    voice: str = ""
+    # 原字幕羽化（2026-12-12）：讲史素材多是别人的成片，画面底部常烧着原字幕，
+    # 配我们的旁白字幕前必须先擦掉。传法与解说模块完全一致（JSON 字符串，
+    # 字段 mode/strength/dynamic/band_*_ratio/dy_ratio/dh_ratio），
+    # 空 = 用讲史默认值（fade + 逐段自适应），见 story_render。
+    feather: str = ""
+    # 读懂画面再配画面（2026-12-13，用户「素材全部过一遍，文案要对应画面」）：
+    # True = 先用视觉模型把素材读成「时间轴画面索引」，再按每句旁白的语义挑画面；
+    # 索引缺失或视觉链全挂时自动退回「按顺序均分」，不会因此出不了片。
+    use_vision: bool = False
+    # 抽帧间隔（秒）。0 = 默认 12；越小越准也越慢（8 = 细读 / 20 = 粗读）。
+    vision_interval: float = 0.0
+    # 预读任务 id（2026-12-14 整部剧）：/api/story/vision/prepare 已把「读画面 + 按内容
+    # 配画面」算好，这里凭它直接取用，出片请求不再同步等十几分钟。
+    # 传了但任务过期/正文对不上时自动退回自己算，行为不变。
+    vision_task: str = ""
+
+
+class StoryMaterialsRequest(BaseModel):
+    """自动找素材：按人物/标题关键词在本机视频里挑参考画面。"""
+    name: str = ""
+    episode: int = 1
+    limit: int = 12
+    # 只扫本机、不联网。前端「下载完一个素材」后用它刷新本机候选：
+    # 下载完成的文件此时已经落在 DOWNLOAD_DIR 里，扫一次就能识别到，
+    # 没必要为此再跑一遍 Mixkit/百度/B站/浏览器空镜（那要 10~20 秒）。
+    local_only: bool = False
+    # 用户显式指定的本机文件夹（桌面壳 choose_folder 桥给的路径）：只扫这个目录
+    # 下的视频，不再套「名字要含人物/段标题关键词」的过滤——用户既然亲手选了目录，
+    # 里面的视频就都要列出来。为空时走原来的默认目录 + 联网逻辑，行为不变。
+    folder: str = ""
 
 
 # job_id -> 进度字典。进程内共享，够用（单机桌面应用，无多副本）
@@ -116,6 +306,40 @@ def _strip_fence(text: str) -> str:
     return m.group(1).strip() if m else text
 
 
+def _fix_key_quotes(text: str) -> str:
+    """修模型偶发的「键少一个引号」：`{"no:6,` → `{"no":6,`。
+
+    2026-12-14 实测：模型输出 24 章大纲时有一处写成 `"no:6`（缺闭合引号），
+    整串 JSON 直接解析失败，_repair_json 只能回退到出错点之前，
+    结果 24 章只剩 5 章——大纲被腰斩，后面章节全部丢失。
+    """
+    return re.sub(r'"(no|title|points|sections|episodes|summary|key_points)\s*:', r'"\1":', text or "")
+
+
+def _salvage_sections(text: str) -> list[dict]:
+    """从坏掉的 JSON 里逐章抢救章节：只认 {no,title,points} 这种扁平结构。
+
+    用在「整串解析失败、但章节对象本身基本完整」的场景（上面的缺引号就是典型）。
+    只要每章能捞出标题和要点，就能继续写稿，不至于因为一个字符废掉整本大纲。
+    """
+    out: list[dict] = []
+    seen = set()
+    for m in re.finditer(
+            r'"no"?\s*:?\s*(\d+)\s*,\s*"?title"?\s*:?\s*"(.*?)"\s*,\s*"?points"?\s*:\s*\[(.*?)\]',
+            text or "", re.S):
+        no = int(m.group(1))
+        if no in seen:
+            continue
+        seen.add(no)
+        pts = [p.replace('\\"', '"').strip() for p in re.findall(r'"(.*?)"', m.group(3))]
+        pts = [p for p in pts if p]
+        if not pts:
+            continue
+        out.append({"no": no, "title": m.group(2).replace('\\"', '"').strip(), "points": pts})
+    out.sort(key=lambda s: s["no"])
+    return out
+
+
 def _extract_json(text: str):
     """从模型输出里尽力捞出 JSON：先直接解析，再按括号配平截取。
 
@@ -125,10 +349,13 @@ def _extract_json(text: str):
     if not text:
         return None
     t = _strip_fence(text)
-    try:
-        return json.loads(t)
-    except Exception:  # noqa: BLE001
-        pass
+    # 先直解；再试「修键引号」后的文本（模型偶尔写成 "no:6）
+    for cand in (t, _fix_key_quotes(t)):
+        try:
+            return json.loads(cand)
+        except Exception:  # noqa: BLE001
+            pass
+    t = _fix_key_quotes(t)
     fixed = _repair_json(t)
     if fixed is not None:
         return fixed
@@ -162,6 +389,10 @@ def _extract_json(text: str):
                     return json.loads(t[start:i + 1])
                 except Exception:  # noqa: BLE001
                     return _repair_json(t[start:i + 1])
+    # 最后兜底：整串救不回来时，逐章把 {no,title,points} 捞出来（宁可少几章，不要只剩前几章）
+    salv = _salvage_sections(t)
+    if salv:
+        return {"sections": salv}
     return None
 
 
@@ -231,6 +462,10 @@ def _draft_prompt(name: str, ep_title: str, ep_summary: str, key_points, paragra
         "3. 每段单独一行，不要编号、不要「第X段」、不要空行、不要任何解释或标题。\n"
         "4. 写完后另起一行输出「===出处===」，然后用一行列出本集引用的 3-6 条史料出处"
         "（形如《史记·白起王翦列传》），用「、」分隔。\n"
+        "5. **第 1 段必须制造悬念开场**：先用一个反差极大的设问或结论把听众勾住"
+        "（例：「你敢信吗？一个放牛娃，最后竟坐上了龙椅」「谁能想到，一个到处讨饭的和尚……」），"
+        "再回到起点顺着时间线慢慢讲；禁止用「某某年，某某出生」这类平铺直叙的句子开篇。"
+        "悬念只能基于本集史实，不得编造；只有第 1 段这样写，其余段落正常推进。\n"
     ) % (name, ep_title, ep_summary, pts, paragraphs)
 
 
@@ -287,6 +522,1258 @@ def _save(name: str, payload: dict) -> str:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
     return path
+
+
+def _save_full(name: str, payload: dict) -> str:
+    """完整一生大稿落盘：写 <名字>/full.json（未分集），与 draft_ep<N>.json 分开存放。"""
+    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    d = os.path.join(STORY_ROOT, safe)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, "full.json")
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    return path
+
+
+@router.post("/api/story/save")
+def story_save(payload: StorySaveRequest) -> dict:
+    """把审核区里改过的段落**真回写**到 draft_ep<N>.json。
+
+    2026-12-11 用户实测反馈：「只保存修改」点了只弹一句提示、文件根本没变。
+    这里做真回写，并刻意只覆盖 paragraphs / words / saved_at，
+    其余字段（分集方案、章节标题、史料出处）原样保留 ——
+    否则「改一段话把分集方案弄丢」比不保存更糟。
+    """
+    name = (payload.name or "").strip()
+    if not name:
+        raise app.HTTPException(status_code=400, detail="缺少人物名字，无法定位文稿目录")
+    paras = [(p or "").strip() for p in (payload.paragraphs or [])]
+    paras = [p for p in paras if p]
+    if not paras:
+        raise app.HTTPException(status_code=400, detail="文稿是空的，没有可保存的内容")
+    episode = max(1, min(int(payload.episode or 1), 12))
+    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    d = os.path.join(STORY_ROOT, safe)
+    # 完整一生：整本正文属于 full.json，回写时绝不能落进某一集文件（会覆盖分集结果）
+    life = (payload.scope or "") == "life"
+    path = os.path.join(d, "full.json" if life else ("draft_ep%s.json" % episode))
+
+    old = {}
+    if os.path.isfile(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                old = json.load(fh)
+        except Exception:
+            old = {}
+    if not isinstance(old, dict):
+        old = {}
+
+    words = sum(len(re.sub(r"\s+", "", p)) for p in paras)
+    old.update({
+        "name": old.get("name") or name,
+        "episode": episode,
+        "paragraphs": paras,
+        "words": words,
+        "saved_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+    })
+    if (payload.title or "").strip():
+        old["title"] = payload.title.strip()
+
+    os.makedirs(d, exist_ok=True)
+    # 🔴 回写前留一份上一版：文稿是用户手改过的内容，一次误覆盖就找不回来。
+    #    （2026-12-11 教训：测试回写时直接改了用户的真实草稿，没有备份就无法还原。）
+    if os.path.isfile(path):
+        try:
+            with open(path, "rb") as src, open(path + ".bak", "wb") as dst:
+                dst.write(src.read())
+        except Exception:
+            pass
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(old, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)   # 原子替换：中途崩了也不会留下半截 JSON
+    return {"saved": True, "path": path, "paragraphs": len(paras), "words": words}
+
+
+# 常见历史人物的关联词：标题里未必写朝代/政权，靠这些词才能在本机素材里命中。
+_FIGURE_HINTS = {
+    "朱元璋": ["明朝", "明太祖", "元末", "红巾", "濠州", "洪武"],
+    "刘备": ["三国", "蜀汉", "桃园", "赤壁", "汉昭烈"],
+    "曹操": ["三国", "魏", "东汉", "赤壁", "魏武帝"],
+    "诸葛亮": ["三国", "蜀汉", "隆中", "北伐", "武侯"],
+    "关羽": ["三国", "蜀汉", "桃园", "过五关"],
+    "白起": ["战国", "秦国", "长平", "武安君"],
+    "韩信": ["楚汉", "西汉", "淮阴", "垓下"],
+    "秦始皇": ["秦朝", "嬴政", "统一六国", "焚书"],
+    "岳飞": ["南宋", "抗金", "精忠", "风波亭"],
+    "成吉思汗": ["蒙古", "元朝", "铁木真"],
+}
+_GENERIC_HINTS = ["历史", "解说", "王朝", "皇帝", "古代", "史记", "通史"]
+
+# Mixkit（正版免费可商用空镜，无需 key）是英文站，需把中文人物/朝代映射到英文场景词。
+# 找不到映射时用通用历史空镜词（castle/temple/king），保证任何人物都能给些干净画面。
+# 词表经过实测：castle/temple/ancient/statue/army/battle/sword/horse/desert/
+# mountain/snow/fog/smoke/night/architecture/museum/church/dragon/china/asian 均能返回视频；
+# palace/ruins/warrior/heritage/east 实测 0 条，已剔除。
+_MIXKIT_HINTS = {
+    "朱元璋": ["castle", "architecture", "statue", "museum", "temple"],
+    "刘备": ["temple", "china", "mountain", "architecture", "asian"],
+    "曹操": ["castle", "army", "battle", "sword", "ancient"],
+    "诸葛亮": ["temple", "mountain", "fog", "ancient", "night"],
+    "关羽": ["sword", "horse", "statue", "temple", "army"],
+    "白起": ["army", "battle", "sword", "desert", "ancient"],
+    "韩信": ["army", "battle", "horse", "sword", "ancient"],
+    "秦始皇": ["statue", "ancient", "museum", "architecture", "dragon"],
+    "岳飞": ["snow", "battle", "army", "temple", "mountain"],
+    "成吉思汗": ["desert", "horse", "mountain", "battle", "ancient"],
+}
+_MIXKIT_GENERIC = ["castle", "temple", "ancient", "statue", "architecture", "mountain"]
+
+# ---------- Pexels / Pixabay：免 API key 的正版免费空镜 ----------
+# 实测（2026-12-12）：两站的网页 / API / sitemap 用 urllib 一律 403（Cloudflare 拦
+# 非浏览器流量），所以「申请 key」并不是唯一路——真实浏览器能直接看、也能直接拿到
+# mp4 直链（用户说的「pexels 好像不用登录就能直接下载」是对的）。
+# 做法：随包 Chrome + CDP 打开搜索页 → 滚动 2 次触发懒加载 → 在页面内跑正则取直链。
+# 单次约 10 秒，故与 Mixkit/百度/B站并行执行（见 story_materials），不叠加等待。
+#   Pexels：videos.pexels.com/video-files/<id>/<id>_<w>_<h>_<fps>fps.mp4（同 id 多档分辨率）
+#   Pixabay：cdn.pixabay.com/video/<y>/<m>/<d>/<id>_tiny.mp4（_tiny→_medium 即高清档）
+_STOCK_JS = {
+    "pexels": ("(function(){var h=document.documentElement.innerHTML;"
+               "var m=h.match(/https:\\/\\/videos\\.pexels\\.com\\/video-files\\/\\d+\\/"
+               "[A-Za-z0-9_.-]+\\.mp4/g)||[];"
+               "return JSON.stringify(Array.from(new Set(m)));})()"),
+    "pixabay": ("(function(){var h=document.documentElement.innerHTML;"
+                "var m=h.match(/https:\\/\\/cdn\\.pixabay\\.com\\/video\\/[A-Za-z0-9_\\/.-]+\\.mp4/g)||[];"
+                "return JSON.stringify(Array.from(new Set(m)));})()"),
+}
+_STOCK_URL = {
+    "pexels": "https://www.pexels.com/search/videos/%s/",
+    "pixabay": "https://pixabay.com/videos/search/%s/",
+}
+# 搜索结果按 (站, 英文词) 缓存 6 小时：同一人物反复点「自动找素材」不再开浏览器。
+_STOCK_CACHE: dict = {}
+_STOCK_TTL = 6 * 3600
+# 每个源最近一次的失败原因（诊断用，不返回给前端）。
+_STOCK_LAST: dict = {}
+# 某站这轮拿不到东西（被 Cloudflare 风控/限流）后，5 分钟内不再尝试，
+# 否则每次点「找素材」都要为它白等十几秒。
+_STOCK_COOL: dict = {}
+_STOCK_COOL_SEC = 300
+# 本机目录扫描的冷却（卡死的挂载点/休眠外接盘会让 os.stat 一直不返回）。
+_SCAN_COOL: dict = {}
+# 各站连续失败次数：达 3 次才判定浏览器档案已废并重建（保留 cf_clearance 通行证）。
+_STOCK_FAIL: dict = {}
+# 英文场景词给个中文注解，避免候选里出现光秃秃的 "空镜 · castle"。
+_WORD_CN = {
+    "castle": "城堡", "temple": "庙宇", "ancient": "古迹", "statue": "雕像",
+    "architecture": "古建", "mountain": "山峦", "army": "军队", "battle": "战场",
+    "sword": "刀剑", "horse": "骏马", "desert": "大漠", "snow": "风雪",
+    "fog": "云雾", "smoke": "烽烟", "night": "夜色", "museum": "博物馆",
+    "church": "教堂", "dragon": "龙纹", "china": "中国", "asian": "东方",
+}
+
+
+def _free_port(start: int, span: int = 40) -> int:
+    """给 CDP 找一个可用端口（Pexels/Pixabay 各用一个，避免和主浏览器 9350 抢）。"""
+    import socket
+    for port in range(start, start + span):
+        sock = socket.socket()
+        try:
+            sock.bind(("127.0.0.1", port))
+            return port
+        except OSError:
+            continue
+        finally:
+            sock.close()
+    return start
+
+
+def _cdp_grab(url: str, js: str, site: str, scroll: int = 2,
+              scroll_wait: float = 1.4, deadline: float = 14.0) -> list:
+    """真实 Chrome 打开列表页 → 滚动触发懒加载 → 页面内正则取 mp4 直链。
+
+    为什么不在 JS 里回传 outerHTML：douyin_cdp._WSClient 不处理分片帧，
+    几 MB 的 HTML 会让 recv_msg 卡死；只回传几十条链接最稳。
+    任何异常都返回 []（调用方静默降级），不把 CDP 细节抛给用户。
+    """
+    import browser_resolve as BR
+    from douyin_cdp import _WSClient
+
+    browser = BR._find_browser()
+    if not browser:
+        return []
+    try:
+        base = os.path.dirname(BR._profile_dir())
+    except Exception:
+        base = tempfile.gettempdir()
+    profile = os.path.join(base, "stock-browser-profile-%s" % site)
+    # profile 复用策略：默认沿用上次的浏览器档案（cf_clearance 通行证还在，
+    # 复访基本不用再过挑战，也少给站方「每次都是新访客」的机器味）；
+    # 一旦这轮拿不到任何链接，说明通行证已废（会永久停在「请稍候…」挑战页），
+    # 那就把这个档案删掉，下次从干净状态重来——自愈，不长期失效。
+    # 这个目录只是我们自己的临时浏览器缓存，删掉不影响用户任何数据。
+    try:
+        os.makedirs(profile, exist_ok=True)
+    except Exception:
+        profile = os.path.join(tempfile.gettempdir(), "stock-browser-profile-%s" % site)
+        os.makedirs(profile, exist_ok=True)
+    # 两站用互不重叠的端口段。实测：若只是各自「从不同起点往后找空闲端口」，
+    # 一旦 9361 被残留 Chrome 占着，Pexels 会一路找到 Pixabay 那个 9362，
+    # 两个线程抢同一个端口 → 后起的那个 Chrome 起不来调试口，_wait_cdp 超时，
+    # 表现为「某一家静默空结果」。
+    port = _free_port(BR._port() + (11 if site == "pexels" else 31), 20)
+    proc = BR._launch(browser, port, profile)
+    ws = None
+    try:
+        if not BR._wait_cdp(port, timeout=20):
+            return []
+        ws_url = ""
+        for page in BR._http_json("http://127.0.0.1:%d/json/list" % port) or []:
+            if page.get("type") == "page" and page.get("webSocketDebuggerUrl"):
+                ws_url = page["webSocketDebuggerUrl"]
+                break
+        if not ws_url:
+            return []
+        ws = _WSClient(ws_url)
+        mid = [0]
+        end_at = time.time() + deadline
+
+        def send(method: str, params: dict | None = None) -> int:
+            mid[0] += 1
+            payload = {"id": mid[0], "method": method}
+            if params:
+                payload["params"] = params
+            ws.send_text(json.dumps(payload))
+            return mid[0]
+
+        def eval_js(expr: str, wait: float = 10.0):
+            want = send("Runtime.evaluate", {
+                "expression": expr, "returnByValue": True, "awaitPromise": True})
+            stop = min(time.time() + wait, end_at)
+            while time.time() < stop:
+                try:
+                    _op, raw = ws.recv_msg()
+                except Exception:
+                    return None
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                if msg.get("id") != want:
+                    continue
+                res = msg.get("result") or {}
+                if res.get("exceptionDetails"):
+                    return None
+                return (res.get("result") or {}).get("value")
+            return None
+
+        send("Page.enable")
+        send("Runtime.enable")
+        send("Page.navigate", {"url": url})
+        # 不能固定 sleep 一次就取值：实测首次访问 Pixabay 会先落到 Cloudflare 的
+        # 「请稍候…」挑战页（约 44KB、0 个视频），几秒后挑战通过才出真正的列表页。
+        # 所以轮询「拿到链接没」，拿到后再滚动 2 次补懒加载，拿不到就继续等（有总时限）。
+        time.sleep(2.0)
+        links: list = []
+        scrolls = 0
+        diag: dict = {}
+        while time.time() < end_at:
+            raw_val = eval_js(js, wait=min(9.0, max(1.0, end_at - time.time())))
+            try:
+                cur = json.loads(raw_val or "[]")
+            except Exception:
+                cur = []
+            if not cur:
+                # 诊断：第一次拿不到就记一份页面快照（标题/地址/HTML 长度），
+                # 用来区分「还停在 Cloudflare 挑战页」和「页面结构变了导致正则失配」。
+                # 只取一次，避免把宝贵的时间预算花在诊断上。
+                if "snap" not in diag:
+                    diag["snap"] = eval_js(
+                        "JSON.stringify({t:document.title,h:location.href,"
+                        "l:document.documentElement.innerHTML.length})", wait=3.0)
+                # 挑战未过 / 首屏还没渲染：稍等再看，别把空结果当结论。
+                time.sleep(1.5)
+                continue
+            links = cur
+            if scrolls >= scroll:
+                break
+            eval_js("window.scrollTo(0,document.body.scrollHeight);"
+                    "String(document.body.scrollHeight)", wait=6.0)
+            time.sleep(scroll_wait)
+            scrolls += 1
+        if links:
+            _STOCK_FAIL.pop(site, None)
+            return [str(u) for u in links if isinstance(u, str) and u.startswith("http")]
+        _log.warning("[materials] %s 空结果 url=%s snap=%s", site, url, diag.get("snap"))
+        # 🔴 不要一次失败就删 profile。实测 Cloudflare 的 cf_clearance 通行证就存在
+        #    这个目录里，删掉等于每次都以「全新访客」重来，挑战难度反而更高 ——
+        #    打包版里 Pixabay 曾因此陷入「失败→删→更难→再失败」的死循环，
+        #    而同一个 profile 在源码环境 5.7 秒就能过。
+        #    改成连续失败 3 次才判定档案已废并重建，兼顾「保留通行证」与「自愈」。
+        _STOCK_FAIL[site] = _STOCK_FAIL.get(site, 0) + 1
+        if _STOCK_FAIL[site] >= 3:
+            _STOCK_FAIL[site] = 0
+            try:
+                import shutil
+                shutil.rmtree(profile, ignore_errors=True)
+            except Exception:
+                pass
+        return []
+    finally:
+        # _WSClient 没有 close()，靠关浏览器进程收尾（socket 随进程一起断）。
+        BR._shutdown(proc)
+
+
+def _pexels_pick(links: list) -> list:
+    """同一条视频有多档分辨率，按 id 归并后取最接近 1080p 的那档。
+
+    实测命名：12103425_2560_1440_30fps.mp4 / 13057897-hd_1920_1080_30fps.mp4，
+    所以从文件名里抠出 w/h 再挑。优先 <=1920 里最大的；全都 >1920（只有 4K）时
+    取最小的那档，避免给用户 4K 大文件。
+    🔴 还要过滤竖屏：实测搜 desert 会混进 1440_2560 的手机竖拍，讲史视频是 16:9，
+    竖屏素材贴进去只能裁掉大半，等于废片，所以只留 w > h 的横屏。
+    """
+    groups: dict = {}
+    for u in links:
+        m = re.search(r"/video-files/(\d+)/([^/]+)\.mp4", u)
+        if not m:
+            continue
+        res = re.search(r"_(\d{3,4})_(\d{3,4})_", m.group(2))
+        w = int(res.group(1)) if res else 0
+        h = int(res.group(2)) if res else 0
+        groups.setdefault(m.group(1), []).append((w, h, u))
+    out = []
+    for rows in groups.values():
+        if not any(r[0] for r in rows):
+            # 文件名里没有分辨率信息，判断不了横竖，保守放行第一条。
+            out.append(rows[0][2])
+            continue
+        land = [r for r in rows if r[0] and r[1] and r[0] > r[1]]
+        if not land:
+            continue  # 只有竖屏档，跳过
+        hd = [r for r in land if r[0] <= 1920]
+        best = max(hd, key=lambda r: r[0]) if hd else min(land, key=lambda r: r[0])
+        out.append(best[2])
+    return out
+
+
+def _pixabay_pick(links: list) -> list:
+    """Pixabay 页面只暴露 _tiny 预览档（3MB 糊图），要自己改写成高清档。
+
+    实测同一 id 的 _tiny/_small/_medium/_large 全部 HTTP 206 可下载，
+    连 2016 年的老片子也有；_medium 约 23MB、画质够用、体积不夸张，故优先 medium。
+    返回 [(高清直链, 保底 _tiny 直链)]：保底链接来自页面本身、必定存在，
+    调用方探测高清档失败时退回它，不会给用户死链。
+    这里不做网络探测——列表有上百条，逐条探测会把接口拖死。
+    """
+    groups: dict = {}
+    for u in links:
+        m = re.search(r"(https://cdn\.pixabay\.com/video/.+?)_(tiny|small|medium|large)\.mp4$", u)
+        if not m:
+            continue
+        groups.setdefault(m.group(1), {})[m.group(2)] = u
+    out = []
+    for base, variants in groups.items():
+        fallback = variants.get("tiny") or ""
+        picked = ""
+        for q in ("medium", "small", "large"):
+            if q in variants:
+                picked = variants[q]
+                break
+        out.append((picked or (base + "_medium.mp4"), fallback))
+    return out
+
+
+def _url_alive(url: str, timeout: float = 2.0) -> bool:
+    """Range 探测一次，确认直链真的能下（防 404/403 死链）。
+
+    🔴 必须放进带硬上限的线程里：urllib 的 timeout 只约束 socket 收发，
+    **不含 DNS 解析**，走代理/DNS 慢的时候一次探测能拖到 3~4 秒，
+    两个候选就是 7~8 秒，白白把「找素材」拖长。
+    超时按「可用」处理——探测不出来时宁可给高清档，也不要无谓降级成糊图。
+    """
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+        "Range": "bytes=0-64",
+    })
+    box: dict = {}
+
+    def _run() -> None:
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                box["ok"] = resp.status in (200, 206)
+        except Exception:
+            box["ok"] = False
+
+    th = threading.Thread(target=_run, daemon=True)
+    th.start()
+    th.join(timeout)
+    return bool(box.get("ok", True))
+
+
+_VIDEO_EXTS = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
+
+
+@router.post("/api/story/materials")
+def story_materials(payload: StoryMaterialsRequest) -> dict:
+    """在本机已下载/已有的视频里，按人物与标题关键词挑参考画面。
+
+    只做本机只读扫描，不联网、不下载、不改动任何文件。
+    实测：本机媒体库里 1088 条大多是测试残留的小文件，而真正能当素材的视频
+    散在 ~/Downloads 与 ~/WorkBuddy 下，所以两处都扫，并按体积过滤掉残留。
+    找不到就如实返回空列表 + 建议搜索词，由用户去下载页找——不编造素材。
+    """
+    name = (payload.name or "").strip()
+    if not name:
+        raise app.HTTPException(status_code=400, detail="请先输入人物名字")
+    episode = max(1, min(int(payload.episode or 1), 12))
+    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    draft = os.path.join(STORY_ROOT, safe, "draft_ep%s.json" % episode)
+    title, sec_titles, paras = "", [], []
+    if os.path.isfile(draft):
+        try:
+            with open(draft, encoding="utf-8") as fh:
+                d = json.load(fh) or {}
+            title = str(d.get("title") or "")
+            sec_titles = [str(x) for x in (d.get("sections") or []) if isinstance(x, str)]
+            paras = [str(x) for x in (d.get("paragraphs") or [])]
+        except Exception:
+            pass
+
+    keywords = {name}
+    keywords.update(_FIGURE_HINTS.get(name, []))
+    for token in re.split(r"[：:·，,。\s、（）()《》\[\]【】]+", title + " " + " ".join(sec_titles)):
+        if 2 <= len(token) <= 6 and re.search(r"[\u4e00-\u9fff]", token):
+            keywords.add(token)
+    limit = max(1, min(int(payload.limit or 12), 500))
+    if paras:
+        paras = paras[:limit]
+    need = sum(len(re.sub(r"\s+", "", p)) for p in paras) / 5.0
+
+    # 整集长片判定用模块级的 is_longform（见文件头）——放这里只是给下面
+    # _scan_local 一个局部别名，避免它在闭包里找不到模块级名字。
+    _is_longform = is_longform
+
+    # 🔴 本机扫描放进带时限的线程：实测本机 ~/Downloads 只有 80 个条目，
+    #    但 `ls` 5 秒都跑不完（里面有卡死的挂载点/失效外接盘），而打包后
+    #    DOWNLOAD_DIR 正是 ~/Downloads/VideoDownloader —— 直接在请求线程里扫，
+    #    整个「自动找素材」会永久卡住（实测 200 秒无响应）。
+    #    所以给本机扫描 6 秒预算，超时就用已扫到的部分（可能为空）继续联网找，
+    #    绝不因为一个坏目录把接口拖死。
+    _scan_box: dict = {}
+
+    def _scan_local() -> None:
+        seen = set()
+        cands = []
+        # ① 媒体库（下载历史）
+        # 🔴 local_only 必须 force=True 跳过缓存：scan_library 在 TTL 内直接返回旧清单，
+        #    而「下载完自动识别」恰恰要求看见刚落地的新文件 —— 用缓存就永远扫不到它。
+        #    实测重扫 84 个文件只要 0.06 秒，这点开销完全值得。
+        try:
+            items = app.library_mod.scan_library(
+                app.DOWNLOAD_DIR, force=bool(payload.local_only)) or []
+        except Exception:
+            items = []
+        for it in items:
+            if it.get("kind") not in (None, "video") or (it.get("size") or 0) < 5 * 1024 * 1024:
+                continue
+            try:
+                path = app.library_mod._resolve_safe(app.DOWNLOAD_DIR, it.get("id") or "")
+            except Exception:
+                continue
+            # 🔴 去重键统一用 str：媒体库这里拿到的是 pathlib.Path，下面 glob 分支拿到的是
+            #    str（realpath）。两者放同一个 set 里永远不相等 —— 实测同一文件被收了两遍，
+            #    「已下载到本机」里出现重复条目。
+            path_key = str(path)
+            if path_key in seen or not os.path.isfile(path):
+                continue
+            seen.add(path_key)
+            cands.append((path, (it.get("title") or it.get("name") or os.path.basename(path)), it.get("size") or 0))
+
+        # ② 本机常见视频目录（只读列出，不递归进系统目录）
+        #    顺序有讲究：~/WorkBuddy 先扫，~/Downloads 放最后。实测这台机器
+        #    ~/Downloads 只有 80 个条目却 `ls` 5 秒跑不完（失效挂载点/休眠外接盘），
+        #    放最后最多损失它自己，不会连带把已经扫到的候选一起拖没。
+        home = os.path.expanduser("~")
+        for root, patterns in (
+            (os.path.join(home, "WorkBuddy"), ("*/*.mp4", "*/*.mov", "*/*.mkv", "*/*/*.mp4", "*/*/*.mov")),
+            (os.path.join(home, "Downloads"), ("*.mp4", "*.mov", "*.mkv", "*.webm", "*.avi", "*.m4v")),
+        ):
+            if not os.path.isdir(root):
+                continue
+            # 卡过一次的目录 10 分钟内直接跳过，不然每次「找素材」都要为它白等预算。
+            if _SCAN_COOL.get(root, 0) > time.time():
+                continue
+            for pat in patterns:
+                for path in glob.glob(os.path.join(root, pat)):
+                    path = os.path.realpath(path)
+                    path_key = str(path)
+                    if path_key in seen or not os.path.isfile(path):
+                        continue
+                    try:
+                        size = os.path.getsize(path)
+                    except OSError:
+                        continue
+                    if size < 5 * 1024 * 1024:
+                        continue
+                    seen.add(path_key)
+                    cands.append((path, os.path.splitext(os.path.basename(path))[0], size))
+
+        # ③ 用户显式指定的文件夹：递归扫描其中的视频。
+        #    用户亲手选定了目录，就把它里面的视频全列出来 —— 下面评分循环用
+        #    folder_paths 让它们绕过「名字要含人物/段标题关键词」的过滤，
+        #    否则选了文件夹却只看到一两条（甚至一条都没有），等于没实现。
+        folder = (payload.folder or "").strip()
+        folder_paths = set()
+        if folder and os.path.isdir(folder):
+            _vidext = (".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v")
+            for dirpath, dirnames, filenames in os.walk(folder):
+                # 别钻进隐藏目录 / 依赖目录，避免把资源包里的示例片也扫进来
+                dirnames[:] = [d for d in dirnames if not d.startswith(".")
+                               and d not in ("node_modules", "venv", ".venv")]
+                for fn in filenames:
+                    if not fn.lower().endswith(_vidext):
+                        continue
+                    fp = os.path.realpath(os.path.join(dirpath, fn))
+                    fk = str(fp)
+                    if fk in seen or not os.path.isfile(fp):
+                        continue
+                    try:
+                        fsz = os.path.getsize(fp)
+                    except OSError:
+                        continue
+                    if fsz < 5 * 1024 * 1024:
+                        continue
+                    seen.add(fk)
+                    folder_paths.add(fk)
+                    cands.append((fp, os.path.splitext(fn)[0], fsz))
+
+        # 同一素材可能被下载过多次（每次 /api/download 建一个独立任务目录），
+        # 候选里会出现三四条一模一样的条目。按「文件名 + 大小」归并，只留最新那份。
+        _uniq: dict = {}
+        for path, label, size in cands:
+            _k = (os.path.basename(str(path)), size)
+            try:
+                _mt = os.path.getmtime(str(path))
+            except OSError:
+                _mt = 0.0
+            _prev = _uniq.get(_k)
+            if _prev is None or _mt > _prev[0]:
+                _uniq[_k] = (_mt, path, label, size)
+        cands = [(p, l, sz) for _mt, p, l, sz in _uniq.values()]
+
+        scored = []
+        _fresh_n = 0
+        for path, label, size in cands:
+            # path 可能是 pathlib.Path（媒体库 _resolve_safe 返回 PosixPath），
+            # 字符串 `in Path` 会抛 TypeError: argument of type 'PosixPath' is not iterable。
+            # 实测本机媒体库有命中候选时必触发，故统一转 str 再做包含判断。
+            path_s = str(path)
+            # 自己刚渲染出来的「…解说完成.mp4」不是画面素材，别当参考片推荐（循环套娃）
+            if "解说完成" in label or (os.sep + "output" + os.sep) in path_s:
+                continue
+            text = label + " " + os.path.basename(path_s)
+            matched = [k for k in keywords if k and k in text]
+            # 用户显式选的文件夹：里面的视频全都要，不按关键词过滤。
+            # 否则常见的「第01集.mp4 / VID_2024.mp4」名字不含人物名会被全滤掉，
+            # 用户明明选了目录却一条都看不到 —— 这正是他要的功能。
+            _in_folder = path_s in folder_paths
+            if _in_folder:
+                matched = matched or ["指定文件夹"]
+            _fresh = False
+            if not matched:
+                # 🔴 local_only 是「刚下载完刷新」用的：在线素材落地后文件名是
+                #    「空镜 · 刀剑(sword)」这种，和人物名/段标题一个词都对不上，
+                #    按原逻辑会被直接过滤 —— 用户刚点的素材反而识别不到。
+                #    这里按「最近 30 分钟内修改」把它收进来（名字匹配照旧优先）。
+                if payload.local_only and _fresh_n < 3:
+                    try:
+                        _age = time.time() - os.path.getmtime(path_s)
+                    except OSError:
+                        _age = 1e9
+                    # 10 分钟 + 最多 3 条：既让刚下载的露头，又不会把半小时前
+                    # 剪的其他片子全塞进来（实测放宽到 30 分钟时，8 个候选里
+                    # 7 个都是无关旧素材，反而把真正的目标淹掉了）。
+                    if _age > 600:
+                        continue
+                    matched = ["刚下载"]
+                    _fresh = True
+                    _fresh_n += 1
+                else:
+                    continue
+            score = len(matched) * 10 + (25 if name in text else 0)
+            if _fresh:
+                score += 40   # 刚下载的排最前面，用户一眼就看到
+            if _in_folder:
+                score += 60   # 用户亲自选的文件夹排最前，别被默认目录的候选挤下去
+            score += min(10, size // (50 * 1024 * 1024))
+            scored.append((score, matched, path, label, size))
+        scored.sort(key=lambda x: -x[0])
+
+        out = []
+        for score, matched, path, label, size in (scored[:200] if folder else scored[:30]):
+            try:
+                dur = float(app._probe_video_duration(path) or 0.0)
+            except Exception:
+                dur = 0.0
+            if dur <= 0:
+                continue
+            out.append({
+                # 🔴 必须是当前这一条的 path，不能复用上面那个循环里的 path_s：
+                #    循环结束后 path_s 停在最后一条上，会让所有候选共用同一条路径
+                #    （实测标题是「空镜 · 刀剑(sword)_t2」、path 却是另一个 webm），
+                #    前端因此出现「重复条目」、点了也打开错文件。
+                "path": str(path), "title": label, "duration": round(dur, 1),
+                "size": size, "score": score,
+                "matched": matched[:5],
+                "fits": dur >= need * 0.9,
+                # 本机文件没有标题来源，只能靠文件名 + 时长判：`P11 xxx.mp4`、
+                # 「第 3 集」、「全集」或 ≥15 分钟，都当整集长片，排到干净素材后面。
+                "longform": _is_longform(label, dur),
+                "need_seconds": round(need),
+                "from_folder": str(path) in folder_paths,
+            })
+            # 指定文件夹时全列（2026-12-14 用户「整部剧」，42 集必须一期不落），
+            # 默认目录仍只列 8 条；上限 200 防病态目录把界面撑爆。
+            if len(out) >= (200 if folder else 8):
+                break
+        # 排序：先按「是不是整集长片」再按「画面够不够」。
+        # 反过来排会把 25 分钟的 P11（fits=True）顶到最前，而 20 秒空镜
+        # （fits=False，出片会被 400 拦）沉底 —— 用户一眼看到的就是错片。
+        out.sort(key=lambda x: (x.get("longform", False), not x["fits"], -x["score"]))
+        _scan_box["cands"] = cands
+        _scan_box["out"] = out
+
+    _scan_th = threading.Thread(target=_scan_local, daemon=True)
+    _scan_th.start()
+    # 用户显式选的文件夹（常是外置盘上十几集/整部剧）要遍历+逐个 ffprobe，
+    # 4 秒不够；实测 42 集外置盘逐个 ffprobe 约 6~10 秒，给 30 秒留足余量。
+    _scan_th.join(30.0 if (payload.folder or "").strip() else 4.0)
+    if _scan_th.is_alive():
+        # 扫不完基本就是卡在某个坏目录（实测 ~/Downloads），记 10 分钟冷却，
+        # 别让后面每次点「找素材」都再等一遍。
+        _SCAN_COOL[os.path.join(os.path.expanduser("~"), "Downloads")] = time.time() + 600
+    cands = _scan_box.get("cands", []) or []
+    out = _scan_box.get("out", []) or []
+
+    # ② 本机没合适的就联网找：B 站公开搜索接口（实测可直连，HTML 搜索页有验证码，
+    #    但 x/web-interface/wbi/search/type 带 UA + Referer 能正常返回 JSON）。
+    #    🔴 2026-12-11 修正：原来搜「{name} 历史 解说」，搜出来全是别人做好的解说二创
+    #    （一口气看完/深度解读/抽象皇帝志…），拿去当参考画面自带别人的字幕与观点，
+    #    和自己的文案严重对不上。改为优先搜「空镜/4K/古迹/影视剧片段」这类干净画面，
+    #    二创候选打上 derivative 标记并默认排在最后，只在干净候选不足时才补充。
+    #    这里只列候选、不自动下载：下载走应用已有的 /api/download，用户自己挑。
+    # 二创标题特征：命中即说明这是别人已经解说/剪辑过的成品，不适合当参考画面。
+    _DERIVATIVE_WORDS = (
+        "解说", "解读", "一口气", "看完", "盘点", "深度", "抽象皇帝", "说历史",
+        "讲历史", "history", "reaction", "吐槽", "杂谈", "闲聊", "分析", "详解",
+        "rap", "电影解说", "影视解说", "三分钟", "十分钟", "万字", "大白话",
+        "王者荣耀", "台词", "配音", "填词", "混剪", "燃向", "短视频",
+    )
+    # 原始素材来源（2026-12-12，用户「素材尽量优先找没有经过二次加工的」）：
+    # Mixkit / Pexels / Pixabay 是正版空镜库，画面本身**没有二次加工** ——
+    # 不带原字幕、不带 UP 主水印、不带别人的解说配音，直接铺在旁白下最干净。
+    # 百度是聚合入口（落到 B站/爱奇艺/好看等），B站是二创高发地（整集解说、
+    # 带字幕带水印），两者只当「原始素材不够」时的补充，不能占主力坑位。
+    # 名单与配额统一放在 story_filters（ORIGINAL_SOURCES / rotate_candidates），
+    # 那里能脱离 app 单测；这里每个候选只负责打上 original 标记。
+    # 优先搜干净画面；人物关联词里挑适合当空镜的词（地点/朝代），不含"解说"。
+    _scene_hints = [k for k in _FIGURE_HINTS.get(name, []) if k]
+    queries = [
+        "%s 空镜素材" % name,
+        "%s 4K 空镜" % (name),
+    ]
+    # 关联朝代/地点/题材的空镜（如「明朝 4K 空镜」「明孝陵 空镜」），最干净。
+    for h in _scene_hints[:4]:
+        queries.append("%s 空镜" % h)
+    queries.append("%s 电视剧 片段" % name)  # 正版剧集画面，兜底
+    # 去重保序
+    _seen_q, _uniq_q = set(), []
+    for _q in queries:
+        if _q not in _seen_q:
+            _seen_q.add(_q)
+            _uniq_q.append(_q)
+    queries = _uniq_q
+
+    query = queries[0]
+    online, online_error, errors = [], "", []
+    # 相关性判定：只认人物名 + 该人物的专属关联词/地点（如 明孝陵/洪武/明朝）。
+    # 不能用「历史/皇帝/空镜/素材」这类通用词——实测会放进「毛泽东主席空镜」
+    # 「保加利亚航拍」等无关的通用素材。
+    _stop = {"历史", "解说", "王朝", "皇帝", "古代", "史记", "通史",
+             "空镜", "素材", "片段", "电视剧", "影视", "超清", "高清"}
+    strong = {name} | {k for k in _FIGURE_HINTS.get(name, []) if k not in _stop}
+
+    def _relevant(t: str) -> bool:
+        return any(k in t for k in strong if len(k) >= 2)
+
+    def _is_derivative(t: str) -> bool:
+        tl = t.lower()
+        return any(w in tl for w in _DERIVATIVE_WORDS)
+
+    # ---------- ① 百度聚合搜索（视频入口 + 移动 UA）：一次返回 B站/爱奇艺/AcFun/好看 等多网站 ----------
+    # 实测：m.baidu.com/s 与桌面 www 搜索都会触发「安全验证码」；
+    # 而 www.baidu.com/s?...&tn=baiduvideo + iPhone UA 稳定返回 90 万+字节、30+ 链接、无验证码。
+    # 百度 HTML 结构多变，只取最稳的 `"url":"..."` 与 `mu` 字段里的真实视频链接，
+    # 再用应用已有的 platforms.parse_source 识别平台；解析不到就静默跳过（降级 B 站）。
+    _official_platform_keys = {p.key for p in platforms.SUPPORTED_PLATFORMS}
+
+    def _baidu_search(q: str) -> list:
+        burl = "https://www.baidu.com/s?wd=" + urllib.parse.quote(q) + "&tn=baiduvideo"
+        breq = urllib.request.Request(burl, headers={
+            "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) "
+                          "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.0 Mobile/15E148 Safari/604.1",
+            "Accept-Language": "zh-CN,zh;q=0.9",
+        })
+        with urllib.request.urlopen(breq, timeout=10) as resp:
+            body = resp.read().decode("utf-8", "ignore")
+        if "安全验证码" in body or "wappass" in body:
+            return []
+        # 标题（h3）与链接在百度页面里是**两处独立排布**的：h3 在结果卡片头部，
+        # 真实链接在后面的 JSON 字段里。原来按数组下标 titles[idx] 配对，实测
+        # 10 个 h3 对 33 个 url 完全错位（出现过「哔哩哔哩标题 + 抖音链接」）。
+        # 改为「取该链接之前最近的一个 h3」，并在距离过远时不认（避免张冠李戴）。
+        h3_hits = []
+        for m in re.finditer(r"<h3[^>]*>(.*?)</h3>", body, re.S):
+            txt = re.sub(r"<[^>]+>", "", m.group(1)).replace("\xa0", " ")
+            txt = re.sub(r"\s+", " ", ihtml.unescape(txt)).strip()
+            if txt:
+                h3_hits.append((m.start(), txt))
+        url_hits = [(m.start(), m.group(1))
+                    for m in re.finditer(r'"(?:url|mu)":"(https?://[^"]+)"', body)]
+        results = []
+        for pos, raw in url_hits:
+            u = ihtml.unescape(raw)
+            if not u.startswith(("http://", "https://")):
+                continue
+            try:
+                _, plat = platforms.parse_source(u)
+            except Exception:
+                continue
+            if plat is None or plat.key not in _official_platform_keys:
+                continue  # 过滤掉起点中文网/百度图片等通用兜底站，只要真正的视频平台
+            title, title_pos = "", -1
+            for tpos, ttext in h3_hits:
+                if tpos >= pos:
+                    break
+                title, title_pos = ttext, tpos
+            if title_pos < 0 or pos - title_pos > 25000:
+                title = ""
+            title = re.sub(r"(百度图片|大家还在搜|相关搜索|百度搜索|扫码下载百度App)$",
+                           "", title).strip()
+            if not title or len(title) < 4:
+                title = "%s视频" % plat.name
+            results.append((u, plat, title))
+        return results
+
+    # ---------- ② Mixkit 正版免费空镜（无需 key）：JSON-LD 里直接给 name + contentUrl ----------
+    # 实测：mixkit.co/free-stock-video/<英文词>/ 页面含 {"@type":"VideoObject", "name":...,
+    # "contentUrl":"https://assets.mixkit.co/videos/<id>/<id>-720.mp4"}，直链实测 HTTP 200
+    # 且 Content-Type=video/mp4，可下载。是真正无解说、无版权风险的干净画面。
+    def _mixkit_search(q: str) -> list:
+        murl = "https://mixkit.co/free-stock-video/" + urllib.parse.quote(q) + "/"
+        mreq = urllib.request.Request(murl, headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+            "Accept-Language": "en-US,en;q=0.9",
+        })
+        with urllib.request.urlopen(mreq, timeout=10) as resp:
+            body = resp.read().decode("utf-8", "ignore")
+        results = []
+        # 按 "@type":"VideoObject" 分段（非贪婪会在嵌套 publisher 的 } 处截断，故用 split）。
+        # 每段取 name 与 contentUrl（720p）。实测每段 5 个、约 4 个能拿到直链。
+        for seg in body.split('"@type":"VideoObject"')[1:]:
+            seg = seg[:1200]
+            nm = re.search(r'"name":"([^"]+)"', seg)
+            cu = re.search(r'"contentUrl":"(https://assets\.mixkit\.co/videos/[^"]+720\.mp4)"', seg)
+            if not (nm and cu):
+                continue
+            results.append((cu.group(1), nm.group(1)))
+        return results
+
+    def _bili_search(q: str) -> list:
+        url = ("https://api.bilibili.com/x/web-interface/wbi/search/type?search_type=video&page=1&keyword="
+               + urllib.parse.quote(q))
+        req = urllib.request.Request(url, headers={
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
+            "Referer": "https://www.bilibili.com/",
+        })
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if data.get("code") != 0:
+            return []
+        return [r for r in ((data.get("data") or {}).get("result") or [])
+                if r.get("type") == "video" and r.get("bvid")]
+
+    if not out and not payload.local_only:
+        seen_url = set()
+        # ⓪ Pexels / Pixabay 免 key 空镜：要开真实浏览器，单次约 10 秒，
+        #    所以先起线程跟下面的 Mixkit/百度/B站并行跑，最后统一收集，
+        #    否则接口会被拖成「10 秒 + 10 秒」两倍等待。
+        _stock_box: dict = {}
+        _stock_threads = []
+        _stock_t0 = time.time()
+
+        def _stock_worker(site: str, word: str) -> None:
+            key = (site, word)
+            hit = _STOCK_CACHE.get(key)
+            if hit and time.time() - hit[0] < _STOCK_TTL:
+                _stock_box[site] = (word, hit[1])
+                return
+            if _STOCK_COOL.get(site, 0) > time.time():
+                _stock_box[site] = (word, [])
+                _STOCK_LAST[site] = "cool"
+                return
+            try:
+                links = _cdp_grab(_STOCK_URL[site] % urllib.parse.quote(word),
+                                  _STOCK_JS[site], site)
+                # 偶发失败基本都是 Cloudflare 挑战没在时限内通过（实测同一词
+                # 前一次 0 条、下一次 5.7 秒就 100 条）。失败时 profile 已被清掉，
+                # 所以只要预算还够就立刻用干净 profile 再试一次，别让用户等 15 分钟冷却。
+                if not links and time.time() - _stock_t0 < 7.0:
+                    links = _cdp_grab(_STOCK_URL[site] % urllib.parse.quote(word),
+                                      _STOCK_JS[site], site,
+                                      deadline=max(5.0, 12.0 - (time.time() - _stock_t0)))
+            except Exception as exc:
+                errors.append("%s:%s" % (site, str(exc)[:40]))
+                _STOCK_LAST[site] = "exc:%s" % str(exc)[:60]
+                links = []
+            if links:
+                _STOCK_CACHE[key] = (time.time(), links)
+                _STOCK_COOL.pop(site, None)
+            else:
+                _STOCK_LAST[site] = "empty(%s)" % word
+                _STOCK_COOL[site] = time.time() + _STOCK_COOL_SEC
+            # 诊断：把每个源的真实结果打进日志。之前这些异常被静默吞掉，
+            # 打包版里 Pixabay 一直拿不到东西却查不出原因（源码环境同样代码却正常）。
+            _log.warning("[materials] %s word=%s -> %d 条 %.1fs (累计 %.1fs)",
+                         site, word, len(links), time.time() - _stock_t0,
+                         time.time() - _stock_t0)
+            _stock_box[site] = (word, links)
+
+        _stock_words = list(_MIXKIT_HINTS.get(name, _MIXKIT_GENERIC) or _MIXKIT_GENERIC)
+        for _i, _site in enumerate(("pexels", "pixabay")):
+            _w = _stock_words[_i % len(_stock_words)]
+            _t = threading.Thread(target=_stock_worker, args=(_site, _w), daemon=True)
+            _t.start()
+            _stock_threads.append(_t)
+
+        # ① Mixkit 干净空镜优先：中文人物映射成英文场景词，拿到即可直接当参考画面。
+        #    每家最终由下面的「轮流取」分配 2 个坑，这里多备几个防止被噪声词筛掉。
+        #    并过滤 "Lion king / king cookies" 之类词面命中但语义无关的画面。
+        _mixkit_noise = ("cookie", "lion", "chess", "toy", "cartoon", "animation",
+                         "cake", "kid", "child", "baby", "dog", "cat ", "flower",
+                         "statue of liberty", "gallery", "photography", "boxing",
+                         "boxer", "flag ", "waving in the wind", "highway", "traffic")
+        mq = _MIXKIT_HINTS.get(name, _MIXKIT_GENERIC)
+        mixkit_n = 0
+        # 三家 HTTP 源（Mixkit / 百度 / B 站）也并行预取。
+        # 实测串行时会互相叠加：Mixkit 偶尔单次就吃掉 10 秒超时，百度 5~8 秒，
+        # B 站要跑好几个查询词，加起来能到 26 秒；并行后总耗时取最慢那家，
+        # 而且任何一家变慢/超时都不再拖累其他源。
+        _pre: dict = {}
+
+        def _prefetch_many(prefix: str, fn, args) -> None:
+            """一个源一个线程、源内按顺序跑，避免同一站点被并发打爆。"""
+            for _i, _a in enumerate(args):
+                try:
+                    _pre[(prefix, _i)] = fn(_a) or []
+                except Exception as exc:
+                    errors.append("%s:%s" % (prefix, str(exc)[:40]))
+                    _STOCK_LAST[prefix] = "exc:%s" % str(exc)[:60]
+                    _pre[(prefix, _i)] = []
+
+        # 🔴 每源只开一个线程：实测一口气起 9 个 HTTP 线程 + 2 个浏览器线程后，
+        # Cloudflare 挑战因为抢不到 CPU 全部超时，Pexels/Pixabay/百度同时归零。
+        _pre_threads = [
+            threading.Thread(target=_prefetch_many, args=("mixkit", _mixkit_search, list(mq)[:2]), daemon=True),
+            threading.Thread(target=_prefetch_many, args=("baidu", _baidu_search, queries[:2]), daemon=True),
+            threading.Thread(target=_prefetch_many, args=("bili", _bili_search, queries[:3]), daemon=True),
+        ]
+        for _t in _pre_threads:
+            _t.start()
+        # 统一等一轮：两家浏览器空镜 + 三家 HTTP 源，总时限 15 秒，慢的直接放弃。
+        _all_deadline = _stock_t0 + 12.0
+        _all_threads = _pre_threads + _stock_threads
+        # 不能用「按顺序 join(剩余时间)」：百度单次可能要 30 秒以上，一旦它先被 join，
+        # 会把整段预算吃光，后面明明 8 秒就抓完的 Pexels 反而被丢掉。
+        # 改成每 0.2 秒轮询一遍，谁先完成谁先算数，慢的到点就放弃。
+        while time.time() < _all_deadline:
+            if not any(_t.is_alive() for _t in _all_threads):
+                break
+            for _t in _all_threads:
+                _t.join(0.2)
+
+        for _qi, q in enumerate(mq):
+            if mixkit_n >= 3:
+                break
+            try:
+                for u, title in (_pre.get(("mixkit", _qi)) or []):
+                    if mixkit_n >= 3:
+                        break
+                    tl = title.lower()
+                    if any(w in tl for w in _mixkit_noise):
+                        continue
+                    if u in seen_url:
+                        continue
+                    seen_url.add(u)
+                    online.append({
+                        "title": "空镜·" + title, "author": "Mixkit",
+                        "url": u, "platform": "mixkit", "source": "mixkit",
+                        "duration": 0, "fits": True, "derivative": False,
+                        "longform": False, "original": True,
+                    })
+                    mixkit_n += 1
+            except Exception as exc:
+                errors.append("Mixkit:%s" % str(exc)[:40])
+                continue
+        # ② 百度聚合：用前 2 个干净查询词，直接拿各网站视频链接。
+        #    每源最终只留 2 个坑，所以拿够 3 个就停手——百度单次请求偶尔要 5~8 秒，
+        #    跑满查询词只会让用户多等好几秒，换不来更多展示位。
+        _baidu_n = 0
+        for _qi, q in enumerate(queries[:2]):
+            if _baidu_n >= 3:
+                break
+            baidu_rows = _pre.get(("baidu", _qi)) or []  # 失败即空，静默降级到 B 站
+            # 百度结果里夹带游戏皮肤/广告等噪声，明确屏蔽。
+            _ad_words = ("皮肤", "首发", "爆料", "手游", "游戏", "上新", "限时", "礼包", "攻略")
+            for u, plat, title in baidu_rows:
+                if u in seen_url:
+                    continue
+                if not _relevant(title) and not _relevant(u):
+                    continue
+                if _is_derivative(title):
+                    continue
+                if any(w in title for w in _ad_words):
+                    continue
+                seen_url.add(u)
+                online.append({
+                    "title": title, "author": plat.name,
+                    "url": u, "platform": plat.key, "source": "baidu",
+                    "duration": 0, "fits": True, "derivative": False,
+                    "longform": _is_longform(title), "original": False,
+                })
+                _baidu_n += 1
+                if _baidu_n >= 3:
+                    break
+        # ② B 站空镜补充（永远执行，既是来源之一，也是百度失败时的兜底）。
+        # 同样只留 2 个坑，拿够 3 个就停，不再把 8 个查询词全跑一遍。
+        _bili_n = 0
+        for _qi, q in enumerate(queries):
+            if _bili_n >= 3:
+                break
+            rows = _pre.get(("bili", _qi)) or []
+            for r0 in rows:
+                bvid = r0["bvid"]
+                u = "https://www.bilibili.com/video/" + bvid
+                if u in seen_url:
+                    continue
+                t = re.sub(r"<[^>]+>", "", str(r0.get("title") or ""))
+                if not _relevant(t):
+                    continue
+                ds = str(r0.get("duration") or "0:0").split(":")
+                try:
+                    sec = 0.0
+                    for part in ds:
+                        sec = sec * 60 + float(part)
+                except ValueError:
+                    sec = 0.0
+                seen_url.add(u)
+                online.append({
+                    "title": t, "author": str(r0.get("author") or ""),
+                    "bvid": bvid, "url": u, "platform": "bilibili", "source": "bilibili",
+                    "duration": round(sec, 1), "fits": sec >= need * 0.9,
+                    "derivative": _is_derivative(t),
+                    "longform": _is_longform(t, sec), "original": False,
+                })
+                _bili_n += 1
+                if _bili_n >= 3:
+                    break
+
+        # ③ 收 Pexels / Pixabay 并行结果：各限 2 个。
+        #    这里不再 join：上面统一等那一轮已经等过了，再等一次只会把超时预算
+        #    往后拖（实测多等 1 秒以上），没跑完的线程就让它下次再说。
+        for _site, _cap in (("pexels", 2), ("pixabay", 2)):
+            _got = _stock_box.get(_site)
+            if not _got:
+                continue
+            _word, _links = _got
+            if not _links:
+                continue
+            if _site == "pexels":
+                _picked = [(u, u) for u in _pexels_pick(_links)]
+            else:
+                _picked = _pixabay_pick(_links)
+            _n = 0
+            for _u, _fallback in _picked:
+                if _n >= _cap:
+                    break
+                if _u in seen_url:
+                    continue
+                # Pixabay 的高清档是改写出来的，探测一次；失败退回页面自带的 _tiny。
+                if _site == "pixabay" and _u != _fallback and not _url_alive(_u):
+                    _u = _fallback or ""
+                    if not _u:
+                        continue
+                if _u in seen_url:
+                    continue
+                seen_url.add(_u)
+                _cn = _WORD_CN.get(_word, "")
+                online.append({
+                    "title": "空镜 · %s" % (("%s(%s)" % (_cn, _word)) if _cn else _word),
+                    "author": "Pexels" if _site == "pexels" else "Pixabay",
+                    "url": _u, "platform": _site, "source": _site,
+                    "duration": 0, "fits": True, "derivative": False,
+                    "longform": False, "original": True,
+                })
+                _n += 1
+    # 干净画面优先，其次按时长短优先；百度候选时长未知(0)排在已知短片之后但不靠最后。
+    # 2026-12-12：长片/整集（longform）夹在 derivative 与「画面不足」之间——
+    # 它能出片，但一条整集均分给多段旁白必然错位，只能当兜底，不能排在空镜前面。
+    # 同一档内再让「无二次加工」（original）排前面：空镜库的画面是纯画面，
+    # 拿来当讲史底图不需要擦字幕、不用躲水印，成片观感最接近纪录片。
+    online.sort(key=lambda x: (x.get("derivative", False), x.get("longform", False),
+                               not x.get("original", False),
+                               not x.get("fits"), x.get("duration") or 0))
+    clean = [x for x in online if not x.get("derivative")]
+    if len(clean) >= 4:
+        online = clean
+    # 🔴 各源轮流取，最多 10 个；原始素材（空镜库）优先占坑，中文站只补位。
+    # 配额与轮转规则抽在 story_filters.rotate_candidates（可脱 app 单测），
+    # 这里只传候选列表 —— 原来这段内联代码改一次配额就得靠人肉验，改错过一次。
+    online = rotate_candidates(online, 10)
+    # 静默降级：只要还有候选，就不把内部错误暴露给用户（用户选「静默降级到B站」）。
+    if online:
+        online_error = ""
+
+    return {
+        "candidates": out,
+        "online": online,
+        "online_error": online_error,
+        "keywords": sorted(keywords)[:20],
+        "query": query,
+        "queries": queries,
+        "need_seconds": round(need),
+        "scanned": len(cands),
+    }
+
+
+@router.post("/api/story/render")
+def story_render(payload: StoryRenderRequest) -> dict:
+    """定稿出片：把审核后的文稿变成解说管线能吃的 script.json，交给现成引擎渲染。
+
+    不重写 TTS / 字幕 / 合成 —— 复用 commentary-pipeline 的 `--edit-only` 分支：
+    它跳过转写和 LLM 写稿，直接拿我们的 narration 配音、上字幕、切画面出片。
+    每个段落均分参考视频的一段画面；旁白比画面长时管线会定格最后一帧（管线既有行为）。
+
+    返回的 job_id 用现有 `GET /api/commentary/{job_id}` 轮询进度与成片路径，
+    所以进度、步骤、解说历史天然复用，不需要再建一套。
+    """
+    if not getattr(app, "COMMENTARY_ENABLED", False):
+        raise app.HTTPException(status_code=503, detail="该实例未启用解说/出片功能")
+    name = (payload.name or "").strip()
+    if not name:
+        raise app.HTTPException(status_code=400, detail="缺少人物名字，无法定位文稿")
+    video = (payload.video or "").strip()
+    # 多素材（2026-12-12）：把 video 和 videos 合起来去重，只留真实存在且格式支持的。
+    # 前端会把「已下载到本机」里所有干净素材都传上来；一条都没有时退回单条老路。
+    _ok_ext = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
+    vids: list = []
+    for _v in ([video] + list(payload.videos or [])):
+        _v = (_v or "").strip()
+        if not _v or not os.path.isfile(_v):
+            continue
+        if os.path.splitext(_v)[1].lower() not in _ok_ext:
+            continue
+        if _v not in vids:
+            vids.append(_v)
+    if not vids:
+        raise app.HTTPException(status_code=400, detail="参考视频不存在，请重新选一个本地视频文件")
+    video = vids[0]
+
+    episode = max(1, min(int(payload.episode or 1), 12))
+    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    draft = os.path.join(STORY_ROOT, safe, "draft_ep%s.json" % episode)
+    if not os.path.isfile(draft):
+        raise app.HTTPException(status_code=404, detail="找不到这一集文稿，请先创作并保存")
+    try:
+        with open(draft, encoding="utf-8") as fh:
+            data = json.load(fh) or {}
+    except Exception as e:
+        raise app.HTTPException(status_code=500, detail="读取文稿失败：%s" % e)
+    paras = [str(p).strip() for p in (data.get("paragraphs") or []) if str(p).strip()]
+    if not paras:
+        raise app.HTTPException(status_code=400, detail="文稿是空的，没有可出片的内容")
+    limit = max(0, int(payload.limit or 0))
+    if limit:
+        paras = paras[:min(limit, len(paras))]
+
+    dur = float(app._probe_video_duration(video) or 0.0)
+    if dur <= 0:
+        raise app.HTTPException(status_code=400, detail="读不到参考视频时长（ffprobe 探测失败）")
+    # 前置闸门：中文旁白实测约 5 字/秒（51 字 → 10.4s）。视频装不下就会在渲染末尾
+    # 被管线整段跳过（「超出片尾余量」），用户白等一场还拿不到片。这里提前说清楚。
+    need = sum(len(re.sub(r"\s+", "", p)) for p in paras) / 5.0
+
+    job_id = app.uuid.uuid4().hex[:12]
+    title = (data.get("title") or ("%s 第%d集" % (name, episode))).strip()
+    voice = (payload.voice or "").strip() or app.COMMENTARY_VOICE
+    work = app._commentary_root("work")
+    work.mkdir(parents=True, exist_ok=True)
+
+    secs = data.get("sections") or []
+    segments: list = []
+    reel_path = ""
+    durs: list = []
+    # 读懂画面（2026-12-13 用户要求）：先把素材读成「时间轴画面索引」，再按每句
+    # 旁白的语义挑画面。只在用户勾选时走这条路——建索引要几分钟（索引落盘缓存，
+    # 同一素材第二次出片秒级复用），不勾就保持原来的快路径。
+    vision_plan = None
+    vision_info: dict = {}
+    if payload.use_vision:
+        durs = reel_durations(paras)
+        if durs:
+            durs[-1] = durs[-1] * 1.15 + 0.5
+        # 预读任务里已经配好了就直接用（整部剧几十上百段，自己重算要十几分钟）
+        _vt = _VISION_TASKS.get((payload.vision_task or "").strip()) or {}
+        _reuse = False
+        if _vt.get("plan") and _vt.get("plan_hash") == _paras_hash(paras) and _vt.get("durs"):
+            if len(_vt.get("durs") or []) == len(paras):
+                vision_plan = [tuple(x) for x in _vt["plan"]]
+                vision_info = dict(_vt.get("plan_info") or {})
+                vision_info["reuse"] = "prepare"
+                durs = list(_vt["durs"])
+                _reuse = True
+                _log.warning("[story] 复用预读配画面：%d 段（%d 个画面点）",
+                             len(paras), len(vision_plan))
+        if not _reuse:
+            vision_plan, vision_info = _plan_by_vision(
+                vids, paras, durs, payload.vision_interval,
+                out_path=str(work / ("story-%s.vision.json" % job_id)),
+                subject=name)
+        _log.warning("[story] 读懂画面：%s", json.dumps(
+            {k: v for k, v in (vision_info or {}).items() if k != "trace"},
+            ensure_ascii=False))
+    # 多素材、读懂画面，或单条撑不满旁白 → 铺一条「素材带」。
+    # 铺完之后管线拿到的是一条长度正好等于旁白总时长的视频，按段切画面天然对齐；
+    # 单条本来就够长时不动它（省一次重编码，实测 25 分钟 1080p 要 1~2 分钟）。
+    if vision_plan or len(vids) > 1 or need > dur * 0.95:
+        if not durs:
+            durs = reel_durations(paras)
+            # 🔴 最后一段留余量：中文 TTS 实际比「5 字/秒」略慢。实测 3 段估算 31.0s、
+            #    实际配音 32.11s，按 31.0s 铺的素材带会把最后一句截掉 1.3 秒。
+            #    只给最后一段加（前面的段必须精确对齐，加余量会让画面晚切换）。
+            if durs:
+                durs[-1] = durs[-1] * 1.15 + 0.5
+        try:
+            reel_path = _build_material_reel(
+                vids, durs, str(work / ("story-%s.reel.mp4" % job_id)), plan=vision_plan)
+        except InsufficientMaterial as e:
+            # 用户要求「素材不够就找」：不直接报错打发人，而是把缺口算清楚回给前端，
+            # 由前端自动去网上找素材补上、下完再重试出片（见 web/app.js autoFillMaterials）。
+            gap = max(0.0, e.need - e.have)
+            _log.warning("[story] 素材不足：现有 %.1fs / 需要 %.1fs / 缺口 %.1fs",
+                         e.have, e.need, gap)
+            return {
+                "status": "need_material",
+                "need": round(e.need, 1),
+                "have": round(e.have, 1),
+                "gap": round(gap, 1),
+                # 空镜普遍 8~15 秒，按 10 秒估要补几条
+                "suggest": max(1, int(gap / 10.0) + 1),
+                "message": str(e),
+            }
+        except Exception as e:  # noqa: BLE001 — 拼不出来别把出片整个毁掉
+            _log.warning("[story] 素材带拼接失败，退回单条均分：%s", e)
+            reel_path = ""
+            # 🔴 2026-12-12 用户实测：点「开始出片」报「参考视频太短…请换更长的视频」，
+            #    可他明明已经下了素材。根因就是这里 —— 拼接抛了**别的**异常（不是
+            #    InsufficientMaterial），被静默吞掉后退回「单条均分」，紧接着被下面的
+            #    长度闸门拦成 400「视频太短」。用户看到的是句跟真实原因完全无关的话，
+            #    照它去换视频只会再撞一次。
+            #    素材本来就不够长时，退回单条必然失败，所以这里直接把真实原因回给前端。
+            if need > dur * 0.95:
+                return {
+                    "status": "material_error",
+                    "message": "素材拼接失败：%s" % (str(e)[:200] or "未知原因"),
+                    "need": round(need, 1), "have": round(dur, 1),
+                }
+
+    if reel_path:
+        video = reel_path
+        real = float(app._probe_video_duration(reel_path) or 0.0) or sum(durs)
+        # 拼接每段有 ±0.05s 误差，按实际总长等比归一化，保证最后一段 end == 成片总长，
+        # 否则管线末尾会「超出片尾余量」把最后几段旁白丢掉。
+        k = real / max(1e-6, sum(durs))
+        acc = 0.0
+        for i, text in enumerate(paras):
+            d = durs[i] * k
+            seg = {"start": round(acc, 3), "end": round(acc + d, 3), "narration": text}
+            if i < len(secs) and isinstance(secs[i], str) and secs[i].strip():
+                seg["note"] = secs[i].strip()
+            segments.append(seg)
+            acc += d
+        dur = real
+        _log.warning("[story] 素材带就绪：%d 段 / %d 条素材 / %.1fs -> %s",
+                     len(paras), len(vids), dur, reel_path)
+    else:
+        # 走到这里说明「单条素材本来就够长」（reel 分支没进，或拼接成功但为单条）。
+        # 🔴 2026-12-12 起不再抛 400「参考视频太短」：素材不够是「缺素材」，不是
+        #    「视频太短」—— 后者把人往「换更长的视频」上带，而真正该做的是补素材。
+        #    统一回 need_material，由前端自动找素材补上再重试（与多素材分支同一套）。
+        if need > dur * 0.95:
+            gap = max(0.0, need - dur)
+            _log.warning("[story] 单条素材不够：现有 %.1fs / 需要 %.1fs / 缺口 %.1fs",
+                         dur, need, gap)
+            return {
+                "status": "need_material",
+                "need": round(need, 1), "have": round(dur, 1), "gap": round(gap, 1),
+                "suggest": max(1, int(gap / 10.0) + 1),
+                "message": "素材总长 %.1f 秒，铺不满 %.1f 秒旁白（还差 %.1f 秒）"
+                           % (dur, need, gap),
+            }
+        step = dur / len(paras)
+        for i, text in enumerate(paras):
+            seg = {
+                "start": round(i * step, 3),
+                "end": round(dur if i == len(paras) - 1 else (i + 1) * step, 3),
+                "narration": text,
+            }
+            if i < len(secs) and isinstance(secs[i], str) and secs[i].strip():
+                seg["note"] = secs[i].strip()
+            segments.append(seg)
+    script_path = work / ("story-%s.script.json" % job_id)
+    with open(script_path, "w", encoding="utf-8") as fh:
+        json.dump({"title": title, "voice": voice, "segments": segments},
+                  fh, ensure_ascii=False, indent=2)
+
+    # 任务槽按 commentary 的约定建，前端轮询 /api/commentary/{job_id} 就能直接看到进度。
+    with app._commentary_lock:
+        app.commentary_jobs[job_id] = {
+            "status": "running", "error": "", "output_path": "", "progress": [],
+            "steps": [], "logs": [], "src_path": video, "title": title, "billing": {},
+            "story": {"name": name, "episode": episode, "paragraphs": len(paras),
+                      "script_path": str(script_path),
+                      "vision": {k: v for k, v in (vision_info or {}).items() if k != "trace"}},
+        }
+    # 原字幕羽化（2026-12-12，用户「配字幕时原字幕得羽化，参考解说模块」）：
+    # 解说模块走的是「前端面板 → feather_opt JSON → _parse_feather_opt → VDL_FEATHER_*」，
+    # 讲史没有那个面板，这里直接给同一套默认值 —— 解说模块「勾了逐段自适应」时
+    # 下发的就是 {"mode":"fade","strength":1,"dynamic":true}，讲史照抄这个口径：
+    # 擦除几何逐段探测，没原字幕的段不擦（空镜库素材本来就干净，不会被无故糊一条）。
+    # 前端要覆盖（换 mode / 手动带位置）就传 feather，走同一个解析器，不另开一套。
+    feather_opt = (payload.feather or "").strip()
+    if not feather_opt:
+        feather_opt = json.dumps({"mode": "fade", "dynamic": True})
+    app.executor.submit(
+        app._commentary_run, job_id, video, False, voice,
+        edit_only=str(script_path), title=title, feather_opt=feather_opt,
+    )
+    return {"job_id": job_id, "status": "running", "paragraphs": len(paras),
+            "video_duration": round(dur, 1), "script_path": str(script_path),
+            "vision": {k: v for k, v in (vision_info or {}).items() if k != "trace"}}
 
 
 @router.post("/api/story/draft")
@@ -371,8 +1858,21 @@ def story_polish(payload: StoryPolishRequest) -> dict:
 
 
 def _outline_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, key_points, sections: int,
-                    per_sec: int) -> str:
+                    per_sec: int, life: bool = False) -> str:
     pts = "；".join(key_points or []) or "按故事线自然展开"
+    if life:
+        # 完整一生：一次规划整个人物生平，章节是叙事单元（后面审完再决定怎么切成集）
+        return (
+            "你是严谨的历史解说总编。正在为「%s」制作一部**讲透其完整一生**的解说长稿（暂不分集）。\n"
+            "必须覆盖此人从出生到去世的主要阶段，重点事件线索：%s\n\n"
+            "请把此人一生拆成 %d 个**连续**章节，每章大约 %d 段解说（每段 45-90 字）。\n"
+            "硬性要求：\n"
+            "1. 章节按时间/因果顺序推进，从出生一路讲到去世，**不得重复同一事件**，不得在中途完结。\n"
+            "2. 每章标题要具体（如「鄱阳湖决战」「废丞相」，不要「第一部分」这种空标题）。\n"
+            "3. 每章给 3 个必须讲到的要点，**每条不超过 30 字**，要带制度、数字、人物关系这类硬信息。\n"
+            "4. 只输出 JSON，不要解释、不要代码围栏。格式：\n"
+            '{"sections":[{"no":1,"title":"...","points":["...","...","..."]}]}\n'
+        ) % (name, pts, sections, per_sec)
     return (
         "你是严谨的历史解说总编。正在为「%s」制作第 %d 集《%s》。\n"
         "本集主旨：%s\n本集必须讲到的关键事件：%s\n\n"
@@ -387,10 +1887,34 @@ def _outline_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, key_p
 
 
 def _section_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, all_titles, sec, k: int,
-                    total: int, prev_tail: str, per_sec: int) -> str:
+                    total: int, prev_tail: str, per_sec: int, life: bool = False) -> str:
     order = " → ".join(all_titles) if all_titles else ""
     pts = "；".join(sec.get("points") or [])
     tail = ("上一章结尾是：「%s」——本章开头要自然接上，不要重复上一章讲过的事。\n" % prev_tail) if prev_tail else ""
+    # 悬念开场只加在全书/全片的第 1 章（k==1），后续章节保持自然承接，不重复制造钩子。
+    hook_rule = (
+        "7. **本章是全书开篇，第 1 段必须制造悬念**：先抛一个反差极大的设问或结论把听众勾住"
+        "（例：「你敢信吗？一个放牛娃，最后竟坐上了龙椅」「谁能想到，一个到处讨饭的和尚……」），"
+        "再回到起点顺着时间线展开；禁止用「某某年，某某出生」这类平铺直叙开篇；"
+        "悬念须基于史实，不得编造，且全书只在开篇这一段用一次。\n"
+    ) if k == 1 else ""
+    if life:
+        return (
+            "你在为「%s」写一部讲透其完整一生的解说长稿（暂不分集），本稿主线：%s\n"
+            "全书章节顺序：%s\n\n"
+            "现在写第 %d/%d 章《%s》，本章必须讲到：%s\n"
+            "%s\n"
+            "硬性要求：\n"
+            "1. 写 %d 段，每段 45-90 字，口语化、可直接拿去配音。\n"
+            "2. 只写正史可考内容（如《明史》《明太祖实录》《国榷》等），不得采用演义、野史、影视剧情，"
+            "不得虚构对白与心理活动。\n"
+            "3. 要讲制度、数字、人物关系这类硬信息，不要只写「很惨」「很厉害」这种空话。\n"
+            "4. **全文必须是中文**，禁止夹带任何英文单词（实测模型会冒出 neighbors、actually 这类词），"
+            "外来词用中文表述。\n"
+            "5. **不要写「本章盘点」「本节小结」「以上就是」这类元叙述**，每一段都必须是能直接配音的正文。\n"
+            "6. 每段单独一行，不要编号、不要小标题、不要解释、不要空行。\n"
+            "%s"
+        ) % (name, ep_summary, order, k, total, sec.get("title", ""), pts, tail, per_sec, hook_rule)
     return (
         "你在为「%s」第 %d 集《%s》写解说词，本集主旨：%s\n"
         "全片章节顺序：%s\n\n"
@@ -405,7 +1929,8 @@ def _section_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, all_t
         "外来词用中文表述。\n"
         "5. **不要写「本章盘点」「本节小结」「以上就是」这类元叙述**，每一段都必须是能直接配音的正文。\n"
         "6. 每段单独一行，不要编号、不要小标题、不要解释、不要空行。\n"
-    ) % (name, ep_no, ep_title, ep_summary, order, k, total, sec.get("title", ""), pts, tail, per_sec)
+        "%s"
+    ) % (name, ep_no, ep_title, ep_summary, order, k, total, sec.get("title", ""), pts, tail, per_sec, hook_rule)
 
 
 def _sources_prompt(name: str, ep_title: str) -> str:
@@ -423,26 +1948,34 @@ def _run_full(job_id: str) -> None:
     try:
         name = job["name"]
         ep_no = job["episode"]
-        plan_raw, _ = _chat(_plan_prompt(name, job["episodes"]), max_tokens=2400, temperature=0.5)
-        plan = _extract_json(plan_raw)
-        if not isinstance(plan, dict):
-            plan = {"episodes": []}
-        eps = plan.get("episodes") or []
-        cur = None
-        for e in eps:
-            if int(e.get("no") or 0) == ep_no:
-                cur = e
-                break
-        if cur is None and eps:
-            cur = eps[min(ep_no - 1, len(eps) - 1)]
-        cur = cur or {"no": ep_no, "title": "第 %d 集" % ep_no, "summary": "按正史故事线展开", "key_points": []}
+        life = job.get("scope") == "life"
+        if life:
+            # 完整一生：不先规划分集方案，直接以「完整一生」为唯一主线
+            eps = []
+            cur = {"no": 1, "title": name + "的一生",
+                   "summary": "覆盖此人从出生到去世的主要阶段，讲透完整生平",
+                   "key_points": []}
+        else:
+            plan_raw, _ = _chat(_plan_prompt(name, job["episodes"]), max_tokens=2400, temperature=0.5)
+            plan = _extract_json(plan_raw)
+            if not isinstance(plan, dict):
+                plan = {"episodes": []}
+            eps = plan.get("episodes") or []
+            cur = None
+            for e in eps:
+                if int(e.get("no") or 0) == ep_no:
+                    cur = e
+                    break
+            if cur is None and eps:
+                cur = eps[min(ep_no - 1, len(eps) - 1)]
+            cur = cur or {"no": ep_no, "title": "第 %d 集" % ep_no, "summary": "按正史故事线展开", "key_points": []}
         job["title"] = cur.get("title", "")
         job["summary"] = cur.get("summary", "")
 
         # 大纲这一步实测会因 max_tokens 不够被截断（8 章 × 3 要点 ≈ 950 tokens，
         # 给 2000 时 finish_reason=length，JSON 断在半截）。所以：预算给足 + 失败重试一次。
         out_prompt = _outline_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
-                                     cur.get("key_points"), job["sections"], job["per_sec"])
+                                     cur.get("key_points"), job["sections"], job["per_sec"], life=life)
         out_raw, out_usage = _chat(out_prompt, max_tokens=5000, temperature=0.5)
         outline = _extract_json(out_raw)
         secs = (outline or {}).get("sections") or []
@@ -465,11 +1998,12 @@ def _run_full(job_id: str) -> None:
         job["section_titles"] = [s.get("title", "") for s in secs]
 
         prev_tail = ""
+        section_breaks = []
         for idx, sec in enumerate(secs, 1):
             job["current"] = "第 %d/%d 章《%s》" % (idx, len(secs), sec.get("title", ""))
             lines, _ = _chat(
                 _section_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
-                                job["section_titles"], sec, idx, len(secs), prev_tail, job["per_sec"]),
+                                job["section_titles"], sec, idx, len(secs), prev_tail, job["per_sec"], life=life),
                 max_tokens=max(4000, job["per_sec"] * 220),
                 temperature=0.8,
             )
@@ -477,14 +2011,18 @@ def _run_full(job_id: str) -> None:
             if not ps:  # 空返回（思考 token 吃满）→ 重试一次
                 lines, _ = _chat(
                     _section_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
-                                    job["section_titles"], sec, idx, len(secs), prev_tail, job["per_sec"]),
+                                    job["section_titles"], sec, idx, len(secs), prev_tail, job["per_sec"], life=life),
                     max_tokens=max(5000, job["per_sec"] * 260),
                     temperature=0.8,
                 )
                 ps, _ = _split_draft(lines)
+            seg_start = len(job["paragraphs"])
             if ps:
                 job["paragraphs"].extend(ps)
                 prev_tail = " ".join(ps[-2:])
+            section_breaks.append({"no": idx, "title": sec.get("title", ""),
+                                   "start": seg_start, "end": len(job["paragraphs"])})
+            job["section_breaks"] = section_breaks
             job["done"] = idx
             job["words"] = sum(len(p) for p in job["paragraphs"])
 
@@ -497,9 +2035,11 @@ def _run_full(job_id: str) -> None:
             "summary": cur.get("summary", ""), "plan": eps,
             "paragraphs": job["paragraphs"], "sources": job["sources"],
             "words": job["words"], "sections": job.get("section_titles"),
+            "section_breaks": section_breaks,
+            "scope": "life" if life else "episode",
             "elapsed_ms": int((time.time() - t0) * 1000),
         }
-        job["saved_path"] = _save(name, payload)
+        job["saved_path"] = _save_full(name, payload) if life else _save(name, payload)
         job["status"] = "done"
         job["elapsed_ms"] = payload["elapsed_ms"]
     except Exception as exc:  # noqa: BLE001
@@ -521,15 +2061,18 @@ def story_full_start(payload: StoryFullRequest) -> dict:
     for k in [k for k, v in STORY_JOBS.items() if now - (v.get("started") or now) > 7200]:
         STORY_JOBS.pop(k, None)
 
+    scope = payload.scope if payload.scope in ("episode", "life") else "episode"
+    sec_cap = 40 if scope == "life" else 14   # 完整一生允许更多章节
     job_id = app.uuid.uuid4().hex[:12]
     STORY_JOBS[job_id] = {
-        "status": "running", "name": name,
+        "status": "running", "name": name, "scope": scope,
         "episode": max(1, min(int(payload.episode or 1), 12)),
         "episodes": max(1, min(int(payload.episodes or 3), 8)),
-        "sections": max(2, min(int(payload.sections or 8), 14)),
+        "sections": max(2, min(int(payload.sections or (30 if scope == "life" else 8)), sec_cap)),
         "per_sec": max(8, min(int(payload.paragraphs_per_section or 25), 40)),
         "done": 0, "total": 0, "current": "规划章节…",
         "paragraphs": [], "sources": [], "title": "", "summary": "",
+        "section_titles": [], "section_breaks": [],
         "words": 0, "error": "", "saved_path": "", "started": now,
     }
     app.executor.submit(_run_full, job_id)
@@ -543,9 +2086,295 @@ def story_full_status(job_id: str) -> dict:
         raise app.HTTPException(status_code=404, detail="任务不存在或已过期")
     return {
         "status": job["status"], "name": job["name"], "episode": job["episode"],
+        "scope": job.get("scope", "episode"),
         "title": job.get("title", ""), "done": job["done"], "total": job["total"],
         "current": job.get("current", ""), "section_titles": job.get("section_titles") or [],
+        "section_breaks": job.get("section_breaks") or [],
         "paragraphs": job["paragraphs"], "sources": job["sources"], "words": job.get("words", 0),
         "error": job.get("error", ""), "saved_path": job.get("saved_path", ""),
         "elapsed_ms": job.get("elapsed_ms") or int((time.time() - (job.get("started") or time.time())) * 1000),
     }
+
+
+def _split_chapters(n_ch: int, n_ep: int, mode: str, cuts) -> list[list[int]]:
+    """把 n_ch 个章节分成 n_ep 组，返回每组的章节号列表（章节号从 1 开始）。
+    even：按章节尽量均分（余数摊到前面几集）；manual：按 cuts（每集结束的章节号）切。
+    """
+    n_ep = max(1, min(int(n_ep or 1), n_ch))
+    groups: list[list[int]] = []
+    if mode == "manual" and cuts:
+        prev = 0
+        for c in cuts:
+            c = int(c or 0)
+            if prev < c <= n_ch:
+                groups.append(list(range(prev + 1, c + 1)))
+                prev = c
+        if prev < n_ch:
+            groups.append(list(range(prev + 1, n_ch + 1)))
+    if not groups:
+        base, rem = divmod(n_ch, n_ep)
+        start = 1
+        for i in range(n_ep):
+            cnt = base + (1 if i < rem else 0)
+            if cnt <= 0:
+                continue
+            groups.append(list(range(start, start + cnt)))
+            start += cnt
+    return groups
+
+
+@router.post("/api/story/split")
+def story_split(payload: StorySplitRequest) -> dict:
+    """审完整本大稿后决定分集：按章节边界切成 N 集，各写 draft_ep<N>.json。
+
+    章节是叙事单元、集是审核后才决定的打包容器——按章节边界切，绝不把一章切两半。
+    前端把审核后的最新段落 + 章节区间一起提交，保证「改过的字」进入分集结果。
+    """
+    name = (payload.name or "").strip()
+    if not name:
+        raise app.HTTPException(status_code=400, detail="缺少人物名字，无法定位文稿目录")
+    paras = [(p or "").strip() for p in (payload.paragraphs or [])]
+    paras = [p for p in paras if p]
+    if not paras:
+        raise app.HTTPException(status_code=400, detail="没有可分的正文，请先完成创作与审核")
+    breaks = [b for b in (payload.section_breaks or []) if isinstance(b, dict)]
+    breaks = sorted(breaks, key=lambda b: int(b.get("no") or 0))
+    if not breaks:
+        raise app.HTTPException(status_code=400, detail="缺少章节边界信息，无法按故事分集")
+
+    # 审核时用户可能删/加了段落 → 原章节区间（段落下标）会失效。
+    # 直接按旧下标切会串位、甚至把正文切丢，这里按比例重算一遍，保证正文守恒。
+    total_now = len(paras)
+    total_orig = int((breaks[-1] or {}).get("end") or total_now)
+    if total_orig > 0 and total_orig != total_now:
+        k = float(total_now) / float(total_orig)
+        prev_end = 0
+        for b in breaks:
+            s0 = max(prev_end, int(round(int(b.get("start") or 0) * k)))
+            e0 = max(s0, int(round(int(b.get("end") or 0) * k)))
+            b["start"], b["end"] = min(s0, total_now), min(e0, total_now)
+            prev_end = b["end"]
+
+    groups = _split_chapters(len(breaks), payload.episodes, payload.mode, payload.cuts)
+    if not groups:
+        raise app.HTTPException(status_code=400, detail="分集失败：章节数不足")
+
+    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    d = os.path.join(STORY_ROOT, safe)
+    os.makedirs(d, exist_ok=True)
+    title = (payload.title or "").strip() or (name + "的一生")
+    results = []
+    for i, g in enumerate(groups, 1):
+        first, last = g[0], g[-1]
+        b0 = next((b for b in breaks if int(b.get("no") or 0) == first), None)
+        b1 = next((b for b in breaks if int(b.get("no") or 0) == last), None)
+        s = max(0, int((b0 or {}).get("start") or 0))
+        e = min(len(paras), int((b1 or {}).get("end") or len(paras)))
+        e = max(s, e)
+        ep_paras = paras[s:e]
+        if not ep_paras:
+            continue
+        ep_titles = [str((b or {}).get("title") or "") for b in breaks
+                     if first <= int((b or {}).get("no") or 0) <= last]
+        payload_ep = {
+            "name": name, "episode": i,
+            "title": ("%s·第%d集" % (title, i)) if len(groups) > 1 else title,
+            "summary": "；".join([t for t in ep_titles if t][:3]),
+            "plan": [], "paragraphs": ep_paras, "sources": payload.sources or [],
+            "words": sum(len(re.sub(r"\s+", "", p)) for p in ep_paras),
+            "sections": ep_titles,
+            "section_range": [first, last],
+            "elapsed_ms": 0,
+        }
+        path = os.path.join(d, "draft_ep%s.json" % i)
+        # 🔴 分集会覆盖同名的旧集文件（用户可能已经手改过）——先留一份带时间戳的备份。
+        if os.path.isfile(path):
+            try:
+                bak = path + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
+                with open(path, "rb") as src, open(bak, "wb") as dst:
+                    dst.write(src.read())
+            except Exception:  # noqa: BLE001
+                pass
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(payload_ep, fh, ensure_ascii=False, indent=2)
+        results.append({"episode": i, "title": payload_ep["title"],
+                        "chapters": [first, last], "paragraphs": len(ep_paras),
+                        "words": payload_ep["words"], "path": path})
+    return {"name": name, "total_episodes": len(results), "episodes": results,
+            "saved_dir": d}
+
+
+# --------------------------------------------------------------------------- #
+# 读懂画面：预读任务（勾了「读懂画面」时先跑这个，进度可见；索引落盘缓存）
+# --------------------------------------------------------------------------- #
+_VISION_TASKS: dict = {}
+_VISION_LOCK = threading.Lock()
+
+
+class StoryVisionPrepareRequest(BaseModel):
+    """把选中的素材读成「时间轴画面索引」（落盘缓存，出片时秒级复用）。"""
+    videos: list[str] = []
+    interval: float = 0.0     # 0 = 默认 12 秒；8 = 细读更准更慢；20 = 粗读更快
+    force: bool = False       # True = 忽略缓存重读
+    # 2026-12-14 整部剧：42 集读一遍要十几分钟，不能等出片请求里同步算
+    # 「按内容配画面」（450 段要几十次模型调用，实测 10 分钟起步）。
+    # 传了段落（或给了 name/episode 让后端自己读文稿）就在这里一起算完，
+    # 出片接口凭 vision_task 直接取用 → 点「开始出片」秒提交。
+    # 🔴 优先用 name+episode 从磁盘读稿：出片读的也是这份文件，正文天然一致；
+    #    用前端传来的段落一旦用户刚改完没保存，指纹对不上，白算一遍。
+    paragraphs: list[str] = []
+    name: str = ""
+    episode: int = 1
+    limit: int = 0
+    subject: str = ""
+
+
+def _vision_videos(payload) -> list:
+    ok_ext = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
+    out: list = []
+    for v in (payload.videos or []):
+        v = (v or "").strip()
+        if not v or not os.path.isfile(v):
+            continue
+        if os.path.splitext(v)[1].lower() not in ok_ext:
+            continue
+        if v not in out:
+            out.append(v)
+    return out
+
+
+def _paras_hash(paras: list) -> str:
+    """段落指纹：出片时用来确认「预读算好的配画面」对的就是这份正文。"""
+    import hashlib
+    h = hashlib.sha1()
+    for p in paras or []:
+        h.update(str(p).encode("utf-8"))
+        h.update(b"\x00")
+    return h.hexdigest()[:16]
+
+
+def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
+                        max_frames: int = 0, paras: list | None = None,
+                        subject: str = "") -> None:
+    task = _VISION_TASKS.get(tid) or {}
+    _paras = [str(p).strip() for p in (paras or []) if str(p).strip()]
+
+    def _cb(i, n, title):
+        task["done"] = i
+        task["total"] = max(int(n or 0), task.get("total") or 0)
+        task["current"] = title or ""
+
+    try:
+        import story_vision as sv
+        indexes = sv.ensure_indexes(vids, app.FFMPEG_BIN, _ffprobe_bin(),
+                                    interval=iv, max_frames=max_frames,
+                                    force=force, progress=_cb)
+        task["frames"] = sum(len((x or {}).get("frames") or []) for x in indexes.values())
+        task["model"] = next((str((x or {}).get("model") or "") for x in indexes.values()
+                              if (x or {}).get("model")), "")
+        task["done"] = len(indexes)
+        # 🔴 还要配画面时必须保持 running：实测前端一见 done 就立刻出片，
+        #    此时 plan 还没算完 → 出片请求自己重算十几分钟（这正是要避免的卡顿）。
+        task["status"] = "failed" if not indexes else ("running" if _paras else "done")
+        if not indexes:
+            task["error"] = "视觉模型未配置，或所有端点的调用都失败了"
+            return
+        # 顺手把「按内容配画面」算好：整部剧 450 段要几十次模型调用，
+        # 放在出片请求里同步算会把请求挂十几分钟（前端会等成假死）。
+        if _paras:
+            task["stage"] = "plan"
+            task["current"] = "按内容给 %d 段旁白配画面…" % len(_paras)
+            durs = reel_durations(_paras)
+            if durs:
+                durs[-1] = durs[-1] * 1.15 + 0.5
+            out = ""
+            try:
+                work = app._commentary_root("work")
+                work.mkdir(parents=True, exist_ok=True)
+                out = str(work / ("story-vision-%s.vision.json" % tid))
+            except Exception:  # noqa: BLE001
+                out = ""
+            plan, info = _plan_by_vision(vids, _paras, durs, iv,
+                                         out_path=out, subject=subject)
+            task["durs"] = durs
+            task["plan"] = [list(x) for x in (plan or [])]
+            task["plan_info"] = {k: v for k, v in (info or {}).items() if k != "trace"}
+            task["plan_hash"] = _paras_hash(_paras)
+            task["plan_ok"] = bool(plan)
+            task["plan_reason"] = "" if plan else str((info or {}).get("reason") or "")
+            task["status"] = "done"
+            task["current"] = ("配画面完成：%d 段" % len(_paras) if plan
+                               else "没配上画面，将按顺序均分")
+    except Exception as e:  # noqa: BLE001
+        task["status"] = "failed"
+        task["error"] = str(e)[:300]
+    finally:
+        task["elapsed_ms"] = int((time.time() - (task.get("started") or time.time())) * 1000)
+
+
+@router.post("/api/story/vision/prepare")
+def story_vision_prepare(payload: StoryVisionPrepareRequest) -> dict:
+    """预读素材画面（顺便按内容配好画面）。全部命中缓存时线程秒回 done，不卡请求。"""
+    vids = _vision_videos(payload)
+    if not vids:
+        raise app.HTTPException(status_code=400, detail="没有可读的本地视频")
+    try:
+        import story_vision as sv
+    except Exception as e:  # noqa: BLE001
+        raise app.HTTPException(status_code=503, detail="画面理解模块不可用：%s" % e)
+    iv = max(6.0, min(30.0, float(payload.interval or sv.DEFAULT_INTERVAL)))
+    paras = [str(p).strip() for p in (payload.paragraphs or []) if str(p).strip()]
+    # 没直接给段落时按「名字+集数」从磁盘读——和 story_render 读的是同一份文件，
+    # 这样预读算出的配画面一定能被出片复用（指纹一致）。
+    if not paras and (payload.name or "").strip():
+        _safe = re.sub(r"[\\/:*?\"<>|]", "_", payload.name.strip()).strip() or "未命名"
+        _ep = max(1, min(int(payload.episode or 1), 12))
+        _p = os.path.join(STORY_ROOT, _safe, "draft_ep%s.json" % _ep)
+        if os.path.isfile(_p):
+            try:
+                with open(_p, encoding="utf-8") as fh:
+                    paras = [str(x).strip() for x in ((json.load(fh) or {}).get("paragraphs") or [])
+                             if str(x).strip()]
+            except Exception:  # noqa: BLE001
+                paras = []
+    lim = max(0, int(payload.limit or 0))
+    if lim:
+        paras = paras[:lim]
+    # 与出片接口同源：帧预算既按集数摊、也按旁白段数自适应（12 段就只读 240 帧）
+    _iv, mf = sv.index_budget(len(vids), iv)
+    tid = app.uuid.uuid4().hex[:12]
+    task = {
+        "status": "running",
+        "total": len(vids), "done": 0, "current": "", "model": "", "frames": 0,
+        "interval": iv, "max_frames": mf, "cached": 0, "error": "",
+        "stage": "index", "sentences": len(paras),
+        "started": time.time(), "elapsed_ms": 0,
+    }
+    with _VISION_LOCK:
+        _VISION_TASKS[tid] = task
+    threading.Thread(target=_run_vision_prepare,
+                     args=(tid, vids, iv, bool(payload.force), mf, paras,
+                           (payload.subject or "").strip()),
+                     daemon=True).start()
+    est = 0
+    try:
+        durs = [float(app._probe_video_duration(v) or 0.0) for v in vids]
+        est = int(sv.estimate_prepare_seconds(durs, iv, mf, len(paras)))
+    except Exception:  # noqa: BLE001
+        est = 0
+    return {"task_id": tid, "status": task["status"], "total": len(vids),
+            "cached": 0, "frames": 0, "interval": iv, "max_frames": mf,
+            "estimate_seconds": est}
+
+
+@router.get("/api/story/vision/prepare/{tid}")
+def story_vision_prepare_status(tid: str) -> dict:
+    task = _VISION_TASKS.get(tid)
+    if not task:
+        raise app.HTTPException(status_code=404, detail="任务不存在或已过期")
+    out = dict(task)
+    # 配画面计划本身有几百项，轮询接口没必要每 2.5 秒回传一遍（出片直接从内存取）
+    out.pop("plan", None)
+    out.pop("durs", None)
+    out["elapsed_ms"] = int((time.time() - (task.get("started") or time.time())) * 1000)
+    return out
