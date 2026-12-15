@@ -31083,10 +31083,46 @@ el.dwVidPlayer.hidden = true;
                : { 'Content-Type': 'application/json' };
     }
 
-    // WKWebView 对页面加载后的 POST 偶发直接拦截（"Load failed" / "Failed to fetch"），
-    // 请求压根没发出去；读画面/出片这两处第一次点最容易撞上。这里只对「网络层失败」
-    // 自动重试 3 次 + 指数退避（500/1000/2000ms），HTTP 业务错误照原样返回交给调用方。
+    // 🔴 2026-12-15 根治：WKWebView 对讲史 POST 是**稳定拦截**，不是偶发抖动——
+    // curl 直打后端 0.02s 正常返回，fetch 却报 "Load failed"、连发 4 次都出不去；
+    // 9 月已验证唯一根治办法=原生 bridge（Python urllib 直连本机后端，不经 WebKit）。
+    // 桌面版优先走 pywebview 的 story_post；bridge 不可用/自身失败才回退原 fetch 重试。
+    // 出片/读画面/分集/润色 4 处共用本函数，改这里即全覆盖，调用方零改动。
     function storyFetchRetry(url, init, onRetry) {
+      var api = window.pywebview && window.pywebview.api;
+      if (api && typeof api.story_post === 'function') {
+        var token = '';
+        try { token = localStorage.getItem('vdl_auth_token') || sessionStorage.getItem('vdl_auth_token') || ''; } catch (_) {}
+        var body = (init && init.body) ? String(init.body) : '';
+        try {
+          return api.story_post(url, body, token).then(function (res) {
+            // status 是数字 = bridge 真拿到了 HTTP 响应（业务 4xx/5xx 也在其中：
+            // ok=false、body 带 detail，交给调用方照原样显示真实业务错误）。
+            if (res && typeof res.status === 'number' && res.status > 0) {
+              var parsed = res.body || {};
+              // 保持 fetch Response 形状，4 处 .then(r => r.json()/r.ok) 无需改；
+              // 额外带 .d 兼容「分集」那处直接取 res.d 的写法。
+              return {
+                ok: !!res.ok,
+                d: parsed,
+                json: function () { return Promise.resolve(parsed); }
+              };
+            }
+            // status=0（bridge 自身失败，如本机后端暂时不可达）→ 回退 fetch 双保险
+            return storyFetchRetryFallback(url, init, onRetry);
+          }).catch(function () {
+            return storyFetchRetryFallback(url, init, onRetry);
+          });
+        } catch (_) {
+          // bridge 同步抛错（服务未就绪等）→ 回退
+          return storyFetchRetryFallback(url, init, onRetry);
+        }
+      }
+      // 纯浏览器 / bridge 不可用 → 原 fetch 重试兜底（行为不变）
+      return storyFetchRetryFallback(url, init, onRetry);
+    }
+
+    function storyFetchRetryFallback(url, init, onRetry) {
       var delays = [500, 1000, 2000];
       function isNet(e) {
         var m = (e && (e.message || e.toString())) || '';

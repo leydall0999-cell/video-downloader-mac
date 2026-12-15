@@ -2358,6 +2358,54 @@ class VdlApi:
         except Exception as e:
             return {"ok": False, "error": "查询更新状态失败：%s" % e}
 
+    def story_post(self, path: str, body: str, token: str = None) -> dict:
+        """原生 bridge：Python 端直连本机后端发讲史 POST（不经 WKWebView fetch）。
+
+        背景（2026-12-15 实测）：讲史「出片/读画面/分集/润色」4 处 POST 在
+        WKWebView 里被**稳定拦截**（fetch 报 Load failed，请求压根没发出去），
+        前端重试 3 次全灭。后端本身正常（curl 0.02s 返回业务校验）。9 月已验证
+        唯一根治办法=走原生 bridge（Python urllib 直连本机），WebKit 拦截无效。
+        照搬 trigger_update 范式，path 仅放行 /api/story/ 前缀，防误用。
+
+        返回 {"ok": bool, "status": int, "body": <解析后的 json>, "error"?: str}：
+        - ok 对齐 fetch Response.ok（2xx 为真）；
+        - body 供前端 r.json() 用；业务 4xx/5xx 也带响应体（含 detail）回去；
+        - 网络异常返回 ok=False + error，前端据此回退原 fetch 重试兜底。
+        """
+        try:
+            import json as _json
+            import urllib.error as _urllib_error
+            import urllib.request as _urllib
+            if not str(path).startswith("/api/story/"):
+                return {"ok": False, "status": 0, "error": "非法 path：%s" % path, "body": {}}
+            url = f"http://{HOST}:{PORT}{path}"
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = "Bearer " + str(token)
+            req = _urllib.Request(
+                url,
+                data=str(body or "").encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            status = 0
+            try:
+                with _urllib.urlopen(req, timeout=600) as resp:
+                    raw = resp.read().decode("utf-8", "replace")
+                    status = resp.getcode()
+            except _urllib_error.HTTPError as he:
+                # 业务错误（4xx/5xx）也要把 body 带回去，与 fetch 行为一致：
+                # 前端靠 r.json() 读 detail 显示「参考视频不存在」等真实原因。
+                raw = he.read().decode("utf-8", "replace")
+                status = he.code
+            try:
+                parsed = _json.loads(raw) if raw else {}
+            except Exception:
+                parsed = {"detail": raw[:500]}
+            return {"ok": 200 <= status < 300, "status": status, "body": parsed}
+        except Exception as e:
+            return {"ok": False, "status": 0, "error": "story_post bridge 失败：%s" % e, "body": {}}
+
 def _handle_exit(*_args) -> None:
     os._exit(0)
 
