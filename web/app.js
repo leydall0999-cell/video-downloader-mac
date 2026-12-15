@@ -16901,8 +16901,8 @@ el.dwVidPlayer.hidden = true;
       const subH = (txt.offsetHeight || (contentH * COM_SUB_EM_RATIO * size)) / contentH;
       let yBottom = COM_SUB_BASE_MARGIN;                 // 文字底边距画面底（比例）
       if (comFeather.found || comFeather.manual) {
-        // 字幕中心对齐「收窄后」的羽化带中心（默认 dh=-0.015，带顶不变、底部上移 dh/2），
-        // 与管线 _seg_cmd_narration 用收窄后 feather 带定位字幕同口径。
+        // 字幕中心对齐「加成后」的羽化带中心（默认 dh=+7px/画高，带顶不变、底部+dh），
+        // 与管线 _seg_cmd_narration 用收紧后 feather 带定位字幕同口径。
         const _feDh = comFeatherDh();
         yBottom = 1 - (comFeather.bandY + (comFeather.bandH + _feDh) / 2) - subH / 2;
         yBottom = Math.max(yBottom, COM_SUB_BASE_MARGIN);
@@ -17029,16 +17029,25 @@ el.dwVidPlayer.hidden = true;
   // ⚠️ 任何"早退"都必须发生在 comFeatherSync() **之后**：它是范围框唯一的定位入口，
   //    早退挪到它前面 = 关掉模拟就看不到框（正是第 2 轮那个 bug 的形态）。
   const COM_FEATHER_DEFAULT = { bandY: 0.86, bandH: 0.05 };
-  // 🔴 2026-12-10 用户「羽化带还要再小 / 下方再往下探一点」两轮定案：默认收窄 1.2% 画高。
-  //    1.5% 时带底 969 < 原字幕底 972 露 3px 残字；收到 1.2% 带底 973 刚好盖住。
-  //    与管线 edit_ffmpeg.py::_feather_tune 的 dh 默认 -0.012 同值，否则预览与成片漂移。
-  //    后端 feather-detect 返回的带是未收窄口径（PYZ 打包，84px），前端统一在这里减。
+  // 🔴 2026-12-15 解说羽化收紧后，默认值由「收窄 1.2%」改为「贴合管线成片」。
+  //    管线解说链路（edit_ffmpeg.py）：探测带 → _extend_to_bottom 带底+7px
+  //    （VDL_FEATHER_SNAP_PX//2，固定像素）→ _feather_tune 默认 dh=0，不再收窄。
+  //    旧默认 -0.012（≈-13px@1080p）会让预览带比成片小约 20px —— 预览框与成片漂移。
+  //    管线收紧是「固定 7px」，换占画面高比例须按视频真实画高算：7/videoHeight。
+  //    横屏=源画高、竖屏 canvas=854，都从 el.comPreview.videoHeight 取，横竖屏都对齐。
+  //    后端 feather-detect 返回的是「未收紧的探测带」，前端在这里补上同样的 +7px。
   //    用户面板显式勾「手动微调补救」并填 dh 时，comFeather.tune 分支即用其覆盖本默认值。
-  const COM_FEATHER_DEFAULT_DH = -0.012;
-  /** 探测带的「默认收窄后」高度（占画面高比例）：带顶不变、只减底部。
-   *  未手动微调时用本值；手动微调（comFeather.tune）时用 comFeather.dh 覆盖。
-   *  字幕居中按收窄后的带中心对齐，与管线 _seg_cmd_narration 同口径。 */
-  const comFeatherDh = () => (comFeather.tune ? comFeather.dh : COM_FEATHER_DEFAULT_DH);
+  /** 探测带的「默认贴合管线成片」加成（占画面高比例）：带顶不变、只加底部。
+   *  未手动微调时 = 7px/画高（对齐管线 _extend_to_bottom 的固定 +7px）；
+   *  手动微调（comFeather.tune）时用 comFeather.dh 覆盖。
+   *  字幕居中按加成后的带中心对齐，与管线 _seg_cmd_narration 同口径。 */
+  const COM_FEATHER_SNAP_PX = 7;   // 与管线 VDL_FEATHER_SNAP_PX(14)//2 同值
+  const comFeatherDh = () => {
+    if (comFeather.tune) return comFeather.dh;
+    const vh = (el.comPreview && el.comPreview.videoHeight) || 0;
+    // 视频未就绪时按 1080p 估；就绪后按真实画高，对齐管线固定 7px。
+    return COM_FEATHER_SNAP_PX / (vh > 0 ? vh : 1080);
+  };
   /** 擦除模拟预览的**默认值**（true＝默认就在带内画出所选擦除方式的近似效果）。
    *  运行期真值在 comFeather.sim，由卡片里的「预览擦除效果」勾选框控制，可随时关掉。
    *  ⚠️ 2026-09-18 **三轮**反馈的最终口径（别再改回去）：
@@ -17104,8 +17113,9 @@ el.dwVidPlayer.hidden = true;
       if (at) { y = at.y; h = at.h; }
     }
     if (comFeather.dynamic) {
-      // 默认收窄 1.5% 画高（comFeatherDh：未手动微调时=-0.015，微调时用用户 dh 覆盖）；
-      // dy 仅在勾了微调补救时生效。与管线 _apply_feather_tune 同一口径。
+      // 默认 dh=+7px/画高（comFeatherDh：对齐管线 _extend_to_bottom 带底贴合字幕，
+      // 未手动微调时按真实画高算，微调时用用户 dh 覆盖）；
+      // dy 仅在勾了微调补救时生效。与管线解说收紧链路同一口径。
       if (comFeather.tune) y = Math.max(0, Math.min(0.98, y + comFeather.dy));
       h = Math.max(0.005, Math.min(0.4, h + comFeatherDh()));
     }
