@@ -569,6 +569,9 @@ echo "   ℹ️  PyInstaller $([ -x "$VENV/bin/pyinstaller" ] && "$VENV/bin/pyin
   --hidden-import tts_guard \
   --hidden-import platforms \
   --hidden-import tasks \
+  --hidden-import reel_builder \
+  --hidden-import story_vision \
+  --hidden-import story_asr \
   --hidden-import yt_dlp_plugins \
   --hidden-import yt_dlp_plugins.extractor \
   --hidden-import yt_dlp_plugins.extractor.chrqj \

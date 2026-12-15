@@ -106,6 +106,61 @@ def plan_segments(src_durs: list, durs: list) -> list:
     return plan
 
 
+def top_up_plan(plan: list, src_durs: list, need_total: float) -> list:
+    """语义计划没铺满旁白时，用素材池里**尚未用过**的素材把缺口接着铺满。
+
+    2026-12-14 用户明确要求：「相近的、差的画面也可以补上去」，不要再因为
+    语义计划少铺几十秒就报「素材不够」拦住出片。做法是：先记下语义计划
+    已经占用了每条素材的哪些时间段，再从没被占用的部分顺序取，直到铺满。
+
+    - 优先用别的素材（整部剧 42 集，语义计划往往只点了 1~2 集，剩下的全能用）；
+    - 同一条素材内部没用过的后半段也能用；
+    - 只有素材池**真的一寸不剩**时，才返回原 plan 让上层报真缺口。
+    """
+    have = sum(float(x[2]) for x in plan)
+    gap = float(need_total) - have
+    if gap <= 2.0:
+        return plan
+    # 每条素材已被语义计划占用的区间
+    used: dict = {}
+    for idx, start, take in plan:
+        i = int(idx)
+        s, e = float(start), float(start) + float(take)
+        used.setdefault(i, []).append((s, e))
+    extra = []
+    for i, total in enumerate(src_durs):
+        if gap <= 0.05:
+            break
+        total = float(total)
+        if total <= 0.5:
+            continue
+        spans = sorted(used.get(i, []))
+        cursor = 0.0
+        # 找这条素材里没被占用的空档
+        for s, e in spans:
+            if s - cursor > 0.5 and gap > 0.05:
+                take = min(s - cursor, gap)
+                extra.append((i, round(cursor, 3), round(take, 3)))
+                gap -= take
+            cursor = max(cursor, e)
+        if cursor < total - 0.5 and gap > 0.05:
+            take = min(total - cursor, gap)
+            extra.append((i, round(cursor, 3), round(take, 3)))
+            gap -= take
+    return list(plan) + extra
+
+
+def _log_plan_topup(plan: list, before: float, need: float) -> None:
+    """把「相近素材补缺口」记进后端日志，便于用户核对用的哪条素材。"""
+    try:
+        import logging
+        logging.getLogger("reel_builder").warning(
+            "[reel] 语义画面没铺满，已用相近/未用素材补满：%.1fs → %.1fs（需 %.1fs），片段 %d",
+            before, sum(float(x[2]) for x in plan), need, len(plan))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def _run(cmd, timeout=1800):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
 
@@ -139,8 +194,16 @@ def build_material_reel(videos: list, durs: list, out_path: str,
     else:
         total = sum(float(x[2]) for x in plan)
         if total + 2.0 < sum(durs):
-            # 语义计划没铺满旁白：按真实缺口报，交给上层补素材，别静默截尾
-            raise InsufficientMaterial(sum(durs), total)
+            # 🔴 2026-12-14 用户要求：「相近画面也能补，作为候选，没有才补上」。
+            #    语义计划挑不满时，不拦出片 —— 用素材池里没被用过的画面（相近场景）
+            #    把缺口接着铺满。只有整池素材都用尽仍不够，才是真缺口。
+            topped = top_up_plan(plan, src_durs, sum(durs))
+            if sum(float(x[2]) for x in topped) + 2.0 >= sum(durs):
+                plan = topped
+                _log_plan_topup(plan, total, sum(durs))
+            else:
+                # 素材池真的见底：报真缺口（此时多给它素材才能出片）
+                raise InsufficientMaterial(sum(durs), total)
         for idx, start, take in plan:
             if idx < 0 or idx >= len(videos) or float(take) <= 0.05:
                 raise RuntimeError("画面计划包含非法片段：%r" % ((idx, start, take),))

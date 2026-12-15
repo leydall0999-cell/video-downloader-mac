@@ -1458,6 +1458,16 @@ run_one test_viewpoint_parts_aggregate.py
 # 成片挑选排除 `.nomusic.mp4` sidecar + 历史 nomusic 路径的标题兜底（2026-12-02 用户截图：
 # 4 条都有标题但合集只复制出 1 个 —— mtime 相同的硬链接让 glob 随机选中了 nomusic 版本）。
 run_one test_commentary_output_pick.py
+# AI 讲史出片的三条防呆守卫（2026-12-12）：
+#   ① 整集长片判定 —— 1548 秒的 P11 被当干净素材均分 12 段，画面与解说全错位；
+#   ② 素材带铺排 —— 多素材按旁白时长铺成一条带，且**不循环**（用户「我不要重复画面」）；
+#   ③ 原始素材优先 + 原字幕羽化 —— 空镜库优先占坑，羽化参数必须真传给管线。
+run_pytest_root test_story_longform.py
+run_pytest_root test_reel_builder.py
+run_pytest_root test_story_original_feather.py
+# 用户「素材不足点自动找素材也没增加素材」的三个叠加缺陷（2026-12-12）：
+# 清空已下素材 / 只列候选不下载 / 拼接失败伪装成「视频太短」。
+run_pytest_root test_story_material_refill.py
 
 echo ""
 echo "========================================="

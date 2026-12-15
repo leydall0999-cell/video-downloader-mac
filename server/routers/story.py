@@ -26,6 +26,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 _log = logging.getLogger(__name__)
 
@@ -105,13 +106,24 @@ def _plan_by_vision(videos: list, paras: list, durs: list, interval: float = 0.0
         # 语义复选（2026-12-13）：字面打分只负责粗筛，最终由模型**看着逐帧画面描述**
         # 挑一句一帧。字面打分认不出「佃农 = 茅屋破衣」，会把「红色官服」判成相关
         # 配到大殿百官；模型能。模型不可用时保留打分结果，不影响出片。
+        # 2026-12-14 双信号：再读预读时已落盘的台词缓存，画面描述 + 此刻台词一起喂模型。
+        _dialogues = {}
+        try:
+            import story_asr as _sa
+            for v in videos:
+                _ln = _sa.load_dialogue(v)
+                if _ln:
+                    _dialogues[v] = _ln
+        except Exception:  # noqa: BLE001 - 台词不可用就退回纯画面，不影响出片
+            _dialogues = {}
         try:
             # 候选帧上限跟着索引规模走：整部剧 42 集默认只取 120 帧（≈每集 3 帧）
             # 会让「按内容配」退化成瞎配，所以多集时放宽到 600 帧（纯文本，不吃图）。
             _tot = sum(len((x or {}).get("frames") or []) for x in indexes.values())
             _llm_max = 120 if len(videos) <= 3 else max(120, min(600, _tot))
             plan_llm, info_llm = sv.plan_by_llm(paras, durs, videos, indexes, chat=_chat,
-                                                max_frames=_llm_max, subject=subject)
+                                                max_frames=_llm_max, subject=subject,
+                                                dialogues=_dialogues or None)
             if plan_llm:
                 plan, info = plan_llm, info_llm
                 info["pick"] = "llm"
@@ -157,6 +169,7 @@ class StoryDraftRequest(BaseModel):
 class StoryPolishRequest(BaseModel):
     name: str = ""
     text: str = ""
+    texts: list[str] = []      # 全文润色：整篇段落一次发来，分批改写，段数守恒
     instruction: str = ""
 
 
@@ -254,6 +267,54 @@ def _llm_config():
     return base, key, model
 
 
+def _llm_profiles():
+    """返回主备模型配置列表：[{base,key,model,extra}, ...]。
+
+    🔴 2026-12-15：智谱免费档「跑得稳的写不全（glm-4-flash 每章只写6段），
+    写得全的跑不稳（glm-4.5-flash 超时/限流）」。故主用魔搭 Qwen3.8-Flash
+    （关思考后 6~19s/章、24~25段/25），备用智谱 glm-4-flash；主失败自动切备。
+    - 主仍走 _llm_config()（保持既有测试 mock 兼容）。
+    - extra（每家自己的 reasoning_effort / 关思考参数）与 fallback 从受管配置读，
+      互不干扰：payload 先写通用 low，再用 extra 覆盖（魔搭需 none + enable_thinking=false）。
+    """
+    base, key, model = _llm_config()
+    cfg = app.get_llm_config() or {}
+    # 主备细节放在 story 专用配置里，不污染全局 llm_managed.json（那个是所有
+    # LLM 功能共用的）。文件缺失或字段为空时自动退化为单主配置，与旧版行为一致，
+    # 测试环境无此文件 ⇒ 既有 9 项测试断言不变。回滚=删掉这个文件即可。
+    raw = {}
+    try:
+        with open(os.path.expanduser("~/.video-downloader/llm_story_profiles.json"),
+                  encoding="utf-8") as _f:
+            raw = json.load(_f) or {}
+    except Exception:  # noqa: BLE001
+        raw = {}
+    primary_extra = raw.get("extra_body") or cfg.get("extra_body")
+    profiles = [{
+        "base": base, "key": key, "model": model,
+        "extra": dict(primary_extra) if isinstance(primary_extra, dict) else {},
+    }]
+    # 备用可配多个：优先读 fallbacks 列表（新格式，支持主+N备），
+    # 没有则退回单个 fallback（老格式/既有测试，保持兼容）。
+    fb_list = raw.get("fallbacks") or cfg.get("fallbacks")
+    if not isinstance(fb_list, list):
+        fb_one = raw.get("fallback") or cfg.get("fallback")
+        fb_list = [fb_one] if isinstance(fb_one, dict) else []
+    for fb in fb_list:
+        if not isinstance(fb, dict):
+            continue
+        fb_base = str(fb.get("base_url") or "").strip().rstrip("/")
+        fb_key = str(fb.get("api_key") or "").strip()
+        fb_model = str(fb.get("model") or "").strip()
+        if fb_base and fb_key and fb_model:
+            fb_extra = fb.get("extra_body")
+            profiles.append({
+                "base": fb_base, "key": fb_key, "model": fb_model,
+                "extra": dict(fb_extra) if isinstance(fb_extra, dict) else {},
+            })
+    return profiles
+
+
 def _chat_url(base: str) -> str:
     tail = base.rsplit("/", 1)[-1].lower()
     if tail in ("v1", "v2", "v3", "v4"):
@@ -261,33 +322,96 @@ def _chat_url(base: str) -> str:
     return base + "/v1/chat/completions"
 
 
+_SAFE_RETRY_HINT = (
+    "\n\n请注意：这是一份正史解说的史料整理稿。请全程使用客观、中性、克制的笔法，"
+    "只陈述时间、制度、人物关系与结果，不要渲染暴力、刑罚或血腥细节，不要使用情绪化措辞。"
+)
+_SAFE_RETRY_HINT2 = (
+    "\n\n再次强调：请用教科书式的平实语言概括史实，逐条写清事实即可；"
+    "避免描写杀戮、刑罚、冲突的具体场景，避免夸张或煽动性表达。"
+)
+
+
+def _is_filter_error(code, body: str) -> bool:
+    """内容安全拦截：HTTP 400 + contentFilter / code 1301（智谱等平台）。"""
+    if int(code or 0) != 400:
+        return False
+    low = (body or "").lower()
+    return ("contentfilter" in low or "1301" in low
+            or "敏感内容" in body or "不安全" in body)
+
+
 def _chat(prompt: str, max_tokens: int = 3000, temperature: float = 0.7, timeout: int = 240):
-    """单次对话调用。返回 (正文, usage)。"""
-    base, key, model = _llm_config()
-    payload = {
-        "model": model,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-        "reasoning_effort": "low",
-    }
-    req = urllib.request.Request(
-        _chat_url(base),
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:  # noqa: PERF203
-        body = ""
-        try:
-            body = exc.read().decode("utf-8", "ignore")[:200]
-        except Exception:  # noqa: BLE001
-            pass
-        raise app.HTTPException(status_code=502, detail="模型调用失败（HTTP %s）：%s" % (exc.code, body))
-    except Exception as exc:  # noqa: BLE001
-        raise app.HTTPException(status_code=502, detail="模型调用失败：%s" % exc)
+    """单次对话调用。返回 (正文, usage)。
+
+    内容安全拦截（HTTP 400 / code 1301）自动重试 2 次：逐次降温度 + 追加中性措辞要求。
+    2026-12-14 实测：glm-5.3-flashx 偶发把讲史章节判为敏感（role=assistant，输出侧拦截），
+    同一提示重试即过；不重试则整本 24 章因一章失败全部作废。
+    """
+    profiles = _llm_profiles()
+    last_err = None
+    data = None
+    for pi, prof in enumerate(profiles):
+        url = _chat_url(prof["base"])
+        for attempt in range(3):
+            cur_prompt = prompt
+            cur_temp = temperature
+            if attempt == 1:
+                cur_prompt = prompt + _SAFE_RETRY_HINT
+                cur_temp = max(0.2, temperature - 0.25)
+            elif attempt == 2:
+                cur_prompt = prompt + _SAFE_RETRY_HINT + _SAFE_RETRY_HINT2
+                cur_temp = 0.2
+            payload = {
+                "model": prof["model"],
+                "messages": [{"role": "user", "content": cur_prompt}],
+                "max_tokens": max_tokens,
+                "temperature": cur_temp,
+                "reasoning_effort": "low",
+            }
+            # 每家模型自带参数覆盖（魔搭：reasoning_effort=none + 关思考 thinking）；
+            # 无 extra 时 payload 与旧版完全一致（reasoning_effort=low）。
+            if prof.get("extra"):
+                payload.update(prof["extra"])
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Authorization": "Bearer " + prof["key"], "Content-Type": "application/json"},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                break
+            except urllib.error.HTTPError as exc:  # noqa: PERF203
+                body = ""
+                try:
+                    body = exc.read().decode("utf-8", "ignore")[:300]
+                except Exception:  # noqa: BLE001
+                    pass
+                if _is_filter_error(exc.code, body) and attempt < 2:
+                    _log.warning("story _chat 命中内容过滤，第 %d 次失败（temp=%.2f），中性化重试：%s",
+                                 attempt + 1, cur_temp, body[:160])
+                    time.sleep(1 + attempt)
+                    continue
+                # 非过滤错误（429 限流 / 402 欠费 / 5xx / 400 参数冲突）：本家失败。
+                # 有备用就切下一家重试；无备用则按旧行为抛 502。
+                last_err = app.HTTPException(status_code=502,
+                                             detail="模型调用失败（HTTP %s）：%s" % (exc.code, body))
+                if pi + 1 < len(profiles):
+                    _log.warning("story _chat 主模型失败（HTTP %s），切备用模型重试：%s",
+                                 exc.code, body[:120])
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_err = app.HTTPException(status_code=502, detail="模型调用失败：%s" % exc)
+                if pi + 1 < len(profiles):
+                    _log.warning("story _chat 主模型异常，切备用模型重试：%s", str(exc)[:120])
+                break
+        if data is not None:
+            if pi > 0:
+                _log.warning("story _chat 已切到备用模型（第 %d 家）并成功", pi + 1)
+            break
+    if data is None:
+        raise last_err or app.HTTPException(status_code=502, detail="模型调用失败：所有模型均不可用")
     usage = data.get("usage") or {}
     try:
         usage["finish_reason"] = data["choices"][0].get("finish_reason") or ""
@@ -1585,12 +1709,22 @@ def story_render(payload: StoryRenderRequest) -> dict:
         _v = (_v or "").strip()
         if not _v or not os.path.isfile(_v):
             continue
+        # 🔴 2026-12-14：外置盘（/Volumes）常见 macOS AppleDouble 垃圾 `._xxx.mp4`，
+        #    它们是 0 字节占位，ffprobe 读不到时长会让整个出片报「读不到素材时长」。
+        #    必须在建 vids 下标前剔掉，否则后面 plan 的 vidx 会错位。
+        if os.path.basename(_v).startswith("._"):
+            continue
         if os.path.splitext(_v)[1].lower() not in _ok_ext:
             continue
         if _v not in vids:
             vids.append(_v)
     if not vids:
         raise app.HTTPException(status_code=400, detail="参考视频不存在，请重新选一个本地视频文件")
+    # 🔴 2026-12-15 整部剧兜底：前端常只挑到整部剧的第 1 集（46 分钟），
+    # 旁白 48 分钟就报「还差 103 秒」，可同目录 42 集有 32 小时。
+    # 只要命名像「第N集」，就把同目录整部剧拉进来，与预读入口用同一函数，
+    # 保证两边素材顺序一致、预读 plan 的 vidx 下标不错位。
+    vids = _expand_series_from_dir(vids)
     video = vids[0]
 
     episode = max(1, min(int(payload.episode or 1), 12))
@@ -1639,15 +1773,26 @@ def story_render(payload: StoryRenderRequest) -> dict:
         # 预读任务里已经配好了就直接用（整部剧几十上百段，自己重算要十几分钟）
         _vt = _VISION_TASKS.get((payload.vision_task or "").strip()) or {}
         _reuse = False
-        if _vt.get("plan") and _vt.get("plan_hash") == _paras_hash(paras) and _vt.get("durs"):
+        _cur_vh = _vids_hash(vids)
+        _plan_vh = str(_vt.get("vids_hash") or "")
+        # 🔴 素材指纹必须一致才能复用：plan 的 vidx 是素材下标，补空镜/换素材后
+        #    旧下标全错位。此前只比正文，导致补的素材被无视、缺口怎么补都不动。
+        _material_same = bool(_plan_vh) and _plan_vh == _cur_vh
+        if (_vt.get("plan") and _vt.get("plan_hash") == _paras_hash(paras)
+                and _vt.get("durs") and _material_same):
             if len(_vt.get("durs") or []) == len(paras):
                 vision_plan = [tuple(x) for x in _vt["plan"]]
                 vision_info = dict(_vt.get("plan_info") or {})
                 vision_info["reuse"] = "prepare"
                 durs = list(_vt["durs"])
                 _reuse = True
-                _log.warning("[story] 复用预读配画面：%d 段（%d 个画面点）",
+                _log.warning("[story] 复用预读配画面：%d 段（%d 个画面点，素材指纹一致）",
                              len(paras), len(vision_plan))
+        elif _vt and not _material_same:
+            # 素材变了（尤其自动补了空镜）：不复用旧 plan，用完整素材列表重算，
+            # 新素材才会进入候选帧、缺口才真正消失。
+            _log.warning("[story] 素材集合变化（%s→%s，%d 条），重算配画面计划",
+                         _plan_vh or "无", _cur_vh, len(vids))
         if not _reuse:
             vision_plan, vision_info = _plan_by_vision(
                 vids, paras, durs, payload.vision_interval,
@@ -1683,7 +1828,12 @@ def story_render(payload: StoryRenderRequest) -> dict:
                 "gap": round(gap, 1),
                 # 空镜普遍 8~15 秒，按 10 秒估要补几条
                 "suggest": max(1, int(gap / 10.0) + 1),
-                "message": str(e),
+                "n_videos": len(vids),
+                # 🔴 说清「这次只用了几条素材」：曾有用户手握整部剧却被提示缺素材，
+                #    真相是只选进 1 条成片（画面索引也只读到那 1 条），不是素材总量不够。
+                "message": "这次只用了 %d 条素材、画面铺到 %.1f 秒，旁白要 %.1f 秒（还差 %.1f 秒）。"
+                           "请多选几段素材或下载空镜；只选一条成片是铺不满的。"
+                           % (len(vids), e.have, e.need, gap),
             }
         except Exception as e:  # noqa: BLE001 — 拼不出来别把出片整个毁掉
             _log.warning("[story] 素材带拼接失败，退回单条均分：%s", e)
@@ -1731,8 +1881,10 @@ def story_render(payload: StoryRenderRequest) -> dict:
                 "status": "need_material",
                 "need": round(need, 1), "have": round(dur, 1), "gap": round(gap, 1),
                 "suggest": max(1, int(gap / 10.0) + 1),
-                "message": "素材总长 %.1f 秒，铺不满 %.1f 秒旁白（还差 %.1f 秒）"
-                           % (dur, need, gap),
+                "n_videos": len(vids),
+                "message": "这次只用了 %d 条素材、画面铺到 %.1f 秒，旁白要 %.1f 秒（还差 %.1f 秒）。"
+                           "请多选几段素材或下载空镜；只选一条成片是铺不满的。"
+                           % (len(vids), dur, need, gap),
             }
         step = dur / len(paras)
         for i, text in enumerate(paras):
@@ -1833,23 +1985,67 @@ def story_draft(payload: StoryDraftRequest) -> dict:
 
 @router.post("/api/story/polish")
 def story_polish(payload: StoryPolishRequest) -> dict:
-    """按用户要求精修单段文稿。"""
-    text = (payload.text or "").strip()
-    if not text:
-        raise app.HTTPException(status_code=400, detail="段落内容为空")
+    """按用户要求精修文稿：text=单段；texts=整篇分批润色（段数严格守恒）。"""
     instruction = (payload.instruction or "").strip() or "更口语、更有钩子，保持史实不变"
     name = (payload.name or "").strip()
-    prompt = (
-        "下面是一段历史解说词%s，请按这个要求改写：%s\n"
-        "硬性要求：只改表达，不改史实；不得加入演义情节；只输出改写后的一段正文，"
-        "不要解释、不要引号、不要编号。\n\n原文：\n%s"
-        % ("（人物：%s）" % name if name else "", instruction, text)
-    )
-    content, usage = _chat(prompt, max_tokens=1200, temperature=0.8)
-    content = _strip_fence(content).strip().strip('"').strip()
-    if not content:
-        raise app.HTTPException(status_code=502, detail="模型没有返回内容，请重试")
-    return {"text": content, "usage": usage}
+    who = ("（人物：%s）" % name) if name else ""
+    texts = [str(t).strip() for t in (payload.texts or []) if str(t).strip()]
+
+    if not texts:
+        text = (payload.text or "").strip()
+        if not text:
+            raise app.HTTPException(status_code=400, detail="段落内容为空")
+        prompt = (
+            "下面是一段历史解说词%s，请按这个要求改写：%s\n"
+            "硬性要求：只改表达，不改史实；不得加入演义情节；只输出改写后的一段正文，"
+            "不要解释、不要引号、不要编号。\n\n原文：\n%s"
+            % (who, instruction, text)
+        )
+        content, usage = _chat(prompt, max_tokens=1200, temperature=0.8)
+        content = _strip_fence(content).strip().strip('"').strip()
+        if not content:
+            raise app.HTTPException(status_code=502, detail="模型没有返回内容，请重试")
+        return {"text": content, "usage": usage}
+
+    # 全文润色：一次 10 段。实测单段 60~90 字，10 段输出约 900 字，
+    # 一次给 24 章 500 段会撑爆 max_tokens 并被截断 → 段数守恒是硬指标，必须分批。
+    if len(texts) > 400:
+        raise app.HTTPException(status_code=400, detail="一次最多润色 400 段")
+    out: list[str] = []
+    usage_all: dict = {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    for s0 in range(0, len(texts), 10):
+        batch = texts[s0:s0 + 10]
+        block = "\n".join("%d. %s" % (i + 1, t) for i, t in enumerate(batch))
+        prompt = (
+            "你是严谨的历史解说稿编辑。下面是「%s」解说稿的第 %d—%d 段（全文共 %d 段），"
+            "请按这个要求润色：%s\n"
+            "硬性要求：\n"
+            "1. 只改表达，不改史实；不得加入演义、野史、影视剧情；不得虚构对白与心理活动。\n"
+            "2. 全文必须是中文，禁止夹带英文单词。\n"
+            "3. 必须原样返回 %d 段，顺序不变，每段单独一行；"
+            "第 1 段若有悬念开头要保留，最后一段若有留钩要保留；"
+            "不要编号、不要小标题、不要解释。\n"
+            "4. 只输出 JSON：{\"texts\":[\"第1段\",\"第2段\"]}。\n\n原文：\n%s"
+            % (name or "这位人物", s0 + 1, s0 + len(batch), len(texts),
+               instruction, len(batch), block)
+        )
+        content, usage = _chat(prompt, max_tokens=2600, temperature=0.7)
+        usage_all["calls"] = int(usage_all["calls"]) + 1
+        for k in ("prompt_tokens", "completion_tokens"):
+            try:
+                usage_all[k] = int(usage_all[k]) + int((usage or {}).get(k) or 0)
+            except (TypeError, ValueError):
+                pass
+        data = _extract_json(content)
+        got = data.get("texts") if isinstance(data, dict) else None
+        if not isinstance(got, list) or len(got) != len(batch):
+            # 模型偶尔不按 JSON 出：按行抢救；再不行原样保留这一批，绝不丢段。
+            got = [re.sub(r"^\s*\d+[.、)]\s*", "", str(x).strip())
+                   for x in re.split(r"\n+", _strip_fence(content or "")) if str(x).strip()]
+            if len(got) != len(batch):
+                got = batch
+        out.extend([str(x).strip() or batch[i] for i, x in enumerate(got)])
+    return {"texts": out, "paragraphs": len(out), "usage": usage_all}
 
 
 # ─────────────────────── 完整一集：分批生成 ───────────────────────
@@ -2236,6 +2432,10 @@ def _vision_videos(payload) -> list:
         v = (v or "").strip()
         if not v or not os.path.isfile(v):
             continue
+        # macOS AppleDouble 垃圾（._xxx.mp4，外置盘常见）：读不到时长/抽不出帧，
+        # 且在 vids 里占位会让 plan 的 vidx 错位，必须在建列表前剔掉。
+        if os.path.basename(v).startswith("._"):
+            continue
         if os.path.splitext(v)[1].lower() not in ok_ext:
             continue
         if v not in out:
@@ -2253,6 +2453,82 @@ def _paras_hash(paras: list) -> str:
     return h.hexdigest()[:16]
 
 
+def _vids_hash(vids: list) -> str:
+    """素材集合指纹（2026-12-14）：配画面 plan 里的 vidx 是**素材下标**，
+    换一条素材、补进空镜、删掉一条，旧 plan 的下标就全错位/失效。
+
+    🔴 曾经只校验正文指纹就复用 plan：用户自动补了空镜，新素材进了 vids，
+    但复用的旧 plan 仍全指向 vidx=0 那条老素材 → 补的素材一个画面都没用上，
+    缺口 150→182 秒怎么补都不动。素材指纹一致才允许复用，否则必须重算。
+    """
+    import hashlib
+    h = hashlib.sha1()
+    for v in vids or []:
+        h.update(str(v).encode("utf-8"))
+        h.update(b"\x00")
+    return h.hexdigest()[:16]
+
+
+def _expand_series_from_dir(vids: list) -> list:
+    """整部剧兜底（2026-12-15）：只选到其中一集时，自动把同目录的兄弟集全部拉进来。
+
+    用户实测：外置盘放了《朱元璋》42 集，出片时前端只传进来第 1 集（46 分钟），
+    旁白 48 分钟就报「还差 103 秒」，可 42 集明明有 32 小时。根因是选片入口
+    （自动扫本机 / 单条参考视频）只挑了一集，整部剧的「全用」按钮没被走到。
+    这里在后端兜底：只要传入的素材是「第N集/话/回」这种剧集命名，就把同目录
+    同类命名的视频按集号排序全部纳入，保证整部剧真正参与配画面与铺素材带。
+
+    - 只在「传入至少有 1 集、且命名像剧集」时扩展，普通空镜/单条视频不碰；
+    - 只认同一目录、同名前缀（去掉「第N集」后一致），不把隔壁剧混进来；
+    - 按集号数字排序（否则 plan 的 vidx 顺序乱），去重，剔 ._ AppleDouble；
+    - 扩展失败（目录读不到等）一律静默返回原 vids，绝不让出片崩掉。
+    """
+    ok_ext = {".mp4", ".mkv", ".mov", ".webm", ".avi"}
+    ep_re = re.compile(r"(.*?)第\s*(\d+)\s*[集话回]")
+
+    def _key(path):
+        m = ep_re.search(os.path.basename(path))
+        return (m.group(1).strip(), int(m.group(2))) if m else None
+
+    try:
+        keys = [_key(v) for v in vids]
+        keys = [k for k in keys if k]
+        if not keys:
+            return vids
+        # 只看第一集所在目录，且要求所有传入素材同一前缀（同一部剧）
+        first_dir = os.path.dirname(os.path.abspath(vids[0]))
+        prefix = keys[0][0]
+        if not os.path.isdir(first_dir):
+            return vids
+        siblings = {}
+        for fn in os.listdir(first_dir):
+            if fn.startswith("._"):
+                continue
+            if os.path.splitext(fn)[1].lower() not in ok_ext:
+                continue
+            full = os.path.join(first_dir, fn)
+            k = _key(full)
+            if not k or k[0] != prefix:
+                continue
+            siblings[k[1]] = full          # 集号 -> 路径，天然去重
+        if not siblings:
+            return vids
+        ordered = [siblings[n] for n in sorted(siblings)]
+        # 已传入的排前面、顺序不变（保住调色/缓存预期），其余集补齐
+        have = set(os.path.abspath(v) for v in vids)
+        out = list(vids)
+        for p in ordered:
+            if os.path.abspath(p) not in have:
+                out.append(p)
+        if len(out) > len(vids):
+            _log.warning("[story] 整部剧兜底：传入 %d 集，同目录扩展到 %d 集（前缀 %s）",
+                         len(vids), len(out), prefix)
+        return out
+    except Exception as e:  # noqa: BLE001
+        _log.warning("[story] 整部剧兜底扩展失败，沿用原素材：%s", e)
+        return vids
+
+
 def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
                         max_frames: int = 0, paras: list | None = None,
                         subject: str = "") -> None:
@@ -2260,16 +2536,60 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
     _paras = [str(p).strip() for p in (paras or []) if str(p).strip()]
 
     def _cb(i, n, title):
+        # 画面阶段的进度；台词阶段在另一个线程里跑，用 dialogue_done 单列，互不覆盖。
         task["done"] = i
         task["total"] = max(int(n or 0), task.get("total") or 0)
         task["current"] = title or ""
 
+    def _dlg_cb(i, n, title):
+        task["dialogue_done"] = i
+        task["dialogue_total"] = max(int(n or 0), task.get("dialogue_total") or 0)
+        task["dialogue_current"] = title or ""
+
     try:
         import story_vision as sv
-        indexes = sv.ensure_indexes(vids, app.FFMPEG_BIN, _ffprobe_bin(),
-                                    interval=iv, max_frames=max_frames,
-                                    force=force, progress=_cb)
+        try:
+            import story_asr as _sa
+        except Exception:  # noqa: BLE001
+            _sa = None
+
+        # 🔴🔴 台词双信号只对少量素材开：8GB 机器实测整部剧 42 集边读画面边转台词
+        #    会把后端进程打死（哪怕切块+子进程隔离也会因持续高内存被系统回收）。
+        #    整部剧默认只读画面（每集 88~100 帧，实测 15~25 分钟），配画面照常可用；
+        #    想用台词双信号就先选 1~3 集再出片 —— 宁可少一个信号，也不能让出片整体崩。
+        with_dlg = _sa is not None and len(vids) <= 3
+        task["stage"] = "index"
+        task["dialogue_total"] = len(vids) if with_dlg else 0
+        task["dialogue_done"] = 0
+        indexes, dialogues = {}, {}
+        if with_dlg:
+            futures = {}
+            with ThreadPoolExecutor(max_workers=2) as top:
+                futures["index"] = top.submit(sv.ensure_indexes, vids, app.FFMPEG_BIN,
+                                              _ffprobe_bin(), iv, max_frames, force, _cb)
+                futures["dialogue"] = top.submit(_sa.ensure_dialogues, vids,
+                                                 app.FFMPEG_BIN, force, _dlg_cb, 6,
+                                                 processes=True)
+                for name, fu in futures.items():
+                    try:
+                        res = fu.result()
+                    except Exception as e:  # noqa: BLE001
+                        _log.warning("story vision prepare %s 失败: %s", name, e)
+                        res = {}
+                    if name == "index":
+                        indexes = res or {}
+                    else:
+                        dialogues = res or {}
+        else:
+            try:
+                indexes = sv.ensure_indexes(vids, app.FFMPEG_BIN, _ffprobe_bin(),
+                                            iv, max_frames, force, _cb)
+            except Exception as e:  # noqa: BLE001
+                _log.warning("story vision prepare index 失败: %s", e)
+                indexes = {}
+
         task["frames"] = sum(len((x or {}).get("frames") or []) for x in indexes.values())
+        task["dialogue_lines"] = sum(len(x or []) for x in dialogues.values())
         task["model"] = next((str((x or {}).get("model") or "") for x in indexes.values()
                               if (x or {}).get("model")), "")
         task["done"] = len(indexes)
@@ -2300,6 +2620,9 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
             task["plan"] = [list(x) for x in (plan or [])]
             task["plan_info"] = {k: v for k, v in (info or {}).items() if k != "trace"}
             task["plan_hash"] = _paras_hash(_paras)
+            # 🔴 plan 里的 vidx 是素材下标：必须连素材集合一起钉死，
+            #    否则补进空镜后复用旧 plan，新素材一个都不会被用上。
+            task["vids_hash"] = _vids_hash(vids)
             task["plan_ok"] = bool(plan)
             task["plan_reason"] = "" if plan else str((info or {}).get("reason") or "")
             task["status"] = "done"
@@ -2315,7 +2638,8 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
 @router.post("/api/story/vision/prepare")
 def story_vision_prepare(payload: StoryVisionPrepareRequest) -> dict:
     """预读素材画面（顺便按内容配好画面）。全部命中缓存时线程秒回 done，不卡请求。"""
-    vids = _vision_videos(payload)
+    # 整部剧兜底：前端只传 1 集时，自动把同目录整部剧拉进来（见 _expand_series_from_dir）
+    vids = _expand_series_from_dir(_vision_videos(payload))
     if not vids:
         raise app.HTTPException(status_code=400, detail="没有可读的本地视频")
     try:
@@ -2348,6 +2672,7 @@ def story_vision_prepare(payload: StoryVisionPrepareRequest) -> dict:
         "total": len(vids), "done": 0, "current": "", "model": "", "frames": 0,
         "interval": iv, "max_frames": mf, "cached": 0, "error": "",
         "stage": "index", "sentences": len(paras),
+        "dialogue_done": 0, "dialogue_total": len(vids), "dialogue_lines": 0,
         "started": time.time(), "elapsed_ms": 0,
     }
     with _VISION_LOCK:
@@ -2359,7 +2684,8 @@ def story_vision_prepare(payload: StoryVisionPrepareRequest) -> dict:
     est = 0
     try:
         durs = [float(app._probe_video_duration(v) or 0.0) for v in vids]
-        est = int(sv.estimate_prepare_seconds(durs, iv, mf, len(paras)))
+        est = int(sv.estimate_prepare_seconds(durs, iv, mf, len(paras),
+                                              with_dialogue=len(vids) <= 3))
     except Exception:  # noqa: BLE001
         est = 0
     return {"task_id": tid, "status": task["status"], "total": len(vids),

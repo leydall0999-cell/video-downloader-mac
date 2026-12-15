@@ -31256,11 +31256,12 @@ el.dwVidPlayer.hidden = true;
       // 整集长片「按段数均分」必然错位，整部剧默认就打开「读懂画面」；
       // 用户自己关掉也尊重，只是会提示后果。
       if (visionOnEl && !visionOnEl.checked) visionOnEl.checked = true;
-      var mins = seriesMeta.count >= 8 ? '约十几分钟' : '几分钟';
+      var mins = seriesMeta.count >= 8 ? '约 15~25 分钟' : '几分钟';
       renderMsg('已把整部剧 ' + seriesMeta.count + ' 集全部放进素材池'
         + (secs > 0 ? '（合计约 ' + (Math.round(secs / 360) / 10) + ' 小时）' : '')
-        + '。点「开始出片」会先逐集读这 ' + seriesMeta.count + ' 集的画面（首次' + mins
-        + '，读完缓存），再按每条旁白的内容挑对应画面。');
+        + '。点「开始出片」会先逐集读画面（每集约 95 帧，首次' + mins
+        + '，读完永久缓存），再按每条旁白的事件内容挑对应画面。'
+        + (seriesMeta.count >= 8 ? '整部剧为护内存不转台词；想用台词双信号请先选 1~3 集。' : ''));
     }
 
     // 「已下载到本机」区块：素材一落地就自动识别出来，不用用户再去文件对话框翻。
@@ -31740,7 +31741,7 @@ el.dwVidPlayer.hidden = true;
         // 与其白渲半小时，不如先拦一下说清原因（再点一次仍可硬出）。
         if (!visionWanted()) {
           renderMsg('整部剧有 ' + seriesVideos.length + ' 集，按段数均分只会从头顺序铺画面，'
-            + '和旁白内容对不上。请勾上「🧠 读懂画面再配画面」再出片（首次读画面要十几分钟，读完缓存）。');
+            + '和旁白内容对不上。请勾上「🧠 读懂画面再配画面」再出片（首次读画面约 15~25 分钟，读完永久缓存）。');
           if (visionOnEl) visionOnEl.checked = true;   // 替用户勾上，别让他再点一次
           return;
         }
@@ -31761,7 +31762,7 @@ el.dwVidPlayer.hidden = true;
           // 没勾就是按段数均分，必须如实说清，别让他等 20 分钟才发现不对。
           renderMsg(visionWanted()
             ? '只剩这条整集长片可用（' + (_first.title || '') + '）：已勾「读懂画面」，'
-              + '点「开始出片」会先逐帧读一遍再按内容配画面（首次要等几分钟）。'
+              + '点「开始出片」会先读画面 + 听台词，再按事件配画面（首次要等几分钟，读完永久缓存）。'
             : '只剩这条整集长片可用（' + (_first.title || '') + '）：画面会按段数均分，'
               + '和旁白内容大概率对不上。要硬出就再点一次「开始出片」；'
               + '更稳的做法是勾上「读懂画面再配画面」，或先点「找素材」下载几段空镜。');
@@ -31880,11 +31881,13 @@ el.dwVidPlayer.hidden = true;
     function autoFillMaterials(info) {
       if (_autoFillRound >= 2) {
         renderMsg('自动补了两轮还是不够（还差 ' + Math.round(info.gap || 0) + ' 秒）。'
-          + '请手动再下几段空镜，或把出片段数调小。');
+          + '目前只选进 ' + (info.n_videos || 1) + ' 条素材，多勾几段整部剧或空镜再出片，'
+          + '或把出片段数调小。');
         return;
       }
       _autoFillRound += 1;
-      renderMsg('素材不够（还差 ' + Math.round(info.gap || 0) + ' 秒），正在自动找素材补上…');
+      renderMsg('这次只用了 ' + (info.n_videos || 1) + ' 条素材、还差 '
+        + Math.round(info.gap || 0) + ' 秒，正在自动找素材补上…');
       var lim = parseInt((renderLimit && renderLimit.value) || '12', 10);
       if (isNaN(lim) || lim < 1) lim = 12;
       fetch('/api/story/materials', {
@@ -31908,11 +31911,13 @@ el.dwVidPlayer.hidden = true;
         }
         renderMsg('正在自动下载 ' + todo.length + ' 段素材（补 ' + Math.round(info.gap || 0) + ' 秒）…');
         var done = 0;
+        var newTitles = {};
         var seq = Promise.resolve();
         todo.forEach(function (c) {
           seq = seq.then(function () {
             return downloadCandidate(c).then(function () {
               done += 1;
+              if (c.title) newTitles[c.title] = 1;
               renderMsg('已补 ' + done + '/' + todo.length + ' 段素材…');
             }).catch(function () { /* 单条失败不影响其他 */ });
           });
@@ -31922,7 +31927,23 @@ el.dwVidPlayer.hidden = true;
             renderMsg('自动补素材没成功。请手动下几段空镜，或把出片段数调小。');
             return;
           }
-          renderMsg('已补 ' + done + ' 段素材，重新出片…');
+          // 🔴 2026-12-14：补的空镜此前只进了 downloadedItems，没进出片 vids ——
+          //    当前参考片若是整集长片，cleanVideos() 返回空，后端仍只用那 1 条长片，
+          //    所以「自动找素材从来都找不到」。这里把刚补的干净片设为出片素材，
+          //    useVideo 会清掉旧 plan 与整部剧池，确保补的素材真正进入 vids。
+          var fresh = null;
+          for (var di = 0; di < downloadedItems.length; di++) {
+            if (newTitles[downloadedItems[di].title]
+                && !downloadedItems[di].longform && !downloadedItems[di].derivative) {
+              fresh = downloadedItems[di]; break;
+            }
+          }
+          if (fresh && fresh.path) {
+            renderMsg('已补 ' + done + ' 段素材，已选为出片素材，重新出片…');
+            useVideo(fresh.path, fresh.title || '', fresh);
+          } else {
+            renderMsg('已补 ' + done + ' 段素材，重新出片…');
+          }
           doRender();
         });
       }).catch(function () {
@@ -31952,10 +31973,11 @@ el.dwVidPlayer.hidden = true;
       var _lim = parseInt((renderLimit && renderLimit.value) || '0', 10);
       if (isNaN(_lim) || _lim < 0) _lim = 0;
       renderMsg(seriesVideos.length
-        ? '整部剧 ' + vids.length + ' 集：先逐集读画面，读完再按每条旁白的内容配画面。'
-          + '首次约十几分钟（每集约 ' + visionIntervalVal() + ' 秒抽 1 帧、按集数自动调稀），读完缓存，下次出片秒过…'
-        : '正在让视觉模型逐帧读素材：' + vids.length + ' 条 · 每 '
-          + visionIntervalVal() + ' 秒一帧 · 多条并行读取。首次约几分钟，读完会缓存，下次出片秒过…');
+        ? '整部剧 ' + vids.length + ' 集：逐集读画面（每集约 95 帧），读完再按每条旁白的事件配画面。'
+          + '首次约 15~25 分钟；整部剧为护内存不转台词，想用「台词+画面」双信号请先选 1~3 集。'
+          + '读完永久缓存，下次出片秒过…'
+        : '正在读画面 + 听台词：' + vids.length + ' 条 · 每 '
+          + visionIntervalVal() + ' 秒一帧、同步转台词 · 多条并行。首次约几分钟，读完会缓存，下次出片秒过…');
       storyFetchRetry('/api/story/vision/prepare', {
         method: 'POST', headers: storyHeaders(),
         body: JSON.stringify({
@@ -31992,9 +32014,12 @@ el.dwVidPlayer.hidden = true;
         .then(function (d) {
           if (!d || d.status === 'running') {
             var _msg = (d && d.stage === 'plan')
-              ? '画面读完了，正在按内容配画面' + (d.current ? '：' + d.current : '') + '…'
-              : '读懂画面：已读 ' + ((d && d.done) || 0) + '/' + ((d && d.total) || 0)
-                + ' 集' + (d && d.current ? '（当前：' + d.current + '）' : '');
+              ? '画面和台词都读完了，正在按事件配画面' + (d.current ? '：' + d.current : '') + '…'
+              : '读画面 ' + ((d && d.done) || 0) + '/' + ((d && d.total) || 0) + ' 集'
+                + (d && d.dialogue_total
+                  ? ' · 听台词 ' + ((d && d.dialogue_done) || 0) + '/' + d.dialogue_total + ' 集（两项并行）'
+                  : ' · 整部剧为护内存不转台词，按画面配')
+                + (d && d.current ? ' · 当前：' + d.current : '');
             renderMsg(_msg + ' · 已等 ' + Math.round(((d && d.elapsed_ms) || 0) / 1000) + ' 秒');
             setTimeout(function () { pollVision(tid); }, 2500);
             return;
@@ -32002,7 +32027,7 @@ el.dwVidPlayer.hidden = true;
           if (d.status === 'done' || d.status === 'ready') { finishVision('ok', d); return; }
           finishVision('fail', d);
         }).catch(function () {
-          finishVision('fail', {});
+          finishVision('fail', { error: '后端没响应（本机内存吃紧时可能被系统回收，稍后重试或先关掉别的重任务）' });
         });
     }
 
@@ -32011,19 +32036,20 @@ el.dwVidPlayer.hidden = true;
       if (ok === 'ok') {
         var _n = d && d.total ? d.total + ' 集 / ' : '';
         renderMsg('已读懂' + _n + ((d && d.frames) || 0) + ' 帧画面'
+          + ((d && d.dialogue_lines) ? ' + ' + d.dialogue_lines + ' 段台词' : '')
           + (d && d.model ? '（模型 ' + d.model + '）' : '')
-          + (d && d.plan_ok ? '，并按内容配好 ' + (d.sentences || 0) + ' 段旁白' : '')
+          + (d && d.plan_ok ? '，并按事件配好 ' + (d.sentences || 0) + ' 段旁白' : '')
           + '。开始出片…');
       } else if (seriesVideos.length) {
         // 整部剧没读成时按段数均分＝画面全按顺序铺，和旁白基本对不上。
         // 与其白渲二三十分钟，不如停在这里说清楚，让用户重试。
-        renderMsg('⚠ 这一遍画面没读成（' + ((d && d.error) || '未知原因') + '）：'
+        renderMsg('⚠ 这一遍画面没读成（' + ((d && (d.error || d.detail)) || '未知原因') + '）：'
           + '整部剧不能按顺序均分（' + seriesVideos.length + ' 集会从头铺，和旁白对不上）。'
           + '已停下，请再点一次「开始出片」重试（索引会缓存，读过的集不用重读）。');
         if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
         return;
       } else {
-        renderMsg('⚠ 视觉模型这次没用上（' + ((d && d.error) || '未知原因')
+        renderMsg('⚠ 视觉模型这次没用上（' + ((d && (d.error || d.detail)) || '未知原因')
           + '）：退回按段数均分出片。可以先照常出，或稍后再试一次。');
       }
       doRender(true);
@@ -32180,10 +32206,7 @@ el.dwVidPlayer.hidden = true;
       }
       if (reviewCard) {
         var btns = reviewCard.querySelectorAll('[data-story-act]');
-        for (var k = 0; k < btns.length; k++) {
-          btns[k].disabled = (btns[k].getAttribute('data-story-act') === 'polish');
-          btns[k].title = btns[k].disabled ? '全文润色下一步接入' : '';
-        }
+        for (var k = 0; k < btns.length; k++) { btns[k].disabled = false; btns[k].title = ''; }
         reviewCard._savedPath = out.saved_path || '';
         reviewCard._storyName = name;
         reviewCard._storyEpisode = out.episode || 1;
@@ -32194,11 +32217,7 @@ el.dwVidPlayer.hidden = true;
     function enableSaveOnly() {
       if (!reviewCard) return;
       var btns = reviewCard.querySelectorAll('[data-story-act]');
-      for (var k = 0; k < btns.length; k++) {
-        var act = btns[k].getAttribute('data-story-act');
-        btns[k].disabled = (act === 'polish');   // 只有全文润色未接；保存与出片都可用
-        btns[k].title = btns[k].disabled ? '全文润色下一步接入' : '';
-      }
+      for (var k = 0; k < btns.length; k++) { btns[k].disabled = false; btns[k].title = ''; }
       // 常驻说明：光把按钮置灰不够 —— 用户会反复点「定稿」问「怎么进行下一步」。
       // 这里直说卡在哪、现在能做什么，不让人猜。
       var bar = reviewCard.querySelector('.story-bar');
@@ -32571,7 +32590,79 @@ el.dwVidPlayer.hidden = true;
           }
           return;
         } else if (act === 'polish') {
-          hint.textContent = '全文润色下一步接入；现在可以点每段右侧「优化这段」逐段精修。';
+          // 全文润色：整篇发给后端分批改写，段数守恒；只改屏幕上的文字，
+          // 不写盘——用户确认后再点「只保存修改」回写，改坏了还能重生成。
+          var rows0 = parasBox.querySelectorAll('.story-para-text');
+          var src = [];
+          for (var pi = 0; pi < rows0.length; pi++) {
+            var tx = (rows0[pi].textContent || '').trim();
+            if (tx) src.push(tx);
+          }
+          if (!src.length) { hint.textContent = '没有可润色的正文。'; return; }
+          var label0 = b.textContent;
+          b.disabled = true;
+          b.textContent = '润色中…';
+          // 🔴 一次整篇发 400+ 段会被后端「400 段上限」拦，且单次请求等 5 分钟
+          //    会撞 WebKit 超时。改为前端分 50 段一批串行，每批约 20 秒，
+          //    每批完成立即回写对应行（中断也保住已完成部分）。
+          var BATCH = 50;
+          var done = 0;
+          var failed = 0;
+          hint.textContent = '全文润色：0/' + src.length + ' 段（分 '
+            + Math.ceil(src.length / BATCH) + ' 批，段数/史实/悬念开头不变）…';
+          function polishNext() {
+            if (done >= src.length) {
+              b.disabled = false; b.textContent = label0;
+              var tail = failed ? '（' + failed + ' 段保留原文）' : '';
+              hint.textContent = '✅ 已润色 ' + (done - failed) + '/' + src.length
+                + ' 段' + tail + '（尚未写盘；点「只保存修改」写回文件）。';
+              clearTimeout(reviewCard._hintTimer);
+              reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 20000);
+              return;
+            }
+            var batch = src.slice(done, done + BATCH);
+            storyFetchRetry('/api/story/polish', {
+              method: 'POST', headers: storyHeaders(),
+              body: JSON.stringify({
+                name: reviewCard._storyName || '',
+                texts: batch,
+                instruction: '口语化、更有钩子，保持史实与段落数量不变'
+              })
+            }, function (n) { hint.textContent = '第 ' + (done + 1) + ' 段起润色请求被拦截，自动重试 ' + n + '/3…'; })
+              .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+              .then(function (res) {
+                var d = res.d || {};
+                var arr = d.texts || [];
+                var rows1 = parasBox.querySelectorAll('.story-para-text');
+                var j = 0;
+                if (!res.ok || arr.length !== batch.length) {
+                  // 这一批失败：原文不动，保住段数，继续下一批
+                  failed += batch.length;
+                } else {
+                  // done 是已处理段数（非空行一一对应），必须跳过前面批次的行，
+                  // 否则第 2 批会把结果写回第 1 批的行、整篇被前 50 段覆盖。
+                  var seen = 0;
+                  for (var ri = 0; ri < rows1.length && j < arr.length; ri++) {
+                    if (!(rows1[ri].textContent || '').trim()) continue;
+                    if (seen >= done) rows1[ri].textContent = String(arr[j] || batch[j]).trim();
+                    seen++;
+                    j++;
+                  }
+                }
+                done += batch.length;
+                hint.textContent = '全文润色：' + done + '/' + src.length + ' 段…';
+                polishNext();
+              })
+              .catch(function (e) {
+                failed += batch.length;   // 网络失败：保留原文，继续
+                done += batch.length;
+                hint.textContent = '第 ' + (done - batch.length + 1) + ' 段起网络失败（'
+                  + e + '），保留原文继续…';
+                polishNext();
+              });
+          }
+          polishNext();
+          return;
         }
         clearTimeout(reviewCard._hintTimer);
         reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 6000);

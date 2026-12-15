@@ -118,6 +118,16 @@ def run():
     ok = True
     work = Path(_TMP)
 
+    # 🔴 2026-12-11：本文件头明明写着「不联网、不加载模型」，但前 12 个用例走
+    #    _do_job() 时会调到 _sensevoice_recognizer()，进而触发 146MB 模型下载；
+    #    构建自验证实测卡在这里 20 分钟没完（HOME 被隔离成临时目录，缓存必然 miss）。
+    #    这些用例断言的是分段/过滤/解码参数，没有一条依赖 SenseVoice，
+    #    所以整轮统一桩掉（第 13 条本来就单独桩了它），让它真的是离线测试。
+    _real_sensevoice = sb._sensevoice_recognizer
+    _real_ensure = sb._ensure_sensevoice_model
+    sb._sensevoice_recognizer = lambda: None
+    sb._ensure_sensevoice_model = lambda job=None: True   # _run_subtitle 里还有一处直接调用
+
     # ── 1) 歌曲样音频（全程有能量）不该被判成静音：对比 Silero 的 3.7% ──────────
     # 歌曲样：两段长乐句 + 中间 3s 间奏静音（真实歌曲有前奏/间奏，不是全片满能量）
     p = _write_wav(work / "song.wav", 120.0, [(0.0, 40.0), (43.0, 80.0), (83.0, 118.0)])
@@ -290,6 +300,8 @@ def run():
     ok &= passed
     print(("✅" if passed else "❌"), f"分段严格 ≤20s 且覆盖充分（段数={len(segs)} 最长={mx:.1f}s 覆盖={cov:.0f}%）")
 
+    sb._sensevoice_recognizer = _real_sensevoice
+    sb._ensure_sensevoice_model = _real_ensure
     print("\n通过" if ok else "\n失败")
     return 0 if ok else 1
 

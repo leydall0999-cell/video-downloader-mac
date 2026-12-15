@@ -42,11 +42,13 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".video-downloader", "story_vision")
 DEFAULT_INTERVAL = 12.0
 DEFAULT_MAX_FRAMES = 420        # 单条素材最多抽多少帧（约 40 分钟 / 12 秒 = 200 帧）
-# 整部剧/多集的总帧预算（2026-12-14 用户「整部剧都读进去」）：
-# 42 集 × 默认 420 帧 = 17640 帧，实测约 3 小时，不可用；改为把总预算摊到每集，
-# 42 集 ≈ 每集 35 帧（约 80 秒一帧），全剧仍有 1400+ 个候选画面给 400 段旁白挑。
-SERIES_TOTAL_FRAMES = 1400
-SERIES_MIN_PER_VIDEO = 24       # 单集最少抽多少帧：再少就认不出剧情段落了
+# 整部剧/多集的总帧预算（2026-12-14 用户「整部剧都读进去」+ 当天「加到 88~100 帧」）：
+# 42 集 × 默认 420 帧 = 17640 帧，实测约 3 小时，不可用；改为把总预算摊到每集。
+# 2026-12-14 用户嫌 33 帧太粗（实测每 8.5 个镜头才看到 1 个），要 88~100 帧/集：
+# 总预算 4000 ⇒ 42 集约 95 帧/集（约 30 秒一帧），配合「台词双信号」用事件定位弥补采样间隔。
+# 单集帧数 ≤140 仍走逐点 seek（实测每集十几秒），不落到整片解码分支。
+SERIES_TOTAL_FRAMES = 4000
+SERIES_MIN_PER_VIDEO = 60       # 单集最少抽多少帧：多集时再少就认不出剧情段落了
 BATCH_SIZE = 6                  # 一次请求送几张图（智谱 4.6v-flash 实测可多图）
 FRAME_MAX_SIDE = 640            # 送模型的图长边（够认场景，省 token）
 # 索引格式版本：解析/时间戳规则一变就 +1，旧缓存自动失效（否则会沿用坏索引）
@@ -70,9 +72,10 @@ def index_budget(n_videos: int, interval: float = 0.0) -> tuple:
     n = max(1, int(n_videos or 1))
     if n <= 1:
         return iv0, DEFAULT_MAX_FRAMES
-    # 单集上限 140 帧：超过就落到「整片解码」分支（实测每集多花 2 分钟），140 内走逐点 seek
+    # 单集上限 140 帧：超过就落到「整片解码」分支（实测每集多花 2 分钟），140 内走逐点 seek。
+    # 42 集 → 4000/42≈95 帧/集；集数少时封顶 140（仍走 seek）。
     mf = int(SERIES_TOTAL_FRAMES // n)
-    mf = max(24, min(140, mf))
+    mf = max(SERIES_MIN_PER_VIDEO, min(140, mf))
     return iv0, mf
 
 
@@ -840,13 +843,27 @@ def plan_by_vision(videos: list, paras: list, durs: list, indexes: dict) -> tupl
                   "fallback_sentences": fallback_hits, "trace": trace}
 
 
-def flat_frames(videos: list, indexes: dict, max_frames: int = 120) -> list:
-    """把所有素材的抽帧拍平成一维候选表（按时间顺序，超长时等距抽样）。"""
+def flat_frames(videos: list, indexes: dict, max_frames: int = 120,
+                dialogues: dict | None = None) -> list:
+    """把所有素材的抽帧拍平成一维候选表（按时间顺序，超长时等距抽样）。
+
+    dialogues 给定时，给每帧附带「该时间点前后窗口的原剧台词」(字段 s)，
+    配画面时模型同时看画面描述(d) + 台词(s) 两个信号，由「对上场景」升级到「对上事件」。
+    台词为空时 s="" —— 纯画面行为与原来完全一致，互不影响。
+    """
     flat = []
     for vi, v in enumerate(videos):
+        has_d = bool((dialogues or {}).get(v))
         for fr in ((indexes.get(v) or {}).get("frames") or []):
-            flat.append({"vi": vi, "t": float(fr.get("t") or 0.0),
-                         "d": str(fr.get("d") or "").strip()})
+            t = float(fr.get("t") or 0.0)
+            item = {"vi": vi, "t": t, "d": str(fr.get("d") or "").strip(), "s": ""}
+            if has_d:
+                try:
+                    import story_asr as _sa
+                    item["s"] = _sa.dialogue_window(dialogues, v, t)
+                except Exception:  # noqa: BLE001 - 台词附件失败不影响画面
+                    pass
+            flat.append(item)
     if len(flat) > max_frames > 0:
         step = len(flat) / float(max_frames)
         flat = [flat[int(i * step)] for i in range(max_frames)]
@@ -878,7 +895,8 @@ def _json_picks(text: str) -> list:
 
 
 def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
-                chunk: int = 15, max_frames: int = 120, subject: str = "") -> tuple:
+                chunk: int = 15, max_frames: int = 120, subject: str = "",
+                dialogues: dict | None = None) -> tuple:
     """让模型看着「逐帧画面描述」给每句旁白挑画面（真正的语义配对）。
 
     🔴 为什么不靠打分：关键词打分只认字面重合。实测「朱五四这一辈日子没好到哪里去」
@@ -888,28 +906,39 @@ def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
 
     返回 (plan, info)；chat 不可用 / 全句都选不出时返回 (None, info)。
     """
-    flat = flat_frames(videos, indexes, max_frames)
+    flat = flat_frames(videos, indexes, max_frames, dialogues=dialogues)
     if not flat or not paras or len(paras) != len(durs) or chat is None:
         return None, {"reason": "no_llm_or_frames", "frames": len(flat)}
 
+    has_dialogue = any((fr.get("s") or "").strip() for fr in flat)
     lines = []
     for k, fr in enumerate(flat):
-        lines.append("%d | 素材%d %.0fs | %s" % (k, fr["vi"] + 1, fr["t"], fr["d"][:46]))
+        base = "%d | 素材%d %.0fs | 画面：%s" % (k, fr["vi"] + 1, fr["t"], fr["d"][:46])
+        if has_dialogue:
+            # 台词是第二信号：模型看「画面长这样 + 此刻剧里在说这句话」，配得更准。
+            base += " | 台词：%s" % (fr.get("s") or "无")[:60]
+        lines.append(base)
     cand_block = "\n".join(lines)
 
     picks = {}
     for s0 in range(0, len(paras), chunk):
         seg = list(range(s0, min(s0 + chunk, len(paras))))
         sents = "\n".join("%d. %s" % (i, (paras[i] or "").strip()[:90]) for i in seg)
+        _hint = "（编号 | 素材 | 时间 | 画面描述 | 该时刻原剧台词）" if has_dialogue \
+            else "（编号 | 素材 | 时间 | 画面描述）"
         prompt = (
             "你是历史纪录片剪辑师，正在给讲%s的解说片配画面。\n"
-            "【画面候选】是从素材抽帧后由视觉模型写下的实际画面描述（编号 | 素材 | 时间 | 描述）：\n"
-            % (subject or "这位历史人物")
+            "【画面候选】是从素材抽帧后由视觉模型写下的实际画面描述%s：\n"
+            % (subject or "这位历史人物", _hint)
             + cand_block +
             "\n\n【旁白】\n" + sents +
-            "\n\n给每句旁白挑一帧画面上**真的对得上**的：名单句出现人物/身份就挑那个身份的画面；"
-            "说贫苦、种田、逃荒就挑茅屋、农田、破衣、荒年、瘦弱的人；说登基、朝会才挑龙椅、黄袍、百官；"
-            "说打仗才挑盔甲、厮杀。**画面和这句话对不上的，宁可填 -1，也不要拿不相干的凑数。**\n"
+            "\n\n给每句旁白挑一帧**真的对得上**的画面：名单句出现人物/身份就挑那个身份；"
+            "说贫苦、种田、逃荒就挑茅屋、农田、破衣、荒年；说登基、朝会才挑龙椅、黄袍、百官；"
+            "说打仗才挑盔甲、厮杀。"
+            + ("台词是第二信号：旁白讲的事件若能在某帧的台词里找到对应的人名/事件（台词有同音错字，"
+               "按读音和语义判断，别纠结字），优先挑那帧——即使画面描述看着普通。"
+               if has_dialogue else "")
+            + "**画面和台词都和这句话对不上的，宁可填 -1，也不要拿不相干的凑数。**\n"
             "另外：尽量顺着素材时间往后走（后一句的画面时间不要明显早于前一句），不要来回跳。\n"
             "只输出 JSON，不要解释：{\"picks\":[{\"i\":句子序号,\"f\":画面编号}]}，-1 表示没有合适画面。"
         )
@@ -990,12 +1019,15 @@ def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
 
 
 def estimate_prepare_seconds(durations: list, interval: float = 0.0,
-                             max_frames: int = 0, n_paras: int = 0) -> int:
-    """粗估「读画面 + 配画面」耗时（秒），给前端显示用。
+                             max_frames: int = 0, n_paras: int = 0,
+                             with_dialogue: bool = False) -> int:
+    """粗估「读画面 + 读台词 + 配画面」耗时（秒），给前端显示用。
 
-    依据 2026-12-14 实测：单集 47 分钟抽 35 帧 + 逐帧描述共 45.6 秒（其中抽帧 6.7 秒）；
-    视觉请求 4 路并发。旧公式「1.6s/帧 + 70s/条、不分并发」算出来比实际慢 3~5 倍，
-    42 集时报 44 分钟把人吓跑（实际约 10 分钟），这里按并发校正。
+    依据 2026-12-14 实测：
+      - 画面：单集 47 分钟抽 35 帧 + 逐帧描述共 45.6 秒（视觉请求 4 路并发）；
+        95 帧约按帧数线性放大。旧公式不分并发会算慢 3~5 倍，这里按并发校正。
+      - 台词：单集 47 分钟 faster-whisper base(int8) 转写约 205 秒（6 路并发摊到全剧）。
+      - 画面与台词**并行**跑，取两者较大值；配画面在最后串行执行。
     """
     iv = float(interval or DEFAULT_INTERVAL)
     ds = [max(1.0, float(d or 0)) for d in (durations or [])]
@@ -1011,5 +1043,15 @@ def estimate_prepare_seconds(durations: list, interval: float = 0.0,
         iv_v = max(iv, (d / float(max_frames))) if max_frames else iv
         extract += 8.0 if iv_v >= 15 else min(180.0, d / 20.0)
     workers = float(_workers())
+    vision_sec = frames * 1.3 / workers + extract
+    # 台词：实测 47 分钟/集约 205 秒单路；并发数跟内存走（8GB 机 3 路，
+    # 6 路整段并发会把后端打死）；画面/台词并行，故与画面取 max。
+    try:
+        import story_asr as _sa
+        dlg_workers = max(1, _sa._safe_workers(6))
+    except Exception:  # noqa: BLE001
+        dlg_workers = 3
+    dialogue_sec = (sum(ds) * (205.0 / 2815.0) / dlg_workers) if with_dialogue else 0.0
+    read_sec = max(vision_sec, dialogue_sec)
     plan_sec = (n_paras / 15.0) * 12.0 if n_paras else 0.0
-    return int(max(20.0, frames * 1.3 / workers + extract + plan_sec))
+    return int(max(20.0, read_sec + plan_sec))

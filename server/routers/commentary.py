@@ -1089,7 +1089,11 @@ def commentary_status(job_id: str) -> dict:
               "eta_done_at": job.get("eta_done_at"),
               "started_at": job.get("started_at"),
               "source_duration": job.get("source_duration"),
-              "src_filename": job.get("src_filename", "")}
+              "src_filename": job.get("src_filename", ""),
+              # 讲史出片等复用解说 job 的调用方需要知道成片落在哪（2026-12-11）。
+              "output_path": job.get("output_path", ""),
+              "range_start": job.get("range_start"),
+              "range_end": job.get("range_end")}
     if job.get("script_path"):
         result["script_path"] = job["script_path"]
     return result

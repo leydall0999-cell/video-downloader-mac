@@ -4193,6 +4193,10 @@ def main() -> None:
         return
 
 if __name__ == "__main__":
+    # 🔴 讲史台词转写用 spawn 子进程隔离 faster_whisper 原生崩溃：
+    # 没有这句，子进程会重跑 main() 再开一个窗口/后端 → BrokenProcessPool。
+    import multiprocessing as _mp
+    _mp.freeze_support()
     if "--vdl-commentary-worker" in sys.argv:
         # 单二进制双角色：自身重入为解说管线 worker（依赖随包内置，无需外部 Python）
         raise SystemExit(_run_commentary_worker(sys.argv))
