@@ -593,19 +593,29 @@ def _draft_prompt(name: str, ep_title: str, ep_summary: str, key_points, paragra
     ) % (name, ep_title, ep_summary, pts, paragraphs)
 
 
-# 模型爱在正文里塞「本章盘点/本节小结」这类元叙述，以及夹带英文单词。
-# 实测两处都出现过（"neighbours 之类的事"、"according to 《明史》"、"本章盘点的重点：…"），
-# 光靠提示词压不住，所以在切段时做确定性清理。
+# 模型爱在正文里塞元叙述、写作指令、字数标注，以及夹带英文单词。
+# 2026-12-16 实测「单集生成」模式整段吐「（这里继续写，确保每段符合要求…）」
+# 「现在检查是否符合要求：25段…」「"朱元璋…"（约50字）」，339 段里 14 段是指令、
+# 69 段是重复，全进了正文。提示词压不住，必须在切段时做确定性清理。
 _META_PAT = re.compile(
     r"^(本章|本节|本集)\s*(盘点|小结|总结|要点|回顾|梳理)"
     r"|^(以上|综上|总之)|^总结一下|^小\s*结"
 )
+# 纯指令 / 自我提示段：模型把「继续写/检查是否符合要求」当正文吐出
+_PROSE_INSTR_PAT = re.compile(
+    r"继续写|续写|继续生成|补全剩余|继续补全|确保\s*\d+\s*段|确保每段|避免编号|逐段撰写|"
+    r"思路展开|把所有\s*\d+\s*段|现在呈现|检查是否符合|现在检查|需要补充完整|"
+    r"完成前\s*\d+\s*段|后面的\s*\d+\s*段|剩余\s*\d+\s*段|注：以上内容|现在输出|"
+    r"全中文，无英文|无英文单词|再调整"
+)
+# 正文里夹带的括号指令（"...借助（这里可能需要补充...）"）→ 剥掉括号内容
+_PROSE_INLINE_PAREN = re.compile(r"（[^）]*(继续|确保|检查|补充|段|要求|需要|调整)[^）]*）")
 _LATIN_PAT = re.compile(r"(?<![A-Za-z])[A-Za-z]{2,}(?![A-Za-z])")
 _CJK_PAT = re.compile(r"[\u4e00-\u9fff]")
 
 
 def _clean_latin(s: str) -> str:
-    """中文段落里夹带的英文单词直接摘掉（中文占比足够时才动手，避免误伤专名）。"""
+    """中文段落里夹带的英文单词直接摘掉（中文占比足够时才动手，避免误伤专有名词）。"""
     if len(_CJK_PAT.findall(s)) < 10:
         return s
     s2 = _LATIN_PAT.sub("", s)
@@ -616,6 +626,51 @@ def _clean_latin(s: str) -> str:
     return s2 or s
 
 
+def _clean_prose_line(s: str):
+    """把一行原始模型输出清成可直接配音的正文；不可用返回 None。"""
+    s = s.strip()
+    if not s:
+        return None
+    # 编号 / 段号前缀
+    s = re.sub(r"^\s*\d+[.、)）]\s*", "", s)
+    s = re.sub(r"^第[一二三四五六七八九十百\d]+段[：:]\s*", "", s)
+    s = re.sub(r"^第[一二三四五六七八九十百\d]+段[（(][^）)]*[）)]\s*[：:]?\s*", "", s)
+    if not s:
+        return None
+    # "正文"（约50字）→ 正文；剥引号
+    s = re.sub(r"\s*[（(]\s*约\s*\d+\s*字\s*[）)]\s*$", "", s).strip().strip("“”\"' ").strip()
+    # 正文夹带的括号指令
+    s = _PROSE_INLINE_PAREN.sub("", s).strip()
+    # "现在输出…：""第一章…："前缀
+    s = re.sub(r"^(现在|下面|以上是|以下是)[^，。]{0,20}[：:]\s*", "", s).strip()
+    # 正文后跟"等等/再调整/需要确保每段…" → 在句号处切断，保留正文
+    s = re.split(r"。\s*(?:等等|再调整|需要确保每段|需要确认|现在把|检查是否|现在输出)", s)[0]
+    if s and not s.endswith(("。", "！", "？")):
+        s = s.rstrip("，、 ") + "。"
+    s = s.strip()
+    # 纯指令 / 过短残句 / 介词悬空残句 → 丢
+    if not s or len(s) < 15:
+        return None
+    if _META_PAT.search(s) or _PROSE_INSTR_PAT.search(s):
+        return None
+    if re.match(r"^\d+\s*段[，,]\s*每段", s):
+        return None
+    if re.search(r"(借助|通过|利用|关于|对于|以及|并且|但是|由于)\s*[。！？]$", s):
+        return None
+    return _clean_latin(s) or None
+
+
+def _dedup_keep_first(lines):
+    """全文去重：同一段正文只保留第一次出现（模型逐章重开时会重复整段）。"""
+    seen, out = set(), []
+    for s in lines:
+        if s in seen:
+            continue
+        seen.add(s)
+        out.append(s)
+    return out
+
+
 def _split_draft(text: str):
     text = _strip_fence(text)
     body, sources = text, ""
@@ -623,18 +678,19 @@ def _split_draft(text: str):
         body, sources = text.split("===出处===", 1)
     lines = []
     for raw in body.splitlines():
-        s = raw.strip()
-        if not s:
-            continue
-        s = re.sub(r"^\s*\d+[.、)）]\s*", "", s)          # 去掉模型自作主张的编号
-        s = re.sub(r"^第[一二三四五六七八九十百\d]+段[：:]\s*", "", s)
-        if not s:
-            continue
-        if _META_PAT.search(s):                        # 元叙述不是解说词，丢掉
-            continue
-        s = _clean_latin(s)
-        lines.append(s)
-    src_list = [x.strip() for x in re.split(r"[、,，;；]", sources.strip()) if x.strip()]
+        clean = _clean_prose_line(raw)
+        if clean:
+            lines.append(clean)
+    # 同一批内的重复也去掉（跨章重复在 _run_full 里对全文再做一次）
+    lines = _dedup_keep_first(lines)
+    src_raw = [x.strip() for x in re.split(r"[、,，;；]", sources.strip()) if x.strip()]
+    src_list = []
+    for s in src_raw:
+        s = re.sub(r"[（(][^）)]*(了解|背景|参考)[^）)]*[）)]", "", s).strip()
+        s = re.split(r"[？?]", s)[0].strip()
+        s = re.sub(r"^《([^》]+)》。*$", r"《\1》", s)
+        if s and "更直接" not in s and s not in src_list:
+            src_list.append(s)
     return lines, src_list
 
 
@@ -2214,8 +2270,29 @@ def _run_full(job_id: str) -> None:
                 ps, _ = _split_draft(lines)
             seg_start = len(job["paragraphs"])
             if ps:
-                job["paragraphs"].extend(ps)
-                prev_tail = " ".join(ps[-2:])
+                # 跨章去重：模型逐章重开时会把开头几段整段重写，全文只留首次出现。
+                # 对已有段落建 原下标→新下标 映射，去重后同步修正 section_breaks。
+                old2new = {}
+                dedup_full = []
+                for n, op in enumerate(job["paragraphs"]):
+                    if op in old2new:
+                        continue
+                    old2new[n] = len(dedup_full)
+                    dedup_full.append(op)
+                for op in ps:
+                    if op in old2new:
+                        continue
+                    dedup_full.append(op)
+                if len(dedup_full) != len(job["paragraphs"]) + len(ps):
+                    for b in section_breaks:
+                        lo, hi = b["start"], b["end"]
+                        news = [old2new[o] for o in range(lo, hi) if o in old2new]
+                        if news:
+                            b["start"], b["end"] = min(news), max(news) + 1
+                    job["paragraphs"] = dedup_full
+                else:
+                    job["paragraphs"].extend(ps)
+                prev_tail = " ".join(job["paragraphs"][-2:])
             section_breaks.append({"no": idx, "title": sec.get("title", ""),
                                    "start": seg_start, "end": len(job["paragraphs"])})
             job["section_breaks"] = section_breaks
