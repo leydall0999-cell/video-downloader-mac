@@ -312,6 +312,11 @@ def endpoint_chain() -> list:
     chain = []
     if cfg["api_key"] and cfg["base_url"] and cfg["model"]:
         chain.append((cfg["api_key"], cfg["base_url"], cfg["model"], "主模型", _batch_of(cfg["model"])))
+    # 用户自备端点（火山/魔搭/本机 Ollama 等）——排在智谱同 key 免费备选之前，
+    # 让付费兜底（豆包）在主模型失败后立刻接上，不再先撞 4.6v/4.1v 的 429。
+    for k, u, m, label in _fallback_file_endpoints():
+        if all(not (x[1].rstrip("/") == u and x[2] == m) for x in chain):
+            chain.append((k, u, m, label, _batch_of(m)))
     # 同 key 的免费备选（只在智谱端点下有意义）
     if "bigmodel.cn" in (cfg["base_url"] or ""):
         for m in ("glm-4.6v-flash", "glm-4v-flash", "glm-4.1v-thinking-flash"):
@@ -322,10 +327,6 @@ def endpoint_chain() -> list:
     for m in env_models:
         if all(x[2] != m for x in chain):
             chain.append((cfg["api_key"], cfg["base_url"], m, "备选", _batch_of(m)))
-    # 用户自备端点（火山/魔搭/本机 Ollama 等）
-    for k, u, m, label in _fallback_file_endpoints():
-        if all(not (x[1].rstrip("/") == u and x[2] == m) for x in chain):
-            chain.append((k, u, m, label, _batch_of(m)))
     now = time.time()
     alive = [ep for ep in chain if _DEAD.get(ep[1] + "|" + ep[2], 0) <= now]
     return alive or chain       # 全在冷却也返回（让调用方报最后的错）
