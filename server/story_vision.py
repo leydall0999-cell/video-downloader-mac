@@ -54,6 +54,60 @@ FRAME_MAX_SIDE = 640            # 送模型的图长边（够认场景，省 tok
 # 索引格式版本：解析/时间戳规则一变就 +1，旧缓存自动失效（否则会沿用坏索引）
 INDEX_VERSION = "2"
 
+# ── 正片过滤（2026-12-16 用户「片头片尾不要加进去，素材要用正片」）────────────
+# 用户实测：成片开头出现「大风歌」书法字 + 制作人员名单 —— 那是电视剧片头，
+# 被当成剧情画面配了旁白。画面索引里这类帧的描述普遍带演职员/出品字样，
+# 或在每集首尾固定一段（片头曲/片尾曲/下集预告）。这里在**选帧前**把它们剔掉，
+# 不改抽帧和缓存（缓存键不变、已读的 42 集不用重抽），只过滤候选 + 兜底起点。
+_CREDIT_WORDS = (
+    "制作", "制片", "出品", "监制", "总监制", "策划", "编剧", "导演", "领衔主演",
+    "主演", "演员", "配音", "合演", "合唱", "演奏", "音乐", "美术", "摄影", "剪辑",
+    "片头", "片尾", "主题曲", "片尾曲", "字幕", "字幕组", "鸣谢", "赞助", "联合",
+    "版权所有", "禁止转载", "本剧", "本片", "下集预告", "敬请期待", "电视剧",
+)
+# 首尾各留多少秒不取（覆盖纯画面、描述里没文字的片头曲/片尾曲）。
+# 只在「这条素材像整集剧集」时生效：时长 > 600s。空镜/短视频不碰。
+_CREDIT_EDGE_SEC = 75.0
+_CREDIT_MIN_DUR = 600.0
+
+
+def _is_credit_frame(desc: str) -> bool:
+    """画面描述是否像片头/片尾字幕（演职员表、出品方、主题曲等）。"""
+    d = str(desc or "")
+    return any(w in d for w in _CREDIT_WORDS)
+
+
+def _usable_frames(frames: list, duration: float = 0.0) -> list:
+    """过滤掉片头片尾帧，返回可用于配画面的帧列表（不修改入参）。
+
+    - 描述带演职员/出品/片头片尾特征 → 剔除；
+    - 整集剧集（时长 > 600s）首尾 _CREDIT_EDGE_SEC 内的帧 → 剔除；
+    - 过滤后为空则退回原列表（宁可保留片头，也不能让出片无画面）。
+    """
+    frames = list(frames or [])
+    if not frames:
+        return frames
+    dur = float(duration or 0.0)
+    full_episode = dur >= _CREDIT_MIN_DUR
+    kept = []
+    for fr in frames:
+        t = float((fr or {}).get("t") or 0.0)
+        d = str((fr or {}).get("d") or "")
+        if _is_credit_frame(d):
+            continue
+        if full_episode and (t < _CREDIT_EDGE_SEC or t > dur - _CREDIT_EDGE_SEC):
+            continue
+        kept.append(fr)
+    return kept or frames
+
+
+def _main_start(frames: list, duration: float = 0.0) -> float:
+    """这条素材正片的起点秒数 —— 兜底选帧/续接时的起点，不再无条件回 t=0。"""
+    kept = _usable_frames(frames, duration)
+    if kept:
+        return min(float((f or {}).get("t") or 0.0) for f in kept)
+    return 0.0
+
 
 def index_budget(n_videos: int, interval: float = 0.0) -> tuple:
     """统一「读画面」的抽帧预算，返回 (interval, max_frames)。
@@ -751,9 +805,15 @@ def plan_by_vision(videos: list, paras: list, durs: list, indexes: dict) -> tupl
     trace: 每句的选择记录（便于排查「为什么这句配了这个画面」）。
     """
     cands = []
+    main_start = {}
     for vi, v in enumerate(videos):
         idx = indexes.get(v) or {}
-        for fr in (idx.get("frames") or []):
+        full_frames = idx.get("frames") or []
+        dur_v = float(idx.get("duration") or 0.0)
+        # 2026-12-16 正片过滤：片头片尾帧不进候选，兜底起点用正片首帧
+        usable = _usable_frames(full_frames, dur_v)
+        main_start[vi] = _main_start(full_frames, dur_v)
+        for fr in usable:
             cands.append((vi, float(fr.get("t") or 0), str(fr.get("d") or "")))
     if not cands or len(paras) != len(durs):
         return None, {"reason": "no_index"}
@@ -790,7 +850,7 @@ def plan_by_vision(videos: list, paras: list, durs: list, indexes: dict) -> tupl
             # 全被「用过了」挡掉：挑当前游标继续往下走（至少保持时间前进）
             for vi in range(len(videos)):
                 if src_dur.get(vi, 0) > 1.0:
-                    t = cursor[vi] if cursor[vi] is not None else 0.0
+                    t = cursor[vi] if cursor[vi] is not None else main_start.get(vi, 0.0)
                     best = (0.0, vi, min(t, max(0.0, src_dur[vi] - need - 0.2)), "")
                     break
         if best is None:
@@ -810,11 +870,11 @@ def plan_by_vision(videos: list, paras: list, durs: list, indexes: dict) -> tupl
                 # 「牌匾上刻着朱元璋」这种画面）。回到素材顺序的起点——用户按
                 # 集数给的素材，第一条就是剧情开头，弱相关时顺着走最不容易错。
                 if src_dur.get(0, 0.0) > need + 1.0:
-                    vi, t0 = 0, 0.0
+                    vi, t0 = 0, main_start.get(0, 0.0)
             elif prev_vi != vi and src_dur.get(prev_vi, 0.0) > need + 1.0:
                 c = cursor.get(prev_vi)
                 if c is None:
-                    c = 0.0
+                    c = main_start.get(prev_vi, 0.0)
                 elif src_dur[prev_vi] - c < need:
                     c = max(0.0, src_dur[prev_vi] - need - 0.2)
                 vi, t0 = prev_vi, c
@@ -831,7 +891,7 @@ def plan_by_vision(videos: list, paras: list, durs: list, indexes: dict) -> tupl
             room = float(src_dur.get(vi, 0)) - start
             if room <= 0.6:
                 vi += 1
-                start = 0.0
+                start = main_start.get(vi, 0.0) if vi < len(videos) else 0.0
                 continue
             take = min(left, room)
             plan.append((vi, round(start, 3), round(take, 3)))
@@ -854,7 +914,9 @@ def flat_frames(videos: list, indexes: dict, max_frames: int = 120,
     flat = []
     for vi, v in enumerate(videos):
         has_d = bool((dialogues or {}).get(v))
-        for fr in ((indexes.get(v) or {}).get("frames") or []):
+        idx_v = indexes.get(v) or {}
+        # 2026-12-16 正片过滤：片头片尾帧不进模型候选
+        for fr in _usable_frames(idx_v.get("frames") or [], idx_v.get("duration") or 0.0):
             t = float(fr.get("t") or 0.0)
             item = {"vi": vi, "t": t, "d": str(fr.get("d") or "").strip(), "s": ""}
             if has_d:
@@ -909,6 +971,12 @@ def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
     flat = flat_frames(videos, indexes, max_frames, dialogues=dialogues)
     if not flat or not paras or len(paras) != len(durs) or chat is None:
         return None, {"reason": "no_llm_or_frames", "frames": len(flat)}
+    # 每集正片起点（已从候选剔除片头片尾）：兜底/续接时不再回 t=0 取片头
+    llm_main_start = {}
+    for fr in flat:
+        vi = fr.get("vi")
+        if vi is not None and (vi not in llm_main_start or float(fr.get("t") or 0) < llm_main_start[vi]):
+            llm_main_start[vi] = float(fr.get("t") or 0)
 
     has_dialogue = any((fr.get("s") or "").strip() for fr in flat)
     lines = []
@@ -994,7 +1062,7 @@ def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
                     t0 = max(0.0, src_dur[vi] - need - 0.2)
             else:
                 vi = 0 if src_dur.get(0, 0.0) > 1.0 else 0
-                t0 = 0.0
+                t0 = llm_main_start.get(vi, 0.0)
         if src_dur.get(vi, 0.0) - t0 < 0.6:
             t0 = max(0.0, src_dur.get(vi, 0.0) - 0.6)
 
@@ -1003,7 +1071,7 @@ def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
             room = float(src_dur.get(vi, 0.0)) - start
             if room <= 0.6:
                 vi += 1
-                start = 0.0
+                start = llm_main_start.get(vi, 0.0) if vi < len(videos) else 0.0
                 continue
             take = min(left, room)
             plan.append((vi, round(start, 3), round(take, 3)))

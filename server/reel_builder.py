@@ -16,14 +16,85 @@ routers.story，测试里直接导入会撞循环导入。这里只依赖标准�
 """
 import os
 import re
+import json
 import shutil
 import subprocess
 import tempfile
+import hashlib
 
 from codec_utils import h264_args
 
 FALLBACK_WH = (1920, 1080)
 REEL_FPS = 30
+
+# ── 片头自动跳过（2026-12-16 用户「片头不要加进去，素材要用正片」）────────────
+# 讲史素材整部剧每集开头都有 1~2 分钟片头（书法大字/演职员表/片头曲）。素材带
+# 若从第 0 秒切，每集片头都会被拼进去。检测法：片头曲结束后有一段明显静音/黑场，
+# 取开头第一个「长静音」的结束时刻当正片起点。纯 ffmpeg、无依赖、带磁盘缓存。
+# 复用解说模块同款思路（_ep_head_guard 的多信号取保守值），但这里只需静音一路
+# 即可（实测该静音点 = 黑场点，稳定可靠）；检测不到返回 0（不跳过，绝不误伤正片）。
+_INTRO_CACHE = os.path.expanduser("~/.vdl_reel_intro_cache.json")
+_INTRO_SCAN_SEC = 180.0       # 只扫开头 3 分钟（国产剧片头都在这段内）
+_INTRO_SILENCE_MIN = 2.5      # 静音≥2.5s 才算片头结束（片头曲→正片的停顿）
+_INTRO_MAX_SEC = 300.0        # 片头再长也不跳超过 5 分钟（防误判长静音切掉正片）
+
+
+def _intro_skip_seconds(path, ffprobe_bin, ffmpeg_bin):
+    """返回该素材开头应跳过的秒数（片头终点）；检测不到/失败返回 0。带缓存。"""
+    if not ffmpeg_bin:
+        return 0.0
+    try:
+        st = os.stat(path)
+        key = hashlib.md5(
+            f"{os.path.abspath(path)}|{st.st_size}|{int(st.st_mtime)}".encode("utf-8")
+        ).hexdigest()
+    except Exception:
+        return 0.0
+    cache = {}
+    try:
+        if os.path.exists(_INTRO_CACHE):
+            with open(_INTRO_CACHE, encoding="utf-8") as f:
+                cache = json.load(f) or {}
+            if not isinstance(cache, dict):
+                cache = {}
+    except Exception:
+        cache = {}
+    if key in cache:
+        try:
+            return max(0.0, min(float(cache[key]), _INTRO_MAX_SEC))
+        except Exception:
+            pass
+    skip = 0.0
+    try:
+        r = subprocess.run(
+            [ffmpeg_bin, "-hide_banner", "-ss", "0", "-t", f"{_INTRO_SCAN_SEC:.0f}",
+             "-i", path, "-af",
+             f"silencedetect=noise=-32dB:d={_INTRO_SILENCE_MIN}", "-f", "null", "-"],
+            capture_output=True, text=True, timeout=180,
+        )
+        # 第一个 silence_start 之后紧跟的 silence_end 即片头曲结束点。
+        # 取 silence_end（宁可多让半秒，绝不露片头尾帧）。
+        m = re.search(r"silence_end:\s*([0-9.]+)", r.stderr or "")
+        if m:
+            v = float(m.group(1))
+            if 3.0 < v <= _INTRO_MAX_SEC:
+                skip = round(v + 0.5, 2)
+    except Exception:
+        skip = 0.0
+    try:
+        cache[key] = round(skip, 2)
+        if len(cache) > 500:
+            for k in list(cache.keys())[:max(0, len(cache) - 500)]:
+                cache.pop(k, None)
+        tmp = _INTRO_CACHE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cache, f, ensure_ascii=False)
+        os.replace(tmp, _INTRO_CACHE)
+    except Exception:
+        pass
+    if skip > 0:
+        print(f"[片头跳过] {os.path.basename(path)}：开头跳过 {skip:.0f}s 正片起点", flush=True)
+    return skip
 
 
 class InsufficientMaterial(RuntimeError):
@@ -189,15 +260,25 @@ def build_material_reel(videos: list, durs: list, out_path: str,
     bad = [v for v, d in zip(videos, src_durs) if d <= 0.1]
     if bad:
         raise RuntimeError("读不到素材时长：%s" % os.path.basename(bad[0]))
+    # 片头自动跳过：每条素材算出正片起点，规划用「可用时长」= 全长 - 跳过量，
+    # 实际切片时把起点加回跳过量。plan=None 的顺序拼接和语义 plan 都走同一处。
+    intro_skips = [_intro_skip_seconds(v, ffprobe_bin, ffmpeg_bin) for v in videos]
+    if any(s > 0 for s in intro_skips):
+        usable_durs = [max(0.0, d - s) for d, s in zip(src_durs, intro_skips)]
+        print("[片头跳过] 已对 %d 条素材跳过片头（其余无片头或检测不到）"
+              % sum(1 for s in intro_skips if s > 0), flush=True)
+    else:
+        usable_durs = list(src_durs)
+    seq_plan = (plan is None)   # 顺序拼接的 start 是相对正片的，需叠加片头跳过；语义 plan 不动
     if plan is None:
-        plan = plan_segments(src_durs, durs)      # 不够会在这里抛 InsufficientMaterial
+        plan = plan_segments(usable_durs, durs)   # 不够会在这里抛 InsufficientMaterial
     else:
         total = sum(float(x[2]) for x in plan)
         if total + 2.0 < sum(durs):
             # 🔴 2026-12-14 用户要求：「相近画面也能补，作为候选，没有才补上」。
             #    语义计划挑不满时，不拦出片 —— 用素材池里没被用过的画面（相近场景）
             #    把缺口接着铺满。只有整池素材都用尽仍不够，才是真缺口。
-            topped = top_up_plan(plan, src_durs, sum(durs))
+            topped = top_up_plan(plan, usable_durs, sum(durs))
             if sum(float(x[2]) for x in topped) + 2.0 >= sum(durs):
                 plan = topped
                 _log_plan_topup(plan, total, sum(durs))
@@ -219,6 +300,12 @@ def build_material_reel(videos: list, durs: list, out_path: str,
                     continue
             merged.append((idx, float(start), float(take)))
         plan = merged
+
+    # 片头跳过落地：顺序拼接的 start 是「正片相对时间」，加回该素材片头终点变成
+    # 文件绝对时间；语义 plan 的 start 本就是视觉选的绝对帧时间，保持不动。
+    if seq_plan and any(s > 0 for s in intro_skips):
+        plan = [(idx, round(float(start) + intro_skips[idx], 3), float(take))
+                for idx, start, take in plan]
 
     w, h = probe_size(videos[0], ffprobe_bin)
     if w > 1920:                              # 宽上限 1920，等比缩，别把 4K 原样重编码

@@ -31569,11 +31569,16 @@ el.dwVidPlayer.hidden = true;
           var sgo = document.createElement('button');
           sgo.type = 'button';
           sgo.className = 'btn btn-primary btn-sm';
-          sgo.textContent = '🎬 整部剧全用（' + _frm.length + ' 集）';
-          sgo.title = '把这些集全部当素材：逐集读画面，再按每条旁白的内容挑画面（不是只参考其中一集）';
+          sgo.textContent = '✅ 已自动全用整部剧（' + _frm.length + ' 集）';
+          sgo.title = '整部剧已自动选为素材：逐集读画面，再按每条旁白的内容挑画面。点它可重新确认。';
           sgo.addEventListener('click', function () { useSeries(_frm, folder); });
           sb.appendChild(st); sb.appendChild(sgo);
           materialsBox.appendChild(sb);
+          // 🔴 2026-12-16 用户：「这是个坑啊，不要让我点，看到整部剧就是自动选好了」。
+          //   扫到整部剧（≥3 集）直接 useSeries，不再等用户点按钮——避免「看着勾了、
+          //   实际只用了 1 集」的错觉（这正是这次「没用到素材」的根因）。
+          //   用户随后点单集会走 useVideo 清掉 seriesVideos，覆盖自动选择，尊重手动操作。
+          useSeries(_frm, folder);
         }
         var head = document.createElement('div');
         head.className = 'story-materials-title';
