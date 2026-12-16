@@ -342,7 +342,7 @@ def _post_chat(ep: tuple, messages: list, timeout: int = 150) -> str:
     import urllib.error
     import urllib.request
     key, base, model, label, _batch = ep
-    payload = json.dumps({
+    body = {
         "model": model,
         "messages": messages,
         # 🔴 1000 不能改大：智谱 glm 系列 max_tokens 上限 1024，写 1200 会
@@ -350,7 +350,13 @@ def _post_chat(ep: tuple, messages: list, timeout: int = 150) -> str:
         #    描述质量差一截且一集只成功几批（实测 24 帧只回来 9 帧）。
         "max_tokens": 1000,
         "temperature": 0.2,
-    }).encode("utf-8")
+    }
+    # 火山豆包视觉默认开「思考」，85% 输出是 reasoning token（6 图批 25~30s）。
+    # 显式关掉：thinking=false，实测 6 图批 8.3s、reasoning_tokens=0、6 行齐全。
+    # 只对豆包端点的模型加，智谱 glm 系列不认这个字段（会 400）。
+    if "doubao" in (model or "").lower() or "volces.com" in (base or ""):
+        body["thinking"] = {"type": "disabled"}
+    payload = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         base + "/chat/completions", data=payload,
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
