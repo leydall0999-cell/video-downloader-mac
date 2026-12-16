@@ -3,9 +3,11 @@
 给一个历史人物名字 → 分集方案 → 单集逐段文稿（可逐段让模型精修）。
 
 设计要点（都是实测踩出来的，别改回去）：
-1. **必须传 `reasoning_effort=low`**。受管模型 glm-5.3-flashx「始终思考」，
-   传 `thinking:{type:disabled}` 会 400（code 1210）；不传 low 时思考 token 会把
-   max_tokens 吃光，`content` 返回空串（实测 1500 / 4000 都空，4000 里 3998 是思考）。
+1. **必须传通用参数 `reasoning_effort=low`**（写死在 payload，勿删）。2026-12-16 起主模型
+   glm-4.7-flash 的思考走独立 `reasoning_content` 字段、`content` 天然干净，故主配置
+   `extra_body` 只留 low、不放任何模型专属关思考参数——**切模型无需改该配置文件**。
+   历史教训：早期受管模型「始终思考」，传 `thinking:{type:disabled}` 会 400（code 1210）；
+   不传 low 时思考 token 曾把 max_tokens 吃光、`content` 返回空串（1500/4000 实测都空）。
 2. **max_tokens 给足**。单集 12 段建议 ≥3000，分集方案 ≥1200。
 3. **base_url 拼接口要防重复版本段**。受管 base_url 形如
    `https://open.bigmodel.cn/api/paas/v4`，已带版本段就直接拼 `/chat/completions`，
@@ -345,7 +347,7 @@ def _chat(prompt: str, max_tokens: int = 3000, temperature: float = 0.7, timeout
     """单次对话调用。返回 (正文, usage)。
 
     内容安全拦截（HTTP 400 / code 1301）自动重试 2 次：逐次降温度 + 追加中性措辞要求。
-    2026-12-14 实测：glm-5.3-flashx 偶发把讲史章节判为敏感（role=assistant，输出侧拦截），
+    2026-12-14 实测：智谱 GLM 偶发把讲史章节判为敏感（role=assistant，输出侧拦截），
     同一提示重试即过；不重试则整本 24 章因一章失败全部作废。
     """
     profiles = _llm_profiles()
@@ -701,6 +703,7 @@ def _save(name: str, payload: dict) -> str:
     path = os.path.join(d, "draft_ep%s.json" % payload.get("episode", 1))
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
+    _schedule_pronounce(name, payload.get("paragraphs") or [])
     return path
 
 
@@ -712,7 +715,115 @@ def _save_full(name: str, payload: dict) -> str:
     path = os.path.join(d, "full.json")
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
+    _schedule_pronounce(name, payload.get("paragraphs") or [])
     return path
+
+
+# ===== 多音字读音根除（2026-12-16）=====
+# 背景：TTS 全是纯文本输入（edge/qwen3tts/siliconflow），不接受拼音/音素；词典没配的
+#      多音字/人名一律读错，人工逐条补词是打补丁。根治=写稿时让 LLM 通读全文，自动产出
+#      「字面词→同音替代字」修正表并入词典，出片时 edit_ffmpeg::_apply_pron 读它生效。
+#      字幕永远用原文，只有配音文本被替换——现有架构天然保证，不动。
+# 铁律：定音在后台线程做，失败只记日志、绝不让写稿/保存失败；用户手配的词优先不被覆盖。
+_PRON_DICT_PATH = os.path.join(os.path.expanduser("~"), ".video-downloader", "tts_pronunciation.json")
+
+
+def _pron_prompt(name: str, paragraphs: list) -> str:
+    # 只让模型列「字面读音≠该处实际读音」的专有名词/多音字；正文里读音正常的字不要列。
+    # value 用读音无歧义的同常见字代替（如 重八→崇八、单于→禅于、曾国藩→增国藩）。
+    block = "\n".join("%d. %s" % (i + 1, p) for i, p in enumerate(paragraphs[:400]))
+    return (
+        "你是中文配音审校。下面是一段历史解说词，专为配音校对读音。\n"
+        "请找出文中「字面字按常规读、但在这个名字/词里应读另一个音」的字词，"
+        "尤其是历史人物的小名、年号、地名、复姓、生僻多音字（例：朱元璋小名「重八」应读 chóng bā、"
+        "匈奴「单于」读 chán yú、「曾国藩」的「曾」读 zēng）。\n"
+        "硬性要求：\n"
+        "1. 只列读音确实会读错、会影响听感的词；读音正常的字一个都不要列；每条只给最短的错读片段（如「重八」而非整句）。\n"
+        "2. 每条必须是「两字及以上」的完整片段，绝不输出单个字（单字会误伤「曾经」「重要」这类正常词）；"
+        "value 与 key 字数必须相同，用读音相同/极近、本身无多音歧义的常见字替换（如「重八」→「崇八」，"
+        "单于→「蝉于」）。不要用拼音、不要加注音。\n"
+        "3. 只输出 JSON 对象：{\"重八\":\"崇八\",\"单于\":\"禅于\"}；没有需要纠正的词就输出 {}。\n"
+        "4. 不要任何解释、不要代码围栏、不要 Markdown。\n\n"
+        "人物：%s\n解说词：\n%s"
+        % (name or "这位人物", block)
+    )
+
+
+def _merge_pron_dict(new: dict) -> int:
+    """把自动读音表并入用户词典：保留下划线说明行、用户手配的词优先、按词长降序不影响替换。
+    返回真正新增的条数。任何异常都吞掉（定音是增强，绝不影响出片）。"""
+    if not isinstance(new, dict) or not new:
+        return 0
+    clean = {}
+    for k, v in new.items():
+        k = str(k).strip()
+        v = str(v).strip()
+        # 🔴 只收「多字词」：单字多音字（曾/重/单/朝…）全局替换会误伤正常词
+        #    （「曾经」→「增经」、「重要」→「崇要」）。模型爱吐单字（实测曾→增），
+        #    len>=2 才收，专有名词至少两字；字数必须一致，避免替换后音色/时长错乱。
+        if (k and v and k != v and not k.startswith("_")
+                and 2 <= len(k) <= 12 and len(k) == len(v)):
+            clean[k] = v
+    if not clean:
+        return 0
+    try:
+        os.makedirs(os.path.dirname(_PRON_DICT_PATH), exist_ok=True)
+        old = {}
+        if os.path.isfile(_PRON_DICT_PATH):
+            with open(_PRON_DICT_PATH, encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                old = {str(k): str(v) for k, v in raw.items()
+                       if str(k).strip() and not str(k).startswith("_")}
+        added = 0
+        for k, v in clean.items():
+            if k not in old:          # 用户手配的词优先，绝不覆盖
+                old[k] = v
+                added += 1
+        if added:
+            # 保留原有下划线说明行（若有），写回时一并带上
+            notes = {}
+            if os.path.isfile(_PRON_DICT_PATH):
+                try:
+                    with open(_PRON_DICT_PATH, encoding="utf-8") as fh:
+                        notes = {k: v for k, v in json.load(fh).items() if str(k).startswith("_")}
+                except Exception:
+                    pass
+            merged = dict(notes)
+            merged.update(old)
+            tmp = _PRON_DICT_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(merged, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, _PRON_DICT_PATH)
+            _log.warning("[读音根除] 词典新增 %d 条：%s", added,
+                         ", ".join("%s→%s" % (k, clean[k]) for k in clean if k in old and old[k] == clean[k]))
+        return added
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("[读音根除] 合并词典失败（忽略，不影响出片）：%s", exc)
+        return 0
+
+
+def _auto_pronounce_async(name: str, paragraphs: list):
+    """后台：通读全文 → LLM 定音 → 并入词典。失败只记日志，绝不影响写稿。"""
+    paras = [str(p).strip() for p in (paragraphs or []) if str(p).strip()]
+    if not paras:
+        return
+    try:
+        content, _ = _chat(_pron_prompt(name, paras), max_tokens=700, temperature=0.2)
+        table = _extract_json(content)
+        if not isinstance(table, dict):
+            return
+        _merge_pron_dict(table)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("[读音根除] 自动定音失败（忽略，不影响出片）：%s", str(exc)[:200])
+
+
+def _schedule_pronounce(name: str, paragraphs: list):
+    """触发后台定音；线程池跑，不阻塞保存接口。"""
+    try:
+        app.executor.submit(_auto_pronounce_async, name, paragraphs)
+    except Exception:
+        pass
 
 
 @router.post("/api/story/save")

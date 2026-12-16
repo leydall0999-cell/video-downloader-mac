@@ -1,6 +1,6 @@
 """模型内容过滤自动重试回归（2026-12-14）。
 
-用户「完整一生」创作中途报 502 / contentFilter code 1301：智谱 glm-5.3-flashx
+用户「完整一生」创作中途报 502 / contentFilter code 1301：智谱 GLM
 偶发把讲史输出判为敏感（role=assistant，输出侧拦截）。24 章攒在内存里，
 任一章被拦就整本作废。这里钉住 _chat 的中性化重试行为。
 """
@@ -51,7 +51,7 @@ def _http_error(code, body):
 def _install(monkeypatch, outcomes):
     """outcomes: 每次调用返回 _Resp 或抛 HTTPError。返回记录 payload 的列表。"""
     monkeypatch.setattr(st, "_llm_config",
-                        lambda: ("https://open.bigmodel.cn/api/paas/v4", "k", "glm-5.3-flashx"))
+                        lambda: ("https://open.bigmodel.cn/api/paas/v4", "k", "glm-4.7-flash"))
     monkeypatch.setattr(st.time, "sleep", lambda _n: None)
     calls = []
 

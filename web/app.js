@@ -31766,18 +31766,61 @@ el.dwVidPlayer.hidden = true;
         fetch('/api/commentary/' + jobId, { headers: storyHeaders() }).then(function (r) { return r.json(); }).then(function (j) {
           if (!j || j.detail) return;
           var steps = j.steps || [];
-          var last = steps.length ? steps[steps.length - 1] : null;
+          // 🔴 2026-12-16 用户「加进度显示」：原来只拼 j.status + 最后一个 step 名，
+          //    最后一阶段恰好叫「完成」时会显示「出片中… completed · 完成」这种自相矛盾文案。
+          //    后端 commentary_status 已给 steps(每项 name/status/detail) + eta_remaining，
+          //    这里做成真实进度：阶段 N/M + 当前阶段名 + 预计剩余，完成态单独措辞。
+          var doneN = steps.filter(function (s) { return s && s.status === 'done'; }).length;
+          var runN = steps.filter(function (s) { return s && s.status === 'running'; }).length;
+          var curStep = steps.filter(function (s) { return s && s.status === 'running'; })[0]
+                      || steps.filter(function (s) { return s && s.status === 'done'; }).slice(-1)[0];
+          var phase = steps.length
+            ? ('第 ' + Math.min(doneN + (runN ? 1 : 0), steps.length) + '/' + steps.length + ' 步'
+               + (curStep && curStep.name ? ' · ' + curStep.name : ''))
+            : '启动中';
+          var etaS = (typeof j.eta_remaining === 'number' && j.eta_remaining > 0)
+            ? ' · 预计还需约 ' + Math.max(1, Math.round(j.eta_remaining / 60)) + ' 分钟' : '';
           ticks++;
-          renderMsg('出片中… ' + j.status
-            + (last ? ' · ' + (last.name || '') + (last.detail ? '：' + last.detail : '') : '')
-            + '（已等 ' + (ticks * 2) + ' 秒）');
+          if (j.status === 'completed') {
+            renderMsg('出片完成 · 用时约 ' + (ticks * 2) + ' 秒');
+          } else if (j.status === 'error' || j.status === 'failed') {
+            renderMsg('出片失败：' + (j.error || '未知错误'));
+          } else {
+            renderMsg('出片中… ' + phase
+              + (curStep && curStep.detail ? '（' + String(curStep.detail).slice(0, 40) + '）' : '')
+              + etaS + '（已等 ' + (ticks * 2) + ' 秒）');
+          }
           if (j.status === 'completed' || j.status === 'error' || j.status === 'failed') {
             clearInterval(timer);
             if (renderResult) {
               renderResult.hidden = false;
-              renderResult.textContent = j.status === 'completed'
-                ? '✅ 成片：' + (j.output_path || '（路径未知）')
-                : '❌ 出片失败：' + (j.error || '未知错误');
+              renderResult.textContent = '';
+              if (j.status === 'completed') {
+                var okT = document.createElement('span');
+                okT.textContent = '✅ 成片：' + (j.output_path || '（路径未知）');
+                renderResult.appendChild(okT);
+                // 快速打开入口：复用桌面桥 reveal_path（访达/资源管理器中选中文件）。
+                if (j.output_path) {
+                  var openBtn = document.createElement('button');
+                  openBtn.type = 'button';
+                  openBtn.className = 'btn btn-sm';
+                  openBtn.textContent = '📂 打开文件位置';
+                  openBtn.style.marginLeft = '10px';
+                  openBtn.addEventListener('click', function () {
+                    var api = window.VDL && window.VDL.desktop;
+                    if (api && typeof api.reveal_path === 'function') {
+                      Promise.resolve(api.reveal_path(j.output_path)).then(function (r) {
+                        if (String(r || '').indexOf('ERROR') === 0) renderMsg('打开失败：' + r);
+                      }).catch(function (e) { renderMsg('打开失败：' + e); });
+                    } else {
+                      renderMsg('快速打开只在桌面版可用。路径：' + j.output_path);
+                    }
+                  });
+                  renderResult.appendChild(openBtn);
+                }
+              } else {
+                renderResult.textContent = '❌ 出片失败：' + (j.error || '未知错误');
+              }
             }
           }
         }).catch(function () { /* 单轮轮询失败不致命 */ });
