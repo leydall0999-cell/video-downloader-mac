@@ -46,6 +46,9 @@ router = APIRouter()
 
 STORY_ROOT = os.path.join(os.path.expanduser("~"), "WorkBuddy", "创作", "讲史")
 
+# 同人物同集防重登记："人物|集数" → job_id（1.1.84）
+_STORY_ACTIVE: dict = {}
+
 def _ffprobe_bin() -> str:
     """找 ffprobe：先看 ffmpeg 同目录（打包版就在旁边），再 PATH，最后解说运行环境。
 
@@ -1918,165 +1921,47 @@ def story_render(payload: StoryRenderRequest) -> dict:
     # 被管线整段跳过（「超出片尾余量」），用户白等一场还拿不到片。这里提前说清楚。
     need = sum(len(re.sub(r"\s+", "", p)) for p in paras) / 5.0
 
+    # 🔴 2026-12-17（1.1.84）：同人物同集防重。此前一次点击若被 WebKit/bridge 判超时，
+    #    用户再点就会在后端并排再起一条「读画面 + 拼素材带 + 渲染」，实测连点叠出 9 个
+    #    素材带拼接进程。只要同一 (人物, 集数) 还有任务在准备/渲染，就返回同一个 job_id
+    #    让前端接着轮询，不再新起任务。
+    _active_key = "%s|%d" % (safe, episode)
+    _old_id = ""
+    _old = None
+    with app._commentary_lock:
+        _old_id = _STORY_ACTIVE.get(_active_key) or ""
+        _old = app.commentary_jobs.get(_old_id) if _old_id else None
+        _old_alive = bool(
+            _old and _old.get("status") in ("preparing", "running")
+            and (time.time() - float(_old.get("started_at") or _old.get("prep_started_at") or 0)) < 4 * 3600
+        )
+        if not _old_alive and _old_id:
+            _STORY_ACTIVE.pop(_active_key, None)
+            _old_id = ""
+    if _old_alive:
+        _log.warning("[story] 同一集已有任务在跑，复用 job_id=%s（%s 第%d集）",
+                     _old_id, name, episode)
+        _old_story = _old.get("story") or {}
+        return {"job_id": _old_id, "status": _old.get("status") or "running",
+                "reused": True,
+                "paragraphs": int(_old_story.get("paragraphs") or len(paras)),
+                "video_duration": round(float(_old_story.get("video_duration") or dur), 1),
+                "script_path": _old_story.get("script_path") or "",
+                "vision": _old_story.get("vision") or {}}
+
     job_id = app.uuid.uuid4().hex[:12]
     title = (data.get("title") or ("%s 第%d集" % (name, episode))).strip()
     voice = (payload.voice or "").strip() or app.COMMENTARY_VOICE
     work = app._commentary_root("work")
     work.mkdir(parents=True, exist_ok=True)
+    _dur_out = round(dur, 1)
 
     secs = data.get("sections") or []
     segments: list = []
     reel_path = ""
     durs: list = []
-    # 读懂画面（2026-12-13 用户要求）：先把素材读成「时间轴画面索引」，再按每句
-    # 旁白的语义挑画面。只在用户勾选时走这条路——建索引要几分钟（索引落盘缓存，
-    # 同一素材第二次出片秒级复用），不勾就保持原来的快路径。
     vision_plan = None
     vision_info: dict = {}
-    if payload.use_vision:
-        durs = reel_durations(paras)
-        if durs:
-            durs[-1] = durs[-1] * 1.15 + 0.5
-        # 预读任务里已经配好了就直接用（整部剧几十上百段，自己重算要十几分钟）
-        _vt = _VISION_TASKS.get((payload.vision_task or "").strip()) or {}
-        _reuse = False
-        _cur_vh = _vids_hash(vids)
-        _plan_vh = str(_vt.get("vids_hash") or "")
-        # 🔴 素材指纹必须一致才能复用：plan 的 vidx 是素材下标，补空镜/换素材后
-        #    旧下标全错位。此前只比正文，导致补的素材被无视、缺口怎么补都不动。
-        _material_same = bool(_plan_vh) and _plan_vh == _cur_vh
-        if (_vt.get("plan") and _vt.get("plan_hash") == _paras_hash(paras)
-                and _vt.get("durs") and _material_same):
-            if len(_vt.get("durs") or []) == len(paras):
-                vision_plan = [tuple(x) for x in _vt["plan"]]
-                vision_info = dict(_vt.get("plan_info") or {})
-                vision_info["reuse"] = "prepare"
-                durs = list(_vt["durs"])
-                _reuse = True
-                _log.warning("[story] 复用预读配画面：%d 段（%d 个画面点，素材指纹一致）",
-                             len(paras), len(vision_plan))
-        elif _vt and not _material_same:
-            # 素材变了（尤其自动补了空镜）：不复用旧 plan，用完整素材列表重算，
-            # 新素材才会进入候选帧、缺口才真正消失。
-            _log.warning("[story] 素材集合变化（%s→%s，%d 条），重算配画面计划",
-                         _plan_vh or "无", _cur_vh, len(vids))
-        if not _reuse:
-            vision_plan, vision_info = _plan_by_vision(
-                vids, paras, durs, payload.vision_interval,
-                out_path=str(work / ("story-%s.vision.json" % job_id)),
-                subject=name)
-        _log.warning("[story] 读懂画面：%s", json.dumps(
-            {k: v for k, v in (vision_info or {}).items() if k != "trace"},
-            ensure_ascii=False))
-    # 多素材、读懂画面，或单条撑不满旁白 → 铺一条「素材带」。
-    # 铺完之后管线拿到的是一条长度正好等于旁白总时长的视频，按段切画面天然对齐；
-    # 单条本来就够长时不动它（省一次重编码，实测 25 分钟 1080p 要 1~2 分钟）。
-    if vision_plan or len(vids) > 1 or need > dur * 0.95:
-        if not durs:
-            durs = reel_durations(paras)
-            # 🔴 最后一段留余量：中文 TTS 实际比「5 字/秒」略慢。实测 3 段估算 31.0s、
-            #    实际配音 32.11s，按 31.0s 铺的素材带会把最后一句截掉 1.3 秒。
-            #    只给最后一段加（前面的段必须精确对齐，加余量会让画面晚切换）。
-            if durs:
-                durs[-1] = durs[-1] * 1.15 + 0.5
-        try:
-            reel_path = _build_material_reel(
-                vids, durs, str(work / ("story-%s.reel.mp4" % job_id)), plan=vision_plan)
-        except InsufficientMaterial as e:
-            # 用户要求「素材不够就找」：不直接报错打发人，而是把缺口算清楚回给前端，
-            # 由前端自动去网上找素材补上、下完再重试出片（见 web/app.js autoFillMaterials）。
-            gap = max(0.0, e.need - e.have)
-            _log.warning("[story] 素材不足：现有 %.1fs / 需要 %.1fs / 缺口 %.1fs",
-                         e.have, e.need, gap)
-            return {
-                "status": "need_material",
-                "need": round(e.need, 1),
-                "have": round(e.have, 1),
-                "gap": round(gap, 1),
-                # 空镜普遍 8~15 秒，按 10 秒估要补几条
-                "suggest": max(1, int(gap / 10.0) + 1),
-                "n_videos": len(vids),
-                # 🔴 说清「这次只用了几条素材」：曾有用户手握整部剧却被提示缺素材，
-                #    真相是只选进 1 条成片（画面索引也只读到那 1 条），不是素材总量不够。
-                "message": "这次只用了 %d 条素材、画面铺到 %.1f 秒，旁白要 %.1f 秒（还差 %.1f 秒）。"
-                           "请多选几段素材或下载空镜；只选一条成片是铺不满的。"
-                           % (len(vids), e.have, e.need, gap),
-            }
-        except Exception as e:  # noqa: BLE001 — 拼不出来别把出片整个毁掉
-            _log.warning("[story] 素材带拼接失败，退回单条均分：%s", e)
-            reel_path = ""
-            # 🔴 2026-12-12 用户实测：点「开始出片」报「参考视频太短…请换更长的视频」，
-            #    可他明明已经下了素材。根因就是这里 —— 拼接抛了**别的**异常（不是
-            #    InsufficientMaterial），被静默吞掉后退回「单条均分」，紧接着被下面的
-            #    长度闸门拦成 400「视频太短」。用户看到的是句跟真实原因完全无关的话，
-            #    照它去换视频只会再撞一次。
-            #    素材本来就不够长时，退回单条必然失败，所以这里直接把真实原因回给前端。
-            if need > dur * 0.95:
-                return {
-                    "status": "material_error",
-                    "message": "素材拼接失败：%s" % (str(e)[:200] or "未知原因"),
-                    "need": round(need, 1), "have": round(dur, 1),
-                }
-
-    if reel_path:
-        video = reel_path
-        real = float(app._probe_video_duration(reel_path) or 0.0) or sum(durs)
-        # 拼接每段有 ±0.05s 误差，按实际总长等比归一化，保证最后一段 end == 成片总长，
-        # 否则管线末尾会「超出片尾余量」把最后几段旁白丢掉。
-        k = real / max(1e-6, sum(durs))
-        acc = 0.0
-        for i, text in enumerate(paras):
-            d = durs[i] * k
-            seg = {"start": round(acc, 3), "end": round(acc + d, 3), "narration": text}
-            if i < len(secs) and isinstance(secs[i], str) and secs[i].strip():
-                seg["note"] = secs[i].strip()
-            segments.append(seg)
-            acc += d
-        dur = real
-        _log.warning("[story] 素材带就绪：%d 段 / %d 条素材 / %.1fs -> %s",
-                     len(paras), len(vids), dur, reel_path)
-    else:
-        # 走到这里说明「单条素材本来就够长」（reel 分支没进，或拼接成功但为单条）。
-        # 🔴 2026-12-12 起不再抛 400「参考视频太短」：素材不够是「缺素材」，不是
-        #    「视频太短」—— 后者把人往「换更长的视频」上带，而真正该做的是补素材。
-        #    统一回 need_material，由前端自动找素材补上再重试（与多素材分支同一套）。
-        if need > dur * 0.95:
-            gap = max(0.0, need - dur)
-            _log.warning("[story] 单条素材不够：现有 %.1fs / 需要 %.1fs / 缺口 %.1fs",
-                         dur, need, gap)
-            return {
-                "status": "need_material",
-                "need": round(need, 1), "have": round(dur, 1), "gap": round(gap, 1),
-                "suggest": max(1, int(gap / 10.0) + 1),
-                "n_videos": len(vids),
-                "message": "这次只用了 %d 条素材、画面铺到 %.1f 秒，旁白要 %.1f 秒（还差 %.1f 秒）。"
-                           "请多选几段素材或下载空镜；只选一条成片是铺不满的。"
-                           % (len(vids), dur, need, gap),
-            }
-        step = dur / len(paras)
-        for i, text in enumerate(paras):
-            seg = {
-                "start": round(i * step, 3),
-                "end": round(dur if i == len(paras) - 1 else (i + 1) * step, 3),
-                "narration": text,
-            }
-            if i < len(secs) and isinstance(secs[i], str) and secs[i].strip():
-                seg["note"] = secs[i].strip()
-            segments.append(seg)
-    script_path = work / ("story-%s.script.json" % job_id)
-    with open(script_path, "w", encoding="utf-8") as fh:
-        json.dump({"title": title, "voice": voice, "segments": segments},
-                  fh, ensure_ascii=False, indent=2)
-
-    # 任务槽按 commentary 的约定建，前端轮询 /api/commentary/{job_id} 就能直接看到进度。
-    with app._commentary_lock:
-        app.commentary_jobs[job_id] = {
-            "status": "running", "error": "", "output_path": "", "progress": [],
-            "steps": [], "logs": [], "src_path": video, "title": title, "billing": {},
-            "story": {"name": name, "episode": episode, "paragraphs": len(paras),
-                      "script_path": str(script_path),
-                      "vision": {k: v for k, v in (vision_info or {}).items() if k != "trace"}},
-        }
     # 原字幕羽化（2026-12-12，用户「配字幕时原字幕得羽化，参考解说模块」）：
     # 解说模块走的是「前端面板 → feather_opt JSON → _parse_feather_opt → VDL_FEATHER_*」，
     # 讲史没有那个面板，这里直接给同一套默认值 —— 解说模块「勾了逐段自适应」时
@@ -2086,13 +1971,211 @@ def story_render(payload: StoryRenderRequest) -> dict:
     feather_opt = (payload.feather or "").strip()
     if not feather_opt:
         feather_opt = json.dumps({"mode": "fade", "dynamic": True})
-    app.executor.submit(
-        app._commentary_run, job_id, video, False, voice,
-        edit_only=str(script_path), title=title, feather_opt=feather_opt,
-    )
-    return {"job_id": job_id, "status": "running", "paragraphs": len(paras),
-            "video_duration": round(dur, 1), "script_path": str(script_path),
-            "vision": {k: v for k, v in (vision_info or {}).items() if k != "trace"}}
+
+    # 🔴 2026-12-17（1.1.84，用户「提交失败：被 WebKit 拦截」）：提交异步化。
+    #    以前「读懂画面选帧 + 拼几十条素材的素材带 + 写 script.json」全在请求里同步做，
+    #    动辄好几分钟：前端 WebKit/bridge 先超时判成提交失败，用户再点一次后端又起一条
+    #    （连点叠出 9 个素材带拼接）。现在先建 job 立刻返回 job_id，重活交给后台线程，
+    #    前端继续用现有 /api/commentary/{job_id} 轮询；准备阶段的两个业务终态
+    #    need_material / material_error 也随轮询结果回传（story_prep 字段）。
+    with app._commentary_lock:
+        _job = {
+            "status": "preparing", "error": "", "output_path": "", "progress": [],
+            "steps": [], "logs": [], "src_path": video, "title": title, "billing": {},
+            "prep_started_at": time.time(),
+            "story": {"name": name, "episode": episode, "paragraphs": len(paras),
+                      "script_path": "", "video_duration": _dur_out,
+                      "vision": {}},
+        }
+        app.commentary_jobs[job_id] = _job
+        _steps = app._ensure_commentary_steps(_job)
+        _steps[0]["status"] = "running"
+        _steps[0]["detail"] = "正在准备素材（读懂画面 / 拼接素材带，约数分钟）"
+        _steps[0]["updated_at"] = time.time()
+        _STORY_ACTIVE[_active_key] = job_id
+
+    def _story_prep_done(status: str, extra: dict) -> None:
+        """准备阶段终态（need_material / material_error / failed）写回 job，供轮询读取。"""
+        with app._commentary_lock:
+            _jj = app.commentary_jobs.get(job_id)
+            if _jj is None:
+                return
+            _jj["status"] = status
+            _jj["story_prep"] = extra
+            if status == "failed":
+                _jj["error"] = str(extra.get("message") or "准备素材失败")[:800]
+            for _s in (_jj.get("steps") or []):
+                if _s.get("status") == "running":
+                    _s["status"] = "error"
+                    _s["detail"] = str(extra.get("message") or "")[:200]
+                    _s["updated_at"] = time.time()
+                    break
+
+    def _story_prepare() -> None:
+        """后台线程：读懂画面 → 拼素材带 → 写 script.json → 交给 _commentary_run 渲染。"""
+        nonlocal dur, durs, video, vision_plan, vision_info, reel_path
+        try:
+            if payload.use_vision:
+                durs = reel_durations(paras)
+                if durs:
+                    durs[-1] = durs[-1] * 1.15 + 0.5
+                # 预读任务里已经配好了就直接用（整部剧几十上百段，自己重算要十几分钟）
+                _vt = _VISION_TASKS.get((payload.vision_task or "").strip()) or {}
+                _reuse = False
+                _cur_vh = _vids_hash(vids)
+                _plan_vh = str(_vt.get("vids_hash") or "")
+                # 🔴 素材指纹必须一致才能复用：plan 的 vidx 是素材下标，补空镜/换素材后
+                #    旧下标全错位。此前只比正文，导致补的素材被无视、缺口怎么补都不动。
+                _material_same = bool(_plan_vh) and _plan_vh == _cur_vh
+                if (_vt.get("plan") and _vt.get("plan_hash") == _paras_hash(paras)
+                        and _vt.get("durs") and _material_same):
+                    if len(_vt.get("durs") or []) == len(paras):
+                        vision_plan = [tuple(x) for x in _vt["plan"]]
+                        vision_info = dict(_vt.get("plan_info") or {})
+                        vision_info["reuse"] = "prepare"
+                        durs = list(_vt["durs"])
+                        _reuse = True
+                        _log.warning("[story] 复用预读配画面：%d 段（%d 个画面点，素材指纹一致）",
+                                     len(paras), len(vision_plan))
+                elif _vt and not _material_same:
+                    # 素材变了（尤其自动补了空镜）：不复用旧 plan，用完整素材列表重算，
+                    # 新素材才会进入候选帧、缺口才真正消失。
+                    _log.warning("[story] 素材集合变化（%s→%s，%d 条），重算配画面计划",
+                                 _plan_vh or "无", _cur_vh, len(vids))
+                if not _reuse:
+                    vision_plan, vision_info = _plan_by_vision(
+                        vids, paras, durs, payload.vision_interval,
+                        out_path=str(work / ("story-%s.vision.json" % job_id)),
+                        subject=name)
+                _log.warning("[story] 读懂画面：%s", json.dumps(
+                    {k: v for k, v in (vision_info or {}).items() if k != "trace"},
+                    ensure_ascii=False))
+            # 多素材、读懂画面，或单条撑不满旁白 → 铺一条「素材带」。
+            # 铺完之后管线拿到的是一条长度正好等于旁白总时长的视频，按段切画面天然对齐；
+            # 单条本来就够长时不动它（省一次重编码，实测 25 分钟 1080p 要 1~2 分钟）。
+            if vision_plan or len(vids) > 1 or need > dur * 0.95:
+                if not durs:
+                    durs = reel_durations(paras)
+                    # 🔴 最后一段留余量：中文 TTS 实际比「5 字/秒」略慢。实测 3 段估算 31.0s、
+                    #    实际配音 32.11s，按 31.0s 铺的素材带会把最后一句截掉 1.3 秒。
+                    #    只给最后一段加（前面的段必须精确对齐，加余量会让画面晚切换）。
+                    if durs:
+                        durs[-1] = durs[-1] * 1.15 + 0.5
+                try:
+                    reel_path = _build_material_reel(
+                        vids, durs, str(work / ("story-%s.reel.mp4" % job_id)), plan=vision_plan)
+                except InsufficientMaterial as e:
+                    # 用户要求「素材不够就找」：不直接报错打发人，而是把缺口算清楚回给前端，
+                    # 由前端自动去网上找素材补上、下完再重试出片（见 web/app.js autoFillMaterials）。
+                    gap = max(0.0, e.need - e.have)
+                    _log.warning("[story] 素材不足：现有 %.1fs / 需要 %.1fs / 缺口 %.1fs",
+                                 e.have, e.need, gap)
+                    _story_prep_done("need_material", {
+                        "status": "need_material",
+                        "need": round(e.need, 1),
+                        "have": round(e.have, 1),
+                        "gap": round(gap, 1),
+                        # 空镜普遍 8~15 秒，按 10 秒估要补几条
+                        "suggest": max(1, int(gap / 10.0) + 1),
+                        "n_videos": len(vids),
+                        # 🔴 说清「这次只用了几条素材」：曾有用户手握整部剧却被提示缺素材，
+                        #    真相是只选进 1 条成片（画面索引也只读到那 1 条），不是素材总量不够。
+                        "message": "这次只用了 %d 条素材、画面铺到 %.1f 秒，旁白要 %.1f 秒（还差 %.1f 秒）。"
+                                   "请多选几段素材或下载空镜；只选一条成片是铺不满的。"
+                                   % (len(vids), e.have, e.need, gap),
+                    })
+                    return
+                except Exception as e:  # noqa: BLE001 — 拼不出来别把出片整个毁掉
+                    _log.warning("[story] 素材带拼接失败，退回单条均分：%s", e)
+                    reel_path = ""
+                    # 🔴 2026-12-12 用户实测：点「开始出片」报「参考视频太短…请换更长的视频」，
+                    #    可他明明已经下了素材。根因就是这里 —— 拼接抛了**别的**异常（不是
+                    #    InsufficientMaterial），被静默吞掉后退回「单条均分」，紧接着被下面的
+                    #    长度闸门拦成 400「视频太短」。用户看到的是句跟真实原因完全无关的话，
+                    #    照它去换视频只会再撞一次。
+                    #    素材本来就不够长时，退回单条必然失败，所以这里直接把真实原因回给前端。
+                    if need > dur * 0.95:
+                        _story_prep_done("material_error", {
+                            "status": "material_error",
+                            "message": "素材拼接失败：%s" % (str(e)[:200] or "未知原因"),
+                            "need": round(need, 1), "have": round(dur, 1),
+                        })
+                        return
+
+            if reel_path:
+                video = reel_path
+                real = float(app._probe_video_duration(reel_path) or 0.0) or sum(durs)
+                # 拼接每段有 ±0.05s 误差，按实际总长等比归一化，保证最后一段 end == 成片总长，
+                # 否则管线末尾会「超出片尾余量」把最后几段旁白丢掉。
+                k = real / max(1e-6, sum(durs))
+                acc = 0.0
+                for i, text in enumerate(paras):
+                    d = durs[i] * k
+                    seg = {"start": round(acc, 3), "end": round(acc + d, 3), "narration": text}
+                    if i < len(secs) and isinstance(secs[i], str) and secs[i].strip():
+                        seg["note"] = secs[i].strip()
+                    segments.append(seg)
+                    acc += d
+                dur = real
+                _log.warning("[story] 素材带就绪：%d 段 / %d 条素材 / %.1fs -> %s",
+                             len(paras), len(vids), dur, reel_path)
+            else:
+                # 走到这里说明「单条素材本来就够长」（reel 分支没进，或拼接成功但为单条）。
+                # 🔴 2026-12-12 起不再抛 400「参考视频太短」：素材不够是「缺素材」，不是
+                #    「视频太短」—— 后者把人往「换更长的视频」上带，而真正该做的是补素材。
+                #    统一回 need_material，由前端自动找素材补上再重试（与多素材分支同一套）。
+                if need > dur * 0.95:
+                    gap = max(0.0, need - dur)
+                    _log.warning("[story] 单条素材不够：现有 %.1fs / 需要 %.1fs / 缺口 %.1fs",
+                                 dur, need, gap)
+                    _story_prep_done("need_material", {
+                        "status": "need_material",
+                        "need": round(need, 1), "have": round(dur, 1), "gap": round(gap, 1),
+                        "suggest": max(1, int(gap / 10.0) + 1),
+                        "n_videos": len(vids),
+                        "message": "这次只用了 %d 条素材、画面铺到 %.1f 秒，旁白要 %.1f 秒（还差 %.1f 秒）。"
+                                   "请多选几段素材或下载空镜；只选一条成片是铺不满的。"
+                                   % (len(vids), dur, need, gap),
+                    })
+                    return
+                step = dur / len(paras)
+                for i, text in enumerate(paras):
+                    seg = {
+                        "start": round(i * step, 3),
+                        "end": round(dur if i == len(paras) - 1 else (i + 1) * step, 3),
+                        "narration": text,
+                    }
+                    if i < len(secs) and isinstance(secs[i], str) and secs[i].strip():
+                        seg["note"] = secs[i].strip()
+                    segments.append(seg)
+            script_path = work / ("story-%s.script.json" % job_id)
+            with open(script_path, "w", encoding="utf-8") as fh:
+                json.dump({"title": title, "voice": voice, "segments": segments},
+                          fh, ensure_ascii=False, indent=2)
+
+
+            # 任务槽已提前建好：这里只把准备结果补进 story 字段，再交给解说管线渲染。
+            with app._commentary_lock:
+                _jj = app.commentary_jobs.get(job_id)
+                if _jj is not None:
+                    _jj["status"] = "running"
+                    _jj["src_path"] = video
+                    _jj.setdefault("story", {}).update({
+                        "script_path": str(script_path),
+                        "video_duration": round(dur, 1),
+                        "vision": {k: v for k, v in (vision_info or {}).items() if k != "trace"},
+                    })
+            app.executor.submit(
+                app._commentary_run, job_id, video, False, voice,
+                edit_only=str(script_path), title=title, feather_opt=feather_opt,
+            )
+        except Exception as _exc:  # noqa: BLE001 — 准备失败要让轮询看到原因
+            _log.warning("[story] 出片准备失败：%s", _exc)
+            _story_prep_done("failed", {"message": str(_exc)[:500]})
+
+    app.executor.submit(_story_prepare)
+    return {"job_id": job_id, "status": "preparing", "paragraphs": len(paras),
+            "video_duration": _dur_out, "script_path": "", "vision": {}}
 
 
 @router.post("/api/story/draft")

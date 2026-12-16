@@ -1096,6 +1096,12 @@ def commentary_status(job_id: str) -> dict:
               "range_end": job.get("range_end")}
     if job.get("script_path"):
         result["script_path"] = job["script_path"]
+    # 讲史出片（1.1.84）把准备阶段改成后台跑：准备期的业务终态（need_material /
+    # material_error）与讲史信息随轮询结果回传，前端据此补素材或提示真实原因。
+    if job.get("story_prep"):
+        result["story_prep"] = job["story_prep"]
+    if job.get("story"):
+        result["story"] = job["story"]
     return result
 
 @router.get("/api/commentary/{job_id}/file")

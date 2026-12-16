@@ -31155,6 +31155,11 @@ el.dwVidPlayer.hidden = true;
     // 不内置任何样例文稿：输入谁就只显示谁，绝不拿别人的稿子冒充。
 
     var running = false;
+    // 1.1.84：出片轮询单实例化 + 提交异步化后的状态标记。
+    // 以前提交请求同步挂几分钟，超时后用户再点会叠出多条任务；现在提交立刻拿 job_id，
+    // 这里记住当前在轮的 job，同一时间只留一个轮询定时器。
+    var _renderPollTimer = null;
+    var _renderPollJob = '';
 
     function addStep(title, detail, state) {
       var row = document.createElement('div');
@@ -31762,9 +31767,30 @@ el.dwVidPlayer.hidden = true;
 
     function pollRender(jobId) {
       var ticks = 0;
+      if (_renderPollTimer) { clearInterval(_renderPollTimer); _renderPollTimer = null; }
+      _renderPollJob = jobId;
+      if (renderGo) { renderGo.disabled = true; renderGo.textContent = '正在准备素材（约数分钟）'; }
       var timer = setInterval(function () {
         fetch('/api/commentary/' + jobId, { headers: storyHeaders() }).then(function (r) { return r.json(); }).then(function (j) {
           if (!j || j.detail) return;
+          // 1.1.84：准备阶段在后台跑，业务终态（need_material / material_error）随轮询回来。
+          if (j.status === 'need_material' || j.status === 'material_error') {
+            clearInterval(timer);
+            _renderPollTimer = null; _renderPollJob = '';
+            if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
+            if (j.status === 'need_material') {
+              autoFillMaterials(j.story_prep || {});
+              return;
+            }
+            var _em = (j.story_prep && j.story_prep.message) || j.error || '未知原因';
+            renderMsg('❌ 素材拼接失败：' + _em
+              + '。可以先少选几段素材再试，或把出片段数调小。');
+            if (renderResult) {
+              renderResult.hidden = false;
+              renderResult.textContent = '❌ 素材拼接失败：' + _em;
+            }
+            return;
+          }
           var steps = j.steps || [];
           // 🔴 2026-12-16 用户「加进度显示」：原来只拼 j.status + 最后一个 step 名，
           //    最后一阶段恰好叫「完成」时会显示「出片中… completed · 完成」这种自相矛盾文案。
@@ -31781,17 +31807,22 @@ el.dwVidPlayer.hidden = true;
           var etaS = (typeof j.eta_remaining === 'number' && j.eta_remaining > 0)
             ? ' · 预计还需约 ' + Math.max(1, Math.round(j.eta_remaining / 60)) + ' 分钟' : '';
           ticks++;
-          if (j.status === 'completed') {
+          if (j.status === 'preparing') {
+            renderMsg('正在准备素材（读懂画面 / 拼接素材带，约数分钟）… 已等 ' + (ticks * 2) + ' 秒');
+          } else if (j.status === 'completed') {
             renderMsg('出片完成 · 用时约 ' + (ticks * 2) + ' 秒');
           } else if (j.status === 'error' || j.status === 'failed') {
             renderMsg('出片失败：' + (j.error || '未知错误'));
           } else {
+            if (renderGo) renderGo.textContent = '出片中…';
             renderMsg('出片中… ' + phase
               + (curStep && curStep.detail ? '（' + String(curStep.detail).slice(0, 40) + '）' : '')
               + etaS + '（已等 ' + (ticks * 2) + ' 秒）');
           }
           if (j.status === 'completed' || j.status === 'error' || j.status === 'failed') {
             clearInterval(timer);
+            _renderPollTimer = null; _renderPollJob = '';
+            if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
             if (renderResult) {
               renderResult.hidden = false;
               renderResult.textContent = '';
@@ -31825,6 +31856,7 @@ el.dwVidPlayer.hidden = true;
           }
         }).catch(function () { /* 单轮轮询失败不致命 */ });
       }, 2000);
+      _renderPollTimer = timer;
     }
 
     // 「开始出片」的选素材决策：能自动认出就直接用，实在没有才弹文件对话框。
@@ -32153,7 +32185,9 @@ el.dwVidPlayer.hidden = true;
       if (!skipVision && visionWanted()) { prepareVisionThenRender(); return; }
       var lim = parseInt((renderLimit && renderLimit.value) || '0', 10);
       if (isNaN(lim) || lim < 0) lim = 0;
-      if (renderGo) { renderGo.disabled = true; renderGo.textContent = '提交中…'; }
+      _renderPollJob = '';
+      if (_renderPollTimer) { clearInterval(_renderPollTimer); _renderPollTimer = null; }
+      if (renderGo) { renderGo.disabled = true; renderGo.textContent = '正在准备素材（约数分钟）'; }
       if (renderResult) renderResult.hidden = true;
       var _vids = cleanVideos();
       renderMsg(seriesVideos.length
@@ -32194,6 +32228,13 @@ el.dwVidPlayer.hidden = true;
         }
         if (!res.ok || !d.job_id) throw new Error(d.detail || '提交失败');
         _autoFillRound = 0;   // 成功提交，补素材轮次归零
+        // 1.1.84：同人物同集已有任务在跑时后端直接返回原 job_id（reused），
+        // 不再新起一条，跟着那个任务继续看进度即可。
+        if (d.reused) {
+          renderMsg('这一集已经在出片中（任务 ' + d.job_id + '），继续查看进度…');
+          pollRender(d.job_id);
+          return;
+        }
         // 读懂画面是否真的按内容配对：后端返回 by_llm（模型选中的句数），
         // 只报「读了几帧」用户看不出效果，必须说清「几句是按画面内容配的」。
         var _vi = d.vision || {};
@@ -32205,7 +32246,8 @@ el.dwVidPlayer.hidden = true;
       }).catch(function (e) {
         renderMsg('❌ 提交失败：' + (e && e.message ? e.message : e));
       }).then(function () {
-        if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
+        // 有任务在轮询时按钮保持禁用（pollRender 结束时自己恢复），避免连点叠任务
+        if (renderGo && !_renderPollJob) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
       });
     }
     if (renderPick) renderPick.addEventListener('click', pickRenderVideo);
