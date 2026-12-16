@@ -97,8 +97,12 @@ def test_rotate_is_pure_no_side_effect_on_input():
 def test_story_render_passes_feather_opt():
     """讲史出片必须把 feather_opt 传给 _commentary_run（原来一个都没传）。"""
     src = STORY_PY.read_text(encoding="utf-8")
-    call = src.split("app.executor.submit(", 1)[1].split("return {", 1)[0]
-    assert "_commentary_run" in call
+    # 可能有多个 submit（如写稿后的后台定音），精确定位讲史出片那次 _commentary_run 调用，
+    # 不能假设它是「第一个」——否则新增任何更早的 submit 都会让断言切错对象。
+    calls = [seg.split("return {", 1)[0] for seg in src.split("app.executor.submit(")[1:]]
+    render_calls = [c for c in calls if "_commentary_run" in c]
+    assert render_calls, "未找到讲史出片 _commentary_run 的 submit 调用"
+    call = render_calls[0]
     assert "feather_opt=feather_opt" in call
     # 默认值必须带 dynamic（逐段自适应），与解说模块勾选时下发的口径一致
     assert '"mode": "fade", "dynamic": True' in src
