@@ -2268,20 +2268,21 @@ def _run_full(job_id: str) -> None:
                     temperature=0.8,
                 )
                 ps, _ = _split_draft(lines)
-            seg_start = len(job["paragraphs"])
+            # 跨章去重：模型逐章重开时会把开头几段整段重写，全文只留首次出现。
+            # pos = 段内容→新下标（判重）；old2new = 原下标→新下标（供边界修正）。
             if ps:
-                # 跨章去重：模型逐章重开时会把开头几段整段重写，全文只留首次出现。
-                # 对已有段落建 原下标→新下标 映射，去重后同步修正 section_breaks。
-                old2new = {}
-                dedup_full = []
+                pos, old2new, dedup_full = {}, {}, []
                 for n, op in enumerate(job["paragraphs"]):
-                    if op in old2new:
+                    if op in pos:
+                        old2new[n] = pos[op]          # 重复段映射到它首次出现处
                         continue
-                    old2new[n] = len(dedup_full)
+                    old2new[n] = pos[op] = len(dedup_full)
                     dedup_full.append(op)
+                seg_start = len(dedup_full)           # 本章起点 = 去重后旧段落数
                 for op in ps:
-                    if op in old2new:
+                    if op in pos:
                         continue
+                    pos[op] = len(dedup_full)
                     dedup_full.append(op)
                 if len(dedup_full) != len(job["paragraphs"]) + len(ps):
                     for b in section_breaks:
@@ -2293,6 +2294,8 @@ def _run_full(job_id: str) -> None:
                 else:
                     job["paragraphs"].extend(ps)
                 prev_tail = " ".join(job["paragraphs"][-2:])
+            else:
+                seg_start = len(job["paragraphs"])
             section_breaks.append({"no": idx, "title": sec.get("title", ""),
                                    "start": seg_start, "end": len(job["paragraphs"])})
             job["section_breaks"] = section_breaks
