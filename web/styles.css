@@ -8295,3 +8295,33 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #storyView .story-notready.is-error .story-notready-body { color: #b91c1c; }
 #storyView .story-step.is-fail { opacity: 1; }
 #storyView .story-step.is-fail .story-step-dot { background: #dc2626; color: #fff; border-color: #dc2626; }
+
+/* ===== 讲史·配音读音校对清单（2026-12-17）===== */
+#storyView .story-pron { border: 1px solid var(--line); border-radius: 8px; margin: .1rem 0 .7rem;
+  background: var(--bg-soft, rgba(127,127,127,.04)); overflow: hidden; }
+#storyView .story-pron-head { display: flex; align-items: center; gap: .6rem; padding: .45rem .7rem; flex-wrap: wrap; }
+#storyView .story-pron-toggle { font-size: .88rem; font-weight: 600; color: var(--text); cursor: pointer;
+  background: none; border: none; padding: 0; }
+#storyView .story-pron-toggle::before { content: '▸ '; color: var(--brand, #4F46E5); }
+#storyView .story-pron-toggle[aria-expanded="true"]::before { content: '▾ '; }
+#storyView .story-pron-count { font-size: .76rem; font-weight: 400; color: var(--brand, #4F46E5); }
+#storyView .story-pron-sub { font-size: .74rem; color: var(--muted, #8b90a6); line-height: 1.5; }
+#storyView .story-pron-body { padding: .3rem .7rem .7rem; }
+#storyView .story-pron-toolbar { display: flex; align-items: center; gap: .5rem; margin-bottom: .5rem; flex-wrap: wrap; }
+#storyView .story-pron-msg { font-size: .78rem; color: var(--brand, #4F46E5); }
+#storyView .story-pron-cols, #storyView .story-pron-row { display: grid;
+  grid-template-columns: minmax(120px,1fr) minmax(120px,1fr) minmax(150px,auto); gap: .5rem; align-items: center; }
+#storyView .story-pron-cols { font-size: .72rem; color: var(--muted, #8b90a6); padding: 0 .2rem .3rem;
+  border-bottom: 1px dashed var(--line); }
+#storyView .story-pron-rows { max-height: 300px; overflow: auto; }
+#storyView .story-pron-row { padding: .3rem .2rem; border-bottom: 1px solid rgba(127,127,127,.12); }
+#storyView .story-pron-row input { width: 100%; height: 28px; font-size: .82rem; }
+#storyView .story-pron-row.is-off input { opacity: .55; text-decoration: line-through; }
+#storyView .story-pron-meta { display: flex; align-items: center; gap: .35rem; font-size: .72rem; color: var(--muted, #8b90a6); }
+#storyView .story-pron-src { padding: 1px 6px; border-radius: 10px; background: var(--bg-soft, #eef0f4); white-space: nowrap; }
+#storyView .story-pron-src.auto { background: #fef3c7; color: #92400e; }
+#storyView .story-pron-src.manual { background: #dbeafe; color: #1e40af; }
+#storyView .story-pron-act { cursor: pointer; border: none; background: none; color: var(--brand, #4F46E5); font-size: .74rem; padding: 1px 4px; }
+#storyView .story-pron-act:hover { text-decoration: underline; }
+#storyView .story-pron-add { display: flex; align-items: center; gap: .5rem; margin-top: .55rem; flex-wrap: wrap; }
+#storyView .story-pron-add input { width: 150px; height: 30px; font-size: .82rem; }

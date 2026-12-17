@@ -1476,6 +1476,8 @@ run_one test_story_material_pool.py
 run_pytest_root test_story_vision_parse.py
 # 手动片头/片尾跳过秒数接线守卫（2026-12-17）：填一次套全部，预读/出片同源。
 run_pytest_root test_story_manual_edges.py
+# 配音读音校对清单（2026-12-17）：AI 自动定音黑盒可见可改，关掉的词写占位防复发。
+run_pytest_root test_story_pron_audit.py
 
 echo ""
 echo "========================================="

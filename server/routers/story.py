@@ -778,6 +778,56 @@ def _save_full(name: str, payload: dict) -> str:
 # 铁律：定音在后台线程做，失败只记日志、绝不让写稿/保存失败；用户手配的词优先不被覆盖。
 _PRON_DICT_PATH = os.path.join(os.path.expanduser("~"), ".video-downloader", "tts_pronunciation.json")
 
+# 读音校对清单（2026-12-17）：AI 自动定音是黑盒，用户看不到它改了什么。
+# 这里给词典加下划线元数据 _meta（auto/manual 两列来源），下划线 key 不会被
+# TTS 的 _load_pron_dict 加载（那里过滤 startswith("_")），也不影响替换。
+# 并发：后台定音线程与「保存校对」接口可能同时写文件 —— 全程持锁 + 原子替换。
+_PRON_LOCK = threading.Lock()
+
+
+def _pron_load_raw() -> tuple:
+    """持锁读取词典 → (mappings, notes)。notes 含下划线说明行与 _meta。"""
+    mappings, notes = {}, {}
+    try:
+        if os.path.isfile(_PRON_DICT_PATH):
+            with open(_PRON_DICT_PATH, encoding="utf-8") as fh:
+                raw = json.load(fh)
+            if isinstance(raw, dict):
+                for k, v in raw.items():
+                    sk = str(k)
+                    if sk.startswith("_"):
+                        notes[sk] = v
+                    elif sk.strip():
+                        mappings[sk] = str(v)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("[读音] 读词典失败（忽略）：%s", exc)
+    return mappings, notes
+
+
+def _pron_dump_raw(mappings: dict, notes: dict):
+    """原子写回词典；调用方须持 _PRON_LOCK。下划线说明行原样保留。"""
+    os.makedirs(os.path.dirname(_PRON_DICT_PATH), exist_ok=True)
+    merged = dict(notes)
+    merged.update(mappings)
+    tmp = _PRON_DICT_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(merged, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, _PRON_DICT_PATH)
+
+
+def _pron_meta(notes: dict) -> dict:
+    m = notes.get("_meta")
+    return dict(m) if isinstance(m, dict) else {}
+
+
+def _pron_source(key: str, notes: dict) -> str:
+    m = _pron_meta(notes)
+    if key in (m.get("manual") or []):
+        return "manual"
+    if key in (m.get("auto") or []):
+        return "auto"
+    return "base"
+
 
 def _pron_prompt(name: str, paragraphs: list) -> str:
     # 只让模型列「字面读音≠该处实际读音」的专有名词/多音字；正文里读音正常的字不要列。
@@ -818,37 +868,23 @@ def _merge_pron_dict(new: dict) -> int:
     if not clean:
         return 0
     try:
-        os.makedirs(os.path.dirname(_PRON_DICT_PATH), exist_ok=True)
-        old = {}
-        if os.path.isfile(_PRON_DICT_PATH):
-            with open(_PRON_DICT_PATH, encoding="utf-8") as fh:
-                raw = json.load(fh)
-            if isinstance(raw, dict):
-                old = {str(k): str(v) for k, v in raw.items()
-                       if str(k).strip() and not str(k).startswith("_")}
-        added = 0
-        for k, v in clean.items():
-            if k not in old:          # 用户手配的词优先，绝不覆盖
-                old[k] = v
-                added += 1
-        if added:
-            # 保留原有下划线说明行（若有），写回时一并带上
-            notes = {}
-            if os.path.isfile(_PRON_DICT_PATH):
-                try:
-                    with open(_PRON_DICT_PATH, encoding="utf-8") as fh:
-                        notes = {k: v for k, v in json.load(fh).items() if str(k).startswith("_")}
-                except Exception:
-                    pass
-            merged = dict(notes)
-            merged.update(old)
-            tmp = _PRON_DICT_PATH + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(merged, fh, ensure_ascii=False, indent=2)
-            os.replace(tmp, _PRON_DICT_PATH)
-            _log.warning("[读音根除] 词典新增 %d 条：%s", added,
-                         ", ".join("%s→%s" % (k, clean[k]) for k in clean if k in old and old[k] == clean[k]))
-        return added
+        with _PRON_LOCK:
+            old, notes = _pron_load_raw()
+            meta = _pron_meta(notes)
+            auto_set = set(meta.get("auto") or [])
+            added = 0
+            for k, v in clean.items():
+                if k not in old:          # 已有条目（含用户占位/手配）绝不覆盖
+                    old[k] = v
+                    auto_set.add(k)       # 标记为 AI 自动定音来源，供校对清单展示
+                    added += 1
+            if added:
+                meta["auto"] = sorted(auto_set)
+                notes["_meta"] = meta
+                _pron_dump_raw(old, notes)
+                _log.warning("[读音根除] 词典新增 %d 条：%s", added,
+                             ", ".join("%s→%s" % (k, clean[k]) for k in clean if k in old and old[k] == clean[k]))
+            return added
     except Exception as exc:  # noqa: BLE001
         _log.warning("[读音根除] 合并词典失败（忽略，不影响出片）：%s", exc)
         return 0
@@ -935,6 +971,80 @@ def story_save(payload: StorySaveRequest) -> dict:
         json.dump(old, fh, ensure_ascii=False, indent=2)
     os.replace(tmp, path)   # 原子替换：中途崩了也不会留下半截 JSON
     return {"saved": True, "path": path, "paragraphs": len(paras), "words": words}
+
+
+# ===== 读音校对清单（2026-12-17）=====
+# 用户诉求：AI 自动定音是黑盒，把「朱五四(sì)」误当「朱重四(chóng)」写成朱五崇，
+# 字幕显示原文、配音念错音，用户事前看不到。清单把词典全部映射读出来给人审，
+# 可删/可改/可加；保存后下次出片新文本自动重念（缓存 key 含 text）。
+class StoryPronSaveRequest(BaseModel):
+    items: list[dict] = []   # [{"key": "朱五四", "value": "朱五四", "enabled": True}, ...]
+
+
+@router.post("/api/story/pron/list")
+def story_pron_list() -> dict:
+    """读取当前读音词典，逐条标注来源（auto=AI自动 / manual=用户手配 / base=出厂预置）。"""
+    with _PRON_LOCK:
+        mappings, notes = _pron_load_raw()
+    meta = _pron_meta(notes)
+    manual_set = set(meta.get("manual") or [])
+    auto_set = set(meta.get("auto") or [])
+    items = []
+    for k, v in mappings.items():
+        # value==key 的占位 = 用户关掉的条目（恢复原音），不展示为生效映射，
+        # 但仍回传，让前端能显示「已关闭」并支持重新打开。
+        if k.startswith("_"):
+            continue
+        src = "manual" if k in manual_set else ("auto" if k in auto_set else "base")
+        items.append({
+            "key": k, "value": v, "source": src,
+            "enabled": (v != k),   # value==key 视为已关闭（按原字念）
+        })
+    # AI 自动定音(auto)排最前 —— 这些正是最需要人工过目的；其次用户手配(manual)、出厂(base)。
+    _order = {"auto": 0, "manual": 1, "base": 2}
+    items.sort(key=lambda x: (_order.get(x["source"], 9), x["key"]))
+    return {"ok": True, "items": items, "path": _PRON_DICT_PATH}
+
+
+@router.post("/api/story/pron/save")
+def story_pron_save(payload: StoryPronSaveRequest) -> dict:
+    """保存用户校对结果：整表替换映射，保留下划线说明行与 _meta 来源。"""
+    new_items = payload.items or []
+    with _PRON_LOCK:
+        old, notes = _pron_load_raw()
+        meta = _pron_meta(notes)
+        auto_set = set(meta.get("auto") or [])
+        manual_set = set(meta.get("manual") or [])
+        new_map = {}
+        for it in new_items:
+            if not isinstance(it, dict):
+                continue
+            k = str(it.get("key") or "").strip()
+            v = str(it.get("value") or "").strip()
+            if not k or k.startswith("_") or len(k) > 40 or len(v) > 40:
+                continue
+            if not it.get("enabled", True):
+                # 关闭 = 写 key:key 占位：既不改读音，又占住 key 让 AI 定音不会再写回
+                v = k
+            if not v:
+                continue
+            new_map[k] = v
+            # 只有「用户真的改过值」或「新增」的条目才归为 manual；
+            # 没动过的保留原来源，避免点一次保存就把 AI 自动标记全冲掉。
+            changed = (k not in old) or (old.get(k) != v) or (not it.get("enabled", True))
+            if changed:
+                manual_set.add(k)
+                auto_set.discard(k)
+        # 用户从清单删掉的旧条目：写成 key:key 占位而不是真删。
+        # 真删会让下次 AI 定音把它重新加回来 → 用户刚关掉的错误读音又复活。
+        for k, oldv in old.items():
+            if k not in new_map and oldv != k:
+                new_map[k] = k
+        meta["auto"] = sorted(auto_set)
+        meta["manual"] = sorted(manual_set)
+        notes["_meta"] = meta
+        _pron_dump_raw(new_map, notes)
+    return {"ok": True, "count": len(new_map), "path": _PRON_DICT_PATH}
 
 
 # 常见历史人物的关联词：标题里未必写朝代/政权，靠这些词才能在本机素材里命中。

@@ -4159,6 +4159,29 @@
         </div>
         <div class="story-split-result" id="storySplitResult" hidden></div>
       </div>
+      <div class="story-pron" id="storyPron">
+        <div class="story-pron-head">
+          <button type="button" class="story-pron-toggle" id="storyPronToggle" aria-expanded="false">
+            🔤 配音读音校对 <span class="story-pron-count" id="storyPronCount"></span>
+          </button>
+          <span class="story-pron-sub">AI 自动定音可能有错（如把「朱五四」读成「朱五崇」），保存后下次出片按校对后的音重念；字幕始终显示原文。</span>
+        </div>
+        <div class="story-pron-body" id="storyPronBody" hidden>
+          <div class="story-pron-toolbar">
+            <button type="button" class="btn btn-sm" id="storyPronRefresh">↻ 重新读取</button>
+            <button type="button" class="btn btn-sm btn-primary" id="storyPronSave">💾 保存校对</button>
+            <span class="story-pron-msg" id="storyPronMsg"></span>
+          </div>
+          <div class="story-pron-cols"><span>原文（字幕显示）</span><span>配音读作</span><span>来源 / 操作</span></div>
+          <div class="story-pron-rows" id="storyPronRows"></div>
+          <div class="story-pron-add">
+            <input type="text" id="storyPronNewKey" class="adv-input" placeholder="原文，如 朱五四" />
+            <span>→</span>
+            <input type="text" id="storyPronNewVal" class="adv-input" placeholder="读作，如 朱五四" />
+            <button type="button" class="btn btn-sm" id="storyPronAdd">＋ 添加一条</button>
+          </div>
+        </div>
+      </div>
       <div class="story-bar">
         <button class="btn btn-primary" data-story-act="start">✅ 定稿，开始做视频</button>
         <button class="btn" data-story-act="polish">✨ 全文润色</button>

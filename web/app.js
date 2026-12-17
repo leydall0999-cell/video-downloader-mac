@@ -31157,6 +31157,144 @@ el.dwVidPlayer.hidden = true;
       return attempt(1);
     }
 
+    // ===== 配音读音校对清单（2026-12-17）=====
+    // AI 自动定音是黑盒（曾把「朱五四 sì」写成「朱五崇 chóng」），把词典全部映射
+    // 读给用户审：可关掉某条（写占位按原字念）、改读音、加新词；保存后下次出片生效。
+    var pronBox = document.getElementById('storyPron');
+    var pronToggle = document.getElementById('storyPronToggle');
+    var pronBody = document.getElementById('storyPronBody');
+    var pronRows = document.getElementById('storyPronRows');
+    var pronCount = document.getElementById('storyPronCount');
+    var pronMsg = document.getElementById('storyPronMsg');
+    var _pronItems = [];
+
+    function escPron(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+
+    function pronRenderRows() {
+      if (!pronRows) return;
+      pronRows.innerHTML = '';
+      var shown = 0;
+      var srcLabel = { auto: 'AI自动', manual: '手动', base: '预置' };
+      for (var i = 0; i < _pronItems.length; i++) {
+        var it = _pronItems[i];
+        var row = document.createElement('div');
+        row.className = 'story-pron-row' + (it.enabled ? '' : ' is-off');
+        row.innerHTML =
+          '<input type="text" class="pron-key" value="' + escPron(it.key) + '" />' +
+          '<input type="text" class="pron-val" value="' + escPron(it.value) + '" />' +
+          '<span class="story-pron-meta">' +
+            '<span class="story-pron-src ' + escPron(it.source) + '">' + (srcLabel[it.source] || it.source) + '</span>' +
+            '<button type="button" class="story-pron-act pron-toggle-one">' + (it.enabled ? '关闭' : '开启') + '</button>' +
+            '<button type="button" class="story-pron-act pron-del">删除</button>' +
+          '</span>';
+        (function (idx, r) {
+          r.querySelector('.pron-key').addEventListener('input', function (e) { _pronItems[idx].key = e.target.value; });
+          r.querySelector('.pron-val').addEventListener('input', function (e) { _pronItems[idx].value = e.target.value; });
+          r.querySelector('.pron-toggle-one').addEventListener('click', function () {
+            _pronItems[idx].enabled = !_pronItems[idx].enabled;
+            pronRenderRows();
+          });
+          r.querySelector('.pron-del').addEventListener('click', function () {
+            _pronItems.splice(idx, 1);
+            pronRenderRows();
+          });
+        })(i, row);
+        pronRows.appendChild(row);
+        shown++;
+      }
+      if (!shown) {
+        var empty = document.createElement('div');
+        empty.className = 'story-pron-sub';
+        empty.textContent = '当前没有读音映射。AI 定音会在写稿时自动补充，也可在下方手动添加。';
+        pronRows.appendChild(empty);
+      }
+      if (pronCount) {
+        var on = _pronItems.filter(function (x) { return x.enabled; }).length;
+        pronCount.textContent = '（' + on + ' 条生效' + (_pronItems.length - on ? ' · ' + (_pronItems.length - on) + ' 条已关闭' : '') + '）';
+      }
+    }
+
+    function pronLoad() {
+      if (!pronMsg) return;
+      pronMsg.textContent = '读取中…';
+      storyFetchRetry('/api/story/pron/list', {
+        method: 'POST', headers: storyHeaders(), body: '{}'
+      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (res.ok && res.d && res.d.ok) {
+            _pronItems = (res.d.items || []).slice();
+            pronRenderRows();
+            pronMsg.textContent = '已读取 ' + _pronItems.length + ' 条（AI自动的排在最前）。';
+          } else {
+            pronMsg.textContent = '❌ 读取失败：' + ((res.d && res.d.detail) || '未知错误');
+          }
+        }).catch(function (e) { pronMsg.textContent = '❌ 读取失败：' + e; });
+    }
+
+    function pronLoadQuiet() {
+      // 静默版：只拉数据渲染角标，不动 msg（文稿就绪时自动调用，不打扰用户）。
+      storyFetchRetry('/api/story/pron/list', {
+        method: 'POST', headers: storyHeaders(), body: '{}'
+      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (res.ok && res.d && res.d.ok) {
+            _pronItems = (res.d.items || []).slice();
+            pronRenderRows();
+          }
+        }).catch(function () {});
+    }
+
+    function pronSave() {
+      if (!pronMsg) return;
+      // 过滤空 key；value 为空则按原字念
+      var items = _pronItems.filter(function (x) { return (x.key || '').trim(); }).map(function (x) {
+        return { key: x.key.trim(), value: (x.value || x.key).trim(), enabled: !!x.enabled };
+      });
+      var btn = document.getElementById('storyPronSave');
+      var oldLabel = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
+      pronMsg.textContent = '保存中…';
+      storyFetchRetry('/api/story/pron/save', {
+        method: 'POST', headers: storyHeaders(), body: JSON.stringify({ items: items })
+      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (res.ok && res.d && res.d.ok) {
+            pronMsg.textContent = '✅ 已保存 ' + res.d.count + ' 条，下次出片按校对后的音重念。';
+            pronLoad();
+          } else {
+            pronMsg.textContent = '❌ 保存失败：' + ((res.d && res.d.detail) || '未知错误');
+          }
+        }).catch(function (e) { pronMsg.textContent = '❌ 保存失败：' + e; })
+        .then(function () { if (btn) { btn.disabled = false; btn.textContent = oldLabel; } });
+    }
+
+    if (pronToggle && pronBody) {
+      pronToggle.addEventListener('click', function () {
+        var open = pronBody.hidden;
+        pronBody.hidden = !open;
+        pronToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open) pronLoad();
+      });
+    }
+    var pronRefresh = document.getElementById('storyPronRefresh');
+    if (pronRefresh) pronRefresh.addEventListener('click', pronLoad);
+    var pronSaveBtn = document.getElementById('storyPronSave');
+    if (pronSaveBtn) pronSaveBtn.addEventListener('click', pronSave);
+    var pronAdd = document.getElementById('storyPronAdd');
+    if (pronAdd) pronAdd.addEventListener('click', function () {
+      var k = document.getElementById('storyPronNewKey');
+      var v = document.getElementById('storyPronNewVal');
+      if (!k || !k.value.trim()) { if (pronMsg) pronMsg.textContent = '请填原文。'; return; }
+      _pronItems.unshift({ key: k.value.trim(), value: (v && v.value.trim()) || k.value.trim(), enabled: true, source: 'manual' });
+      k.value = ''; if (v) v.value = '';
+      pronRenderRows();
+      if (pronMsg) pronMsg.textContent = '已添加一条（还没保存，点「保存校对」生效）。';
+    });
+
     if (!startBtn || !stepsBox || !parasBox) return;
 
     // 不内置任何样例文稿：输入谁就只显示谁，绝不拿别人的稿子冒充。
@@ -32493,6 +32631,9 @@ el.dwVidPlayer.hidden = true;
 
     function renderDraft(out, name) {
       clearReview();
+      // 文稿就绪 → 顺手静默读一次读音词典，更新校对卡片角标（卡片默认折叠，不打扰）。
+      // AI 定音是在写稿保存时后台触发的，此刻词典可能刚更新完，读一次能拿到最新条数。
+      if (typeof pronLoadQuiet === 'function') pronLoadQuiet();
       var list = out.paragraphs || [];
       list.forEach(function (t, i) { parasBox.appendChild(buildPara(t, i, name)); });
       if (meta) {
