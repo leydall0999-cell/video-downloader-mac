@@ -161,3 +161,45 @@ def test_trim_index_edges_keeps_frames_when_all_cut():
     indexes = {"short.mp4": {"duration": 100.0, "frames": [{"t": 5.0, "d": "x"}]}}
     out = sv.trim_index_edges(indexes, intro_sec=90.0, outro_sec=20.0)
     assert out["short.mp4"]["frames"] == [{"t": 5.0, "d": "x"}]
+
+
+def test_recollection_mv_neighbor_drops_unclear_desc_frame():
+    """2026-12-17 用户「片头片尾还是没解决」：主题曲MV帧描述不稳定，
+    有的写书法歌词、有的只写「戴草帽小孩+豆子」；后者时间上紧邻前者（实测差11秒），
+    必须随锚点一起剔除，否则又被配到旁白开头。"""
+    idx = {
+        "朱元璋 第23集.mp4": {
+            "duration": 2803.5,
+            "frames": [
+                {"t": 120.0, "d": "宫殿里百官朝拜"},
+                {"t": 2597.0, "d": "荒地上黑衣人，右侧书法文字“少年我知是鹏”"},
+                {"t": 2607.9, "d": "画面中有一个戴着草帽的小孩，背景中有一些豆子。"},
+                {"t": 2700.0, "d": "将军带兵行军"},
+            ],
+        },
+    }
+    out = sv.drop_recollection_mv_frames(idx)
+    kept = [f["t"] for f in out["朱元璋 第23集.mp4"]["frames"]]
+    assert 2597.0 not in kept, "锚点MV帧应被剔"
+    assert 2607.9 not in kept, "描述不清的相邻MV帧也应被剔"
+    assert 120.0 in kept and 2700.0 in kept, "正片帧必须保留"
+    assert [f["t"] for f in idx["朱元璋 第23集.mp4"]["frames"]] == [120.0, 2597.0, 2607.9, 2700.0], "不得修改入参"
+
+
+def test_recollection_mv_short_video_untouched():
+    """空镜/短视频（<600s）不碰，避免误伤。"""
+    idx = {"空镜.mp4": {"duration": 30.0, "frames": [
+        {"t": 1.0, "d": "书法文字童年我的"},
+        {"t": 2.0, "d": "草帽小孩"},
+    ]}}
+    out = sv.drop_recollection_mv_frames(idx)
+    assert len(out["空镜.mp4"]["frames"]) == 2
+
+
+def test_recollection_mv_keeps_frames_when_all_dropped():
+    """极端：素材全是MV帧时保留原帧，绝不让出片无画面。"""
+    idx = {"ep.mp4": {"duration": 2800.0, "frames": [
+        {"t": 2600.0, "d": "书法文字“童年我的”"},
+    ]}}
+    out = sv.drop_recollection_mv_frames(idx)
+    assert len(out["ep.mp4"]["frames"]) == 1

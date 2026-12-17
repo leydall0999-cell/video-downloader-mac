@@ -56,3 +56,14 @@ def test_frontend_inputs_and_submits_edges():
     # 预读和出片都提交
     assert js.count("intro_sec: storyEdgeVal('storyIntroSec')") >= 2, "预读/出片都要提交片头"
     assert js.count("outro_sec: storyEdgeVal('storyOutroSec')") >= 2, "预读/出片都要提交片尾"
+
+
+def test_recollection_mv_filter_wired_both_ends():
+    """片尾主题曲MV自动剔除：_plan_by_vision 调用 + 旧plan作废标记都必须在。"""
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parents[2]
+    story = (root / "server" / "routers" / "story.py").read_text(encoding="utf-8")
+    sv = (root / "server" / "story_vision.py").read_text(encoding="utf-8")
+    assert "def drop_recollection_mv_frames(" in sv, "缺自动剔除函数"
+    assert "indexes = sv.drop_recollection_mv_frames(indexes)" in story, "预读/出片同源的_public调用必须在"
+    assert "_filter_same" in story and 'task["filter_ver"]' in story, "修复前的旧plan必须作废重算"

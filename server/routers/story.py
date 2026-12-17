@@ -114,6 +114,9 @@ def _plan_by_vision(videos: list, paras: list, durs: list, interval: float = 0.0
         if not indexes:
             return None, {"ok": False,
                           "reason": "视觉模型未配置或全部端点失败（已退回按顺序均分）"}
+        # 自动剔除主题曲MV/回忆歌词大字区（含描述不清的相邻帧）——不改抽帧/缓存键。
+        # 预读/出片都走这里 ⇒ 帧集合一致，vidx 不漂。
+        indexes = sv.drop_recollection_mv_frames(indexes)
         # 手动片头/片尾跳过：在索引层裁掉落在该区间的帧（不改抽帧/缓存键）。
         # 每集片头片尾时长一致，填一次套用到所有集；预读/出片都走这里 ⇒ 帧集合一致，vidx 不漂。
         if intro_sec > 0 or outro_sec > 0:
@@ -2099,8 +2102,12 @@ def story_render(payload: StoryRenderRequest) -> dict:
                 _edge_key = "%.1f/%.1f" % (float(payload.intro_sec or 0.0),
                                           float(payload.outro_sec or 0.0))
                 _edge_same = str(_vt.get("edge_key") or "0.0/0.0") == _edge_key
+                # 过滤算法升级（2026-12-17 主题曲MV自动剔除）⇒ 修复前算出的旧 plan 必须
+                # 作废重算，否则用户以为改好了、其实还在复用带MV帧的旧计划。
+                _filter_ver = "mv3"
+                _filter_same = str(_vt.get("filter_ver") or "") == _filter_ver
                 if (_vt.get("plan") and _vt.get("plan_hash") == _paras_hash(paras)
-                        and _vt.get("durs") and _material_same and _edge_same):
+                        and _vt.get("durs") and _material_same and _edge_same and _filter_same):
                     if len(_vt.get("durs") or []) == len(paras):
                         vision_plan = [tuple(x) for x in _vt["plan"]]
                         vision_info = dict(_vt.get("plan_info") or {})
@@ -3006,6 +3013,7 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
             task["plan_info"] = {k: v for k, v in (info or {}).items() if k != "trace"}
             task["plan_hash"] = _paras_hash(_paras)
             task["edge_key"] = "%.1f/%.1f" % (float(intro_sec or 0.0), float(outro_sec or 0.0))
+            task["filter_ver"] = "mv3"  # 主题曲MV自动剔除版本：修复前的旧plan作废
             # 🔴 plan 里的 vidx 是素材下标：必须连素材集合一起钉死，
             #    否则补进空镜后复用旧 plan，新素材一个都不会被用上。
             task["vids_hash"] = _vids_hash(vids)

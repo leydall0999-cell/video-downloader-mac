@@ -150,6 +150,87 @@ def trim_index_edges(indexes: dict, intro_sec: float, outro_sec: float) -> dict:
     return out
 
 
+# 2026-12-17 用户「片头片尾还是没解决」三次修复：主题曲MV/回忆歌词大字的自动剔除。
+# 实测这类画面在每集片尾前约 90~230 秒的多个位置出现，且视觉模型描述**不稳定**：
+# 同一段画面有的帧写「书法文字 童年我的」（旧规则能抓），有的只写「戴草帽的小孩+豆子」
+# （旧规则抓不到，这次就被配到成片第 1 段）。但同一集里两种描述的时间只差约 11 秒。
+# 所以：以「命中回忆歌词大字」的帧为锚点，把它前后 _MV_NEIGHBOR_SEC 秒内的所有帧
+# 一并剔除（含描述不清的相邻帧）。只作用于整集剧集（>600s），空镜/短视频不碰；
+# 不改抽帧/缓存键，已读好的几十集不用重读。
+_MV_NEIGHBOR_SEC = 35.0
+
+
+def _recollection_anchor_tails(video: str, extra_frames: list = None,
+                               extra_duration: float = 0.0) -> list:
+    """收集某视频「回忆歌词大字帧」距片尾的秒数锚点。
+
+    🔴 关键（2026-12-17 三次修复）：同一集可能有多份索引缓存（interval/max_frames 不同，
+    抽帧相位也不同）。本次出片用的那一份可能恰好没采到书法大字帧、只采到旁边的
+    「戴草帽小孩+豆子」帧，单看这份抓不到锚点。所以扫磁盘上该视频的**所有缓存**，
+    把任一份里出现过的回忆歌词大字帧「距片尾秒数」都收集来，再换算到当前帧时间。
+    extra_frames/extra_duration 让调用方把当前这份索引自己也计入（兼容未落盘的调用）。
+    """
+    tails = set()
+    for fr in extra_frames or []:
+        desc = str((fr or {}).get("d") or "")
+        if (any(w in desc for w in _RECOLLECTION_WORDS)
+                and any(w in desc for w in _BIGTEXT_WORDS) and extra_duration > 0):
+            tails.add(round(extra_duration - float((fr or {}).get("t") or 0.0), 1))
+    try:
+        names = os.listdir(CACHE_DIR)
+    except Exception:
+        return sorted(tails)
+    want = str(video or "")
+    for name in names:
+        if not name.endswith(".json"):
+            continue
+        p = os.path.join(CACHE_DIR, name)
+        try:
+            with open(p, encoding="utf-8") as fh:
+                d = json.load(fh) or {}
+        except Exception:
+            continue
+        if str(d.get("video") or "") != want:
+            continue
+        dur = float(d.get("duration") or 0.0)
+        if dur <= 0:
+            continue
+        for fr in d.get("frames") or []:
+            desc = str((fr or {}).get("d") or "")
+            if any(w in desc for w in _RECOLLECTION_WORDS) and any(w in desc for w in _BIGTEXT_WORDS):
+                tails.add(round(dur - float((fr or {}).get("t") or 0.0), 1))
+    return sorted(tails)
+
+
+def drop_recollection_mv_frames(indexes: dict, neighbor_sec: float = _MV_NEIGHBOR_SEC) -> dict:
+    """自动剔除主题曲MV/回忆歌词大字区（含描述里没写出歌词大字、但时间相邻的帧）。
+
+    锚点来自「该视频所有磁盘缓存」里出现过回忆歌词大字的帧（见 _recollection_anchor_tails），
+    再按距片尾秒数换算到本次用的这份索引，因此抽帧相位错开也能覆盖。
+    返回新的 indexes（不修改入参）。某集若剔完为空则保留原帧，绝不让出片无画面。
+    """
+    out = {}
+    span = max(0.0, float(neighbor_sec))
+    for v, idx in (indexes or {}).items():
+        idx = dict(idx or {})
+        dur = float(idx.get("duration") or 0.0)
+        frames = idx.get("frames") or []
+        if dur < _CREDIT_MIN_DUR or not frames:
+            out[v] = idx
+            continue
+        # 锚点：距片尾秒数（跨该视频所有缓存收集）。
+        tail_anchors = _recollection_anchor_tails(v, frames, dur)
+        if not tail_anchors:
+            out[v] = idx
+            continue
+        kept = [fr for fr in frames
+                if not any(abs((dur - float((fr or {}).get("t") or 0.0)) - tail) <= span
+                           for tail in tail_anchors)]
+        idx["frames"] = kept or frames
+        out[v] = idx
+    return out
+
+
 def index_budget(n_videos: int, interval: float = 0.0) -> tuple:
     """统一「读画面」的抽帧预算，返回 (interval, max_frames)。
 
