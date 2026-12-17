@@ -4172,6 +4172,11 @@
           <button type="button" class="btn btn-sm" id="storyFindFromFolder" title="选一个本地文件夹（如外置盘上的剧集目录），只扫这个文件夹里的视频当素材">📂 本地文件夹找</button>
           <button type="button" class="btn btn-sm" id="storyRenderPick" title="可一次选多段视频，也可选静态图片作为几秒强调画面（漫画图也可以）">添加视频/强调图片</button>
         </div>
+        <div class="story-render-row" id="storyEdgeRow" title="整部剧每集片头片尾时长一致，填一次即套用到所有集；填 0 = 自动检测/不跳过">
+          <label>片头跳过 <input type="number" id="storyIntroSec" class="adv-input" min="0" max="600" step="1" value="0" /> 秒</label>
+          <label>片尾跳过 <input type="number" id="storyOutroSec" class="adv-input" min="0" max="600" step="1" value="0" /> 秒</label>
+          <span class="story-edge-hint">（每集一样，填一次套全部；0 = 自动检测）</span>
+        </div>
         <div class="story-materials" id="storyMaterials" hidden></div>
         <div class="story-emphasis" id="storyEmphasis" hidden></div>
         <div class="story-render-row">

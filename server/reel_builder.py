@@ -320,7 +320,8 @@ def _run(cmd, timeout=1800):
 
 def build_material_reel(videos: list, durs: list, out_path: str,
                         ffmpeg_bin: str, ffprobe_bin: str = "",
-                        plan: list | None = None) -> str:
+                        plan: list | None = None,
+                        intro_sec: float = 0.0, outro_sec: float = 0.0) -> str:
     """按 durs 把 videos 铺成一条素材带，返回 out_path。
 
     做法：先按 plan_segments 逐片段裁出（统一分辨率/帧率/编码），再无损 concat。
@@ -329,6 +330,9 @@ def build_material_reel(videos: list, durs: list, out_path: str,
     plan: 可选，外部算好的 [(素材下标, 起始秒, 取几秒), ...]。
           讲史「读懂画面」用它把每句旁白配到语义对得上的位置（story_vision）；
           为 None 时退回老行为（按顺序从头往后铺一次）。
+    intro_sec/outro_sec: 用户手填的片头/片尾跳过秒数（整部剧每集一致，填一次套全部）。
+        >0 时覆盖自动静音检测，且同时压缩每条素材的可用时长（补位也不会落进片头片尾）。
+        语义 plan 的帧已在索引层过滤过，这里主要管顺序拼接与补位。
     """
     if not videos or not durs:
         raise RuntimeError("没有可铺的素材")
@@ -345,10 +349,16 @@ def build_material_reel(videos: list, durs: list, out_path: str,
     # 片头自动跳过：每条素材算出正片起点，规划用「可用时长」= 全长 - 跳过量，
     # 实际切片时把起点加回跳过量。plan=None 的顺序拼接和语义 plan 都走同一处。
     intro_skips = [_intro_skip_seconds(v, ffprobe_bin, ffmpeg_bin) for v in videos]
-    if any(s > 0 for s in intro_skips):
-        usable_durs = [max(0.0, d - s) for d, s in zip(src_durs, intro_skips)]
-        print("[片头跳过] 已对 %d 条素材跳过片头（其余无片头或检测不到）"
-              % sum(1 for s in intro_skips if s > 0), flush=True)
+    _mi, _mo = max(0.0, float(intro_sec or 0.0)), max(0.0, float(outro_sec or 0.0))
+    if _mi > 0:
+        # 用户手填片头：覆盖自动检测，整部剧每条都套同样的跳过秒数。
+        intro_skips = [_mi for _ in videos]
+        print("[片头跳过] 用户手填：每条素材开头跳过 %.0fs" % _mi, flush=True)
+    if any(s > 0 for s in intro_skips) or _mo > 0:
+        usable_durs = [max(0.0, d - s - _mo)
+                       for d, s in zip(src_durs, intro_skips)]
+        print("[片头/片尾跳过] 已对素材跳过片头%.0fs/片尾%.0fs，正片可用时长已压缩"
+              % (_mi, _mo), flush=True)
     else:
         usable_durs = list(src_durs)
     seq_plan = (plan is None)   # 顺序拼接的 start 是相对正片的，需叠加片头跳过；语义 plan 不动

@@ -74,6 +74,22 @@
         return Promise.resolve(false); // 桥接异常：告知调用方回退
       }
     },
+    // 在系统文件管理器里定位并选中文件（访达/资源管理器）。
+    // 讲史/解说成片结果区的「打开文件位置」按钮走这里；Python 桥 VdlApi.reveal_path 一直存在，
+    // 但此前本对象没包这一层，前端 api.reveal_path 恒为 undefined → 按钮点了只弹「仅桌面版可用」。
+    // 无桥接（网页版）返回 "ERROR: ..." 让调用方拿路径自己处理。
+    revealPath(path) {
+      const api = window.pywebview && window.pywebview.api;
+      if (!(api && typeof api.reveal_path === 'function')) return Promise.resolve('ERROR: 当前环境不支持打开文件位置');
+      const norm = (r) => (typeof r === 'string') ? r : (r ? 'OK' : 'ERROR: 打开失败');
+      try {
+        const r = api.reveal_path(path);
+        if (r && typeof r.then === 'function') return r.then(norm).catch((e) => 'ERROR: ' + e);
+        return Promise.resolve(norm(r));
+      } catch (e) {
+        return Promise.resolve('ERROR: ' + e);
+      }
+    },
     // 弹出系统文件夹选择框，返回所选目录绝对路径；无桥接或用户取消返回空串。
     // 注意：pywebview 的 api.* 调用返回 Promise，必须 await/then 取值。
     chooseFolder() {

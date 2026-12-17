@@ -31986,8 +31986,11 @@ el.dwVidPlayer.hidden = true;
                   openBtn.style.marginLeft = '10px';
                   openBtn.addEventListener('click', function () {
                     var api = window.VDL && window.VDL.desktop;
-                    if (api && typeof api.reveal_path === 'function') {
-                      Promise.resolve(api.reveal_path(j.output_path)).then(function (r) {
+                    // 桌面桥在 desktop-app.js 里包成 revealPath；兼容旧命名 reveal_path。
+                    var fn = api && (typeof api.revealPath === 'function' ? api.revealPath
+                                   : (typeof api.reveal_path === 'function' ? api.reveal_path : null));
+                    if (fn) {
+                      Promise.resolve(fn(j.output_path)).then(function (r) {
                         if (String(r || '').indexOf('ERROR') === 0) renderMsg('打开失败：' + r);
                       }).catch(function (e) { renderMsg('打开失败：' + e); });
                     } else {
@@ -32216,6 +32219,14 @@ el.dwVidPlayer.hidden = true;
       if (isNaN(v)) v = 12;
       return Math.max(6, Math.min(30, v));
     }
+    // 用户手填的片头/片尾跳过秒数：整部剧每集一样，填一次套全部；0 = 自动检测。
+    // 预读和出片必须提交同样的值，否则 plan 过滤的帧和素材带裁剪对不上。
+    function storyEdgeVal(id) {
+      var el = document.getElementById(id);
+      var v = parseInt((el && el.value) || '0', 10);
+      if (isNaN(v)) v = 0;
+      return Math.max(0, Math.min(600, v));
+    }
 
     // 读懂画面：先把素材读成画面索引（后台任务 + 进度），读完再出片。
     // 任何一步失败都不拦出片 —— 置 fail 后照常走「按段数均分」。
@@ -32247,7 +32258,9 @@ el.dwVidPlayer.hidden = true;
           name: reviewCard._storyName || '',
           episode: reviewCard._storyEpisode || 1,
           subject: reviewCard._storyName || '',
-          limit: _lim
+          limit: _lim,
+          intro_sec: storyEdgeVal('storyIntroSec'),
+          outro_sec: storyEdgeVal('storyOutroSec')
         })
       }, function (n) {
         renderMsg('预读请求被 WebKit 拦截，自动重试 ' + n + '/3…');
@@ -32355,7 +32368,9 @@ el.dwVidPlayer.hidden = true;
           limit: lim,
           use_vision: _visionPrepared === 'ok',
           vision_interval: visionIntervalVal(),
-          vision_task: _visionTaskId || ''
+          vision_task: _visionTaskId || '',
+          intro_sec: storyEdgeVal('storyIntroSec'),
+          outro_sec: storyEdgeVal('storyOutroSec')
         })
       }, function (n) {
         renderMsg('提交请求被 WebKit 拦截，自动重试 ' + n + '/3…');

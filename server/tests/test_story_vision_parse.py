@@ -107,3 +107,57 @@ def test_llm_pick_overrides_score_and_respects_minus_one():
     # 中间那句 -1：回落到顺序推进（不复用别的素材的强相关画面）
     assert info["trace"][1]["by"] == "seq"
 
+
+
+def test_recollection_lyric_frames_are_filtered():
+    """2026-12-17 用户「片头不要放进去」：主题曲MV回忆歌词大字帧不许配画面。
+
+    实测这类帧散落在每集中段/结尾（第10集 t=2604s「童年朱重八」），
+    首尾时间窗抓不到，必须靠描述特征过滤。
+    """
+    assert sv._is_credit_frame("一个穿灰色长袍的小男孩站在干草堆前，背景有书法文字“童年我的”。")
+    assert sv._is_credit_frame("画面右侧有书法文字“少年我知”，制作人员名单")
+    assert sv._is_credit_frame("士兵行进，书法文字“马蹄踏碎英雄梦”")
+    assert sv._is_credit_frame("背景黑色大字“问天下谁是英雄”，回忆画面")
+
+
+def test_plain_calligraphy_scenes_are_kept():
+    """防误伤：正片里墙上挂字/书法作品是合法画面，不能因为“书法”二字被剔。"""
+    assert not sv._is_credit_frame("男子站在室内，墙上挂着一幅书法作品，旁边有绿植")
+    assert not sv._is_credit_frame("官员坐在桌前写字，背景有书法作品和山水画")
+    assert not sv._is_credit_frame("手持毛笔，背景有书法作品和装饰物")
+
+
+def test_usable_frames_drops_recollection_but_keeps_plot():
+    frames = [
+        {"t": 100.0, "d": "宫殿里百官朝拜，红毯金砖"},
+        {"t": 2604.0, "d": "小男孩站草堆前，背景书法文字“童年我的”"},
+        {"t": 2605.0, "d": "皇帝在御书房批阅奏折"},
+    ]
+    kept = sv._usable_frames(frames, duration=2800.0)
+    assert [f["t"] for f in kept] == [100.0, 2605.0], kept
+
+
+
+
+def test_trim_index_edges_cuts_head_and_tail():
+    """2026-12-17 用户「手动输入片头片尾」：填一次套全部，裁掉每集两端帧。"""
+    indexes = {
+        "ep01.mp4": {"duration": 2800.0, "frames": [
+            {"t": 10.0, "d": "片头剧名集数"},
+            {"t": 120.0, "d": "正片剧情A"},
+            {"t": 2760.0, "d": "片尾定格变黑"},
+        ]},
+    }
+    out = sv.trim_index_edges(indexes, intro_sec=90.0, outro_sec=60.0)
+    # 片头 10s、片尾 2760s（>2800-60=2740）都被裁，只剩正片 120s。
+    assert [f["t"] for f in out["ep01.mp4"]["frames"]] == [120.0]
+    # 入参未被修改
+    assert len(indexes["ep01.mp4"]["frames"]) == 3
+
+
+def test_trim_index_edges_keeps_frames_when_all_cut():
+    """极端：填的片头片尾超过素材长度时保留原帧，绝不让出片无画面。"""
+    indexes = {"short.mp4": {"duration": 100.0, "frames": [{"t": 5.0, "d": "x"}]}}
+    out = sv.trim_index_edges(indexes, intro_sec=90.0, outro_sec=20.0)
+    assert out["short.mp4"]["frames"] == [{"t": 5.0, "d": "x"}]

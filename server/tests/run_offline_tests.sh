@@ -1471,6 +1471,11 @@ run_pytest_root test_story_material_refill.py
 # 全素材混合池 + 动态题材一致 + 静态图片强调插片（2026-12-17）：
 # 整部剧不再排他；真人故事不混动漫视频；漫画图可作几秒强调且预读/出片 vidx 不漂移。
 run_one test_story_material_pool.py
+# 视觉解析守卫：模型时间戳不信 + 主题曲MV回忆歌词大字帧不配画面（2026-12-17）。
+# 后者实测散落在每集中段/结尾，首尾时间窗抓不到，只能靠描述特征剔除且不能误伤正片书法。
+run_pytest_root test_story_vision_parse.py
+# 手动片头/片尾跳过秒数接线守卫（2026-12-17）：填一次套全部，预读/出片同源。
+run_pytest_root test_story_manual_edges.py
 
 echo ""
 echo "========================================="

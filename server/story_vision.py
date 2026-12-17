@@ -64,7 +64,19 @@ _CREDIT_WORDS = (
     "主演", "演员", "配音", "合演", "合唱", "演奏", "音乐", "美术", "摄影", "剪辑",
     "片头", "片尾", "主题曲", "片尾曲", "字幕", "字幕组", "鸣谢", "赞助", "联合",
     "版权所有", "禁止转载", "本剧", "本片", "下集预告", "敬请期待", "电视剧",
+    "演员表",
 )
+# 2026-12-17 用户「片头不要放进去」二次修复：这部剧的主题曲MV/回忆预告不只在
+# 开头，而是散落在每集中段/结尾（实测「童年朱重八」书法大字在第10集 t=2604s），
+# 首尾 75s 时间窗抓不到。画面描述里这类帧固定是「回忆向歌词大字」，单独识别：
+# 童年/少年/马蹄踏碎/问天下英雄/白首不相离/夕阳无限 等 + 同时出现书法/大字特征。
+# ⚠️ 绝不能只凭「书法」二字过滤——正片里墙上挂字/书法作品是合法画面（实测 183 帧），会误伤。
+_RECOLLECTION_WORDS = (
+    "童年我的", "童年我们", "少年我知", "少年我的", "少年我知是鹏",
+    "马蹄踏碎", "马蹄踏破", "问天下英雄", "问天下谁是英雄", "白首不相离",
+    "夕阳无限", "夕阳下再会", "朱重八（少年）", "朱重八(少年)",
+)
+_BIGTEXT_WORDS = ("书法", "大字", "字迹", "题字")
 # 首尾各留多少秒不取（覆盖纯画面、描述里没文字的片头曲/片尾曲）。
 # 只在「这条素材像整集剧集」时生效：时长 > 600s。空镜/短视频不碰。
 _CREDIT_EDGE_SEC = 75.0
@@ -74,7 +86,12 @@ _CREDIT_MIN_DUR = 600.0
 def _is_credit_frame(desc: str) -> bool:
     """画面描述是否像片头/片尾字幕（演职员表、出品方、主题曲等）。"""
     d = str(desc or "")
-    return any(w in d for w in _CREDIT_WORDS)
+    if any(w in d for w in _CREDIT_WORDS):
+        return True
+    # 回忆歌词大字（主题曲MV/预告）：必须「回忆词 + 大字特征」同时出现，避免误伤正片书法。
+    if any(w in d for w in _RECOLLECTION_WORDS) and any(w in d for w in _BIGTEXT_WORDS):
+        return True
+    return False
 
 
 def _usable_frames(frames: list, duration: float = 0.0) -> list:
@@ -107,6 +124,30 @@ def _main_start(frames: list, duration: float = 0.0) -> float:
     if kept:
         return min(float((f or {}).get("t") or 0.0) for f in kept)
     return 0.0
+
+
+def trim_index_edges(indexes: dict, intro_sec: float, outro_sec: float) -> dict:
+    """按用户手填的片头/片尾秒数裁掉每条素材两端的画面帧（不改磁盘缓存）。
+
+    2026-12-17 用户「加个手动输入片头片尾，多个一样的选择项」：整部剧每集片头
+    片尾时长一致，填一次套用到所有集。裁剪只作用于候选帧，抽帧缓存键不含这两个
+    值 ⇒ 已读好的几十集不用重读。返回新的 indexes（不修改入参）。
+    """
+    out = {}
+    lo = max(0.0, float(intro_sec or 0.0))
+    hi = max(0.0, float(outro_sec or 0.0))
+    for v, idx in (indexes or {}).items():
+        idx = dict(idx or {})
+        dur = float(idx.get("duration") or 0.0)
+        frames = idx.get("frames") or []
+        end = max(lo + 1.0, dur - hi) if dur > 0 else 0.0
+        kept = [fr for fr in frames
+                if float((fr or {}).get("t") or 0.0) >= lo
+                and (end <= 0 or float((fr or {}).get("t") or 0.0) <= end)]
+        # 极端情况（填的片头片尾超过素材长度）保留原帧，绝不让出片无画面。
+        idx["frames"] = kept or frames
+        out[v] = idx
+    return out
 
 
 def index_budget(n_videos: int, interval: float = 0.0) -> tuple:

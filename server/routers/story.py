@@ -81,16 +81,20 @@ def _ffprobe_bin() -> str:
     return ""
 
 
-def _build_material_reel(videos: list, durs: list, out_path: str, plan: list = None) -> str:
+def _build_material_reel(videos: list, durs: list, out_path: str, plan: list = None,
+                         intro_sec: float = 0.0, outro_sec: float = 0.0) -> str:
     """多素材拼素材带（实现见 reel_builder，单独成模块是为了能脱离 app 测试）。
 
     plan 给定时按「语义计划」铺（读懂画面后的逐句配画面），否则按顺序均分。
+    intro_sec/outro_sec 为用户手填的片头片尾跳过（覆盖自动检测）。
     """
-    return build_material_reel(videos, durs, out_path, app.FFMPEG_BIN, _ffprobe_bin(), plan=plan)
+    return build_material_reel(videos, durs, out_path, app.FFMPEG_BIN, _ffprobe_bin(),
+                               plan=plan, intro_sec=intro_sec, outro_sec=outro_sec)
 
 
 def _plan_by_vision(videos: list, paras: list, durs: list, interval: float = 0.0,
-                    out_path: str = "", subject: str = "") -> tuple:
+                    out_path: str = "", subject: str = "",
+                    intro_sec: float = 0.0, outro_sec: float = 0.0) -> tuple:
     """读懂画面：取/建素材画面索引 → 按语义给每句旁白挑画面。
 
     返回 (plan, info)。plan 为 None 表示不可用（视觉未配置 / 端点全挂 / 索引为空），
@@ -110,6 +114,10 @@ def _plan_by_vision(videos: list, paras: list, durs: list, interval: float = 0.0
         if not indexes:
             return None, {"ok": False,
                           "reason": "视觉模型未配置或全部端点失败（已退回按顺序均分）"}
+        # 手动片头/片尾跳过：在索引层裁掉落在该区间的帧（不改抽帧/缓存键）。
+        # 每集片头片尾时长一致，填一次套用到所有集；预读/出片都走这里 ⇒ 帧集合一致，vidx 不漂。
+        if intro_sec > 0 or outro_sec > 0:
+            indexes = sv.trim_index_edges(indexes, intro_sec, outro_sec)
         plan, info = sv.plan_by_vision(videos, paras, durs, indexes)
         # 语义复选（2026-12-13）：字面打分只负责粗筛，最终由模型**看着逐帧画面描述**
         # 挑一句一帧。字面打分认不出「佃农 = 茅屋破衣」，会把「红色官服」判成相关
@@ -247,6 +255,11 @@ class StoryRenderRequest(BaseModel):
     # 配画面」算好，这里凭它直接取用，出片请求不再同步等十几分钟。
     # 传了但任务过期/正文对不上时自动退回自己算，行为不变。
     vision_task: str = ""
+    # 手动片头/片尾跳过秒数（2026-12-17 用户「加个手动输入片头片尾，多个一样的选择项」）：
+    # 整部剧每集片头片尾时长一致，填一次套用到所有集。0 = 不手动，沿用自动检测/不跳。
+    # 必须与预读接口传同样的值，否则 plan 的帧过滤和素材带裁剪对不上。
+    intro_sec: float = 0.0
+    outro_sec: float = 0.0
 
 
 class StoryMaterialsRequest(BaseModel):
@@ -2082,8 +2095,12 @@ def story_render(payload: StoryRenderRequest) -> dict:
                 # 🔴 素材指纹必须一致才能复用：plan 的 vidx 是素材下标，补空镜/换素材后
                 #    旧下标全错位。此前只比正文，导致补的素材被无视、缺口怎么补都不动。
                 _material_same = bool(_plan_vh) and _plan_vh == _cur_vh
+                # 片头片尾值变了 ⇒ 帧过滤集合变了 ⇒ 旧 plan 不能复用（否则用户改了不生效）。
+                _edge_key = "%.1f/%.1f" % (float(payload.intro_sec or 0.0),
+                                          float(payload.outro_sec or 0.0))
+                _edge_same = str(_vt.get("edge_key") or "0.0/0.0") == _edge_key
                 if (_vt.get("plan") and _vt.get("plan_hash") == _paras_hash(paras)
-                        and _vt.get("durs") and _material_same):
+                        and _vt.get("durs") and _material_same and _edge_same):
                     if len(_vt.get("durs") or []) == len(paras):
                         vision_plan = [tuple(x) for x in _vt["plan"]]
                         vision_info = dict(_vt.get("plan_info") or {})
@@ -2101,7 +2118,8 @@ def story_render(payload: StoryRenderRequest) -> dict:
                     vision_plan, vision_info = _plan_by_vision(
                         vids, paras, durs, payload.vision_interval,
                         out_path=str(work / ("story-%s.vision.json" % job_id)),
-                        subject=name)
+                        subject=name,
+                        intro_sec=payload.intro_sec, outro_sec=payload.outro_sec)
                 _log.warning("[story] 读懂画面：%s", json.dumps(
                     {k: v for k, v in (vision_info or {}).items() if k != "trace"},
                     ensure_ascii=False))
@@ -2118,7 +2136,8 @@ def story_render(payload: StoryRenderRequest) -> dict:
                         durs[-1] = durs[-1] * 1.15 + 0.5
                 try:
                     reel_path = _build_material_reel(
-                        vids, durs, str(work / ("story-%s.reel.mp4" % job_id)), plan=vision_plan)
+                        vids, durs, str(work / ("story-%s.reel.mp4" % job_id)), plan=vision_plan,
+                        intro_sec=payload.intro_sec, outro_sec=payload.outro_sec)
                 except InsufficientMaterial as e:
                     # 用户要求「素材不够就找」：不直接报错打发人，而是把缺口算清楚回给前端，
                     # 由前端自动去网上找素材补上、下完再重试出片（见 web/app.js autoFillMaterials）。
@@ -2781,6 +2800,10 @@ class StoryVisionPrepareRequest(BaseModel):
     episode: int = 1
     limit: int = 0
     subject: str = ""
+    # 与 /api/story/render 同源的手动片头/片尾跳过秒数（见 StoryRenderRequest 注释）。
+    # 预读出片必须传同样的值，plan 才会过滤掉同样的帧。
+    intro_sec: float = 0.0
+    outro_sec: float = 0.0
 
 
 def _vision_videos(payload) -> list:
@@ -2889,7 +2912,8 @@ def _expand_series_from_dir(vids: list) -> list:
 
 def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
                         max_frames: int = 0, paras: list | None = None,
-                        subject: str = "") -> None:
+                        subject: str = "", intro_sec: float = 0.0,
+                        outro_sec: float = 0.0) -> None:
     task = _VISION_TASKS.get(tid) or {}
     _paras = [str(p).strip() for p in (paras or []) if str(p).strip()]
 
@@ -2975,11 +2999,13 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
             except Exception:  # noqa: BLE001
                 out = ""
             plan, info = _plan_by_vision(vids, _paras, durs, iv,
-                                         out_path=out, subject=subject)
+                                         out_path=out, subject=subject,
+                                         intro_sec=intro_sec, outro_sec=outro_sec)
             task["durs"] = durs
             task["plan"] = [list(x) for x in (plan or [])]
             task["plan_info"] = {k: v for k, v in (info or {}).items() if k != "trace"}
             task["plan_hash"] = _paras_hash(_paras)
+            task["edge_key"] = "%.1f/%.1f" % (float(intro_sec or 0.0), float(outro_sec or 0.0))
             # 🔴 plan 里的 vidx 是素材下标：必须连素材集合一起钉死，
             #    否则补进空镜后复用旧 plan，新素材一个都不会被用上。
             task["vids_hash"] = _vids_hash(vids)
@@ -3049,7 +3075,8 @@ def story_vision_prepare(payload: StoryVisionPrepareRequest) -> dict:
         _VISION_TASKS[tid] = task
     threading.Thread(target=_run_vision_prepare,
                      args=(tid, vids, iv, bool(payload.force), mf, paras,
-                           (payload.subject or "").strip()),
+                           (payload.subject or "").strip(),
+                           float(payload.intro_sec or 0.0), float(payload.outro_sec or 0.0)),
                      daemon=True).start()
     est = 0
     try:
