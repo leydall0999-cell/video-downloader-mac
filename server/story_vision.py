@@ -27,6 +27,7 @@
     vision_config（纯标准库）+ 调用方传入的 ffmpeg/ffprobe 路径，便于单测。
 """
 import base64
+import bisect
 import hashlib
 import json
 import os
@@ -53,6 +54,17 @@ BATCH_SIZE = 6                  # 一次请求送几张图（智谱 4.6v-flash �
 FRAME_MAX_SIDE = 640            # 送模型的图长边（够认场景，省 token）
 # 索引格式版本：解析/时间戳规则一变就 +1，旧缓存自动失效（否则会沿用坏索引）
 INDEX_VERSION = "2"
+
+# ── 镜头级配画面（2026-12-17 用户「画面和文案还不是很贴合」）──────────────────
+# 旧链路是「选一帧 → 从那一帧连播整段旁白」。一帧对了，后面几秒很容易滑进下一个
+# 镜头，正是用户说的「开头对、后面飘」。这里用 ffprobe 的关键帧当镜头边界
+# （实测电视剧编码器会在每次切镜插 I 帧，关键帧时刻与 scene 检测几乎重合），
+# 把候选从「时间点」升级成「镜头段」；再用 beam DP 做全篇联合排布。
+# 关键帧单独缓存，不改现有画面索引缓存键 —— 已读好的 42 集不用重读视觉模型。
+SHOT_VERSION = "1"
+SHOT_MERGE_SEC = 1.5        # 相隔 <1.5s 的关键帧并成一个镜头，避免碎镜头刷屏
+SHOT_BEAM = 24              # DP 每句保留的最优状态数（整本也只几千次转移）
+SHOT_CAND_PER_PARA = 5      # 每句考虑的候选镜头数（模型首选 + 邻镜）
 
 # ── 正片过滤（2026-12-16 用户「片头片尾不要加进去，素材要用正片」）────────────
 # 用户实测：成片开头出现「大风歌」书法字 + 制作人员名单 —— 那是电视剧片头，
@@ -189,6 +201,9 @@ def _recollection_anchor_tails(video: str, extra_frames: list = None,
             with open(p, encoding="utf-8") as fh:
                 d = json.load(fh) or {}
         except Exception:
+            continue
+        # 镜头边界缓存也是 .json，但内容是 list —— 别把它当索引 dict 读
+        if not isinstance(d, dict):
             continue
         if str(d.get("video") or "") != want:
             continue
@@ -655,6 +670,132 @@ def probe_duration(path: str, ffprobe_bin: str) -> float:
         return 0.0
 
 
+def _shot_cache_key(video: str, merge_sec: float = SHOT_MERGE_SEC) -> str:
+    try:
+        st = os.stat(video)
+        raw = "%s|%d|%d|%.2f|%s" % (os.path.abspath(video), st.st_size,
+                                    int(st.st_mtime), merge_sec, SHOT_VERSION)
+    except Exception:
+        raw = "%s|%.2f|%s" % (video, merge_sec, SHOT_VERSION)
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def load_shots(video: str, merge_sec: float = SHOT_MERGE_SEC) -> list:
+    """读镜头边界缓存（秒）；没有就返回 []。"""
+    try:
+        p = os.path.join(CACHE_DIR, "shots_%s.json" % _shot_cache_key(video, merge_sec))
+        with open(p, encoding="utf-8") as fh:
+            rows = json.load(fh) or []
+        return [float(x) for x in rows if float(x) >= 0.0]
+    except Exception:
+        return []
+
+
+def _save_shots(video: str, bounds: list, merge_sec: float = SHOT_MERGE_SEC) -> None:
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        p = os.path.join(CACHE_DIR, "shots_%s.json" % _shot_cache_key(video, merge_sec))
+        with open(p + ".tmp", "w", encoding="utf-8") as fh:
+            json.dump([round(float(x), 3) for x in bounds], fh)
+        os.replace(p + ".tmp", p)
+    except Exception:
+        pass
+
+
+def detect_shots(video: str, ffprobe_bin: str, duration: float = 0.0,
+                 merge_sec: float = SHOT_MERGE_SEC) -> list:
+    """用关键帧时刻当镜头边界，返回递增的边界秒数（含 0 与片尾）。
+
+    实测（朱元璋第1集）scene 检测切点 29.863/52.743/69.063/80.583...
+    与 ffprobe 的 I 帧时刻几乎逐点重合，而 ffprobe 只读容器包、不解码：
+    47 分钟单集约 28 秒，42 集并发 4 路几分钟就能全读完一次，之后永久命中缓存。
+    失败返回 []（上层自动退回旧的「时间点」链路，绝不出不了片）。
+    """
+    if not video or not os.path.isfile(video) or not ffprobe_bin:
+        return []
+    hit = load_shots(video, merge_sec)
+    if hit:
+        return hit
+    try:
+        r = _run([ffprobe_bin, "-v", "error", "-select_streams", "v:0",
+                  "-show_entries", "packet=pts_time,size,flags",
+                  "-of", "csv=p=0", video], timeout=600)
+    except Exception:
+        return []
+    times = []
+    for line in (r.stdout or "").splitlines():
+        parts = line.split(",")
+        if len(parts) < 3:
+            continue
+        try:
+            t = float(parts[0])
+        except (TypeError, ValueError):
+            continue
+        # ffprobe 的 csv 顺序实际是 pts_time,size,flags（show_entries 的顺序不生效）
+        if "K" not in parts[2] or t <= 0.5:
+            continue
+        times.append(t)
+    times.sort()
+    merged = []
+    span = max(0.5, float(merge_sec or SHOT_MERGE_SEC))
+    for t in times:
+        if not merged or t - merged[-1] >= span:
+            merged.append(round(t, 3))
+    dur = float(duration or 0.0)
+    if dur > 0:
+        merged = [t for t in merged if 0.0 < t < dur - 0.5]
+    bounds = [0.0] + merged + ([round(dur, 3)] if dur > 0 else [])
+    if len(bounds) < 2:
+        return []
+    _save_shots(video, bounds, merge_sec)
+    return bounds
+
+
+def ensure_shots(videos: list, indexes: dict, ffprobe_bin: str, workers: int = 0) -> dict:
+    """给已有画面索引补上镜头边界（并发、带缓存）；失败不影响配画面。"""
+    if not indexes or not videos:
+        return indexes
+    todo = []
+    for v in videos:
+        idx = indexes.get(v)
+        if not idx:
+            continue
+        shots = load_shots(v)
+        if shots:
+            idx["shots"] = shots
+        else:
+            todo.append(v)
+    if todo:
+        wk = _workers(workers)
+
+        def _one(v):
+            dur = float((indexes.get(v) or {}).get("duration") or 0.0)
+            return v, detect_shots(v, ffprobe_bin, dur)
+
+        with ThreadPoolExecutor(max_workers=min(wk, max(1, len(todo)))) as ex:
+            futs = {ex.submit(_one, v): v for v in todo}
+            for fu in as_completed(futs):
+                v = futs[fu]
+                try:
+                    v2, shots = fu.result()
+                except Exception:
+                    v2, shots = v, []
+                if shots and v2 in indexes:
+                    indexes[v2]["shots"] = shots
+    return indexes
+
+
+def _shot_at(bounds: list, t: float) -> tuple:
+    """t 落在哪个镜头段；返回 (start, end)。无边界时退化成 t 起 8 秒。"""
+    t = float(t or 0.0)
+    if bounds and len(bounds) >= 2:
+        starts = [float(x) for x in bounds[:-1]]
+        i = bisect.bisect_right(starts, t) - 1
+        i = max(0, min(i, len(starts) - 1))
+        return starts[i], float(bounds[i + 1])
+    return t, t + 8.0
+
+
 def _extract_by_seek(video: str, out_dir: str, interval: float, n: int,
                      ffmpeg_bin: str, duration: float) -> list:
     """逐点 seek 抽帧：只解「需要的那一瞬间」，不把整片解码一遍。
@@ -813,7 +954,7 @@ def ensure_indexes(videos: list, ffmpeg_bin: str, ffprobe_bin: str,
                 progress(len(videos), len(videos), "")
             except Exception:
                 pass
-        return out
+        return ensure_shots(videos, out, ffprobe_bin, workers=workers)
 
     total_videos = len(videos)
     done_videos = [len(out)]
@@ -855,7 +996,7 @@ def ensure_indexes(videos: list, ffmpeg_bin: str, ffprobe_bin: str,
     if not jobs:
         for p in preps.values():
             shutil.rmtree(p.get("tmp") or "", ignore_errors=True)
-        return out
+        return ensure_shots(videos, out, ffprobe_bin, workers=wk)
 
     batch_total = Counter(j[0] for j in jobs)
     batch_done = Counter()
@@ -899,7 +1040,7 @@ def ensure_indexes(videos: list, ffmpeg_bin: str, ffprobe_bin: str,
             out[v] = idx
         finally:
             shutil.rmtree(p.get("tmp") or "", ignore_errors=True)
-    return out
+    return ensure_shots(videos, out, ffprobe_bin, workers=wk)
 
 
 def build_index(video: str, ffmpeg_bin: str, ffprobe_bin: str,
@@ -958,6 +1099,8 @@ def plan_by_vision(videos: list, paras: list, durs: list, indexes: dict) -> tupl
 
     used = {vi: [] for vi in range(len(videos))}
     cursor = {vi: None for vi in range(len(videos))}
+    shot_bounds = {vi: ((indexes.get(v) or {}).get("shots") or [])
+                   for vi, v in enumerate(videos)}
     plan, trace = [], []
     fallback_hits = 0
 
@@ -1013,14 +1156,29 @@ def plan_by_vision(videos: list, paras: list, durs: list, indexes: dict) -> tupl
                       "desc": desc[:60], "vo": p[:24]})
 
         # 落地：一句旁白可能跨到素材末尾，自动续到下一素材
+        # 有镜头边界时每段只在一个镜头内取，绝不让一帧带出的几秒滑进下一个镜头。
         left, start = float(need), float(t0)
         while left > 1e-6:
             if vi >= len(videos):
                 break
-            room = float(src_dur.get(vi, 0)) - start
+            bounds = shot_bounds.get(vi) or []
+            if bounds:
+                s0, e0 = _shot_at(bounds, start)
+                if start < s0 or start >= e0 - 0.05:
+                    start = s0
+                room = min(e0, float(src_dur.get(vi, 0))) - start
+            else:
+                room = float(src_dur.get(vi, 0)) - start
             if room <= 0.6:
-                vi += 1
-                start = main_start.get(vi, 0.0) if vi < len(videos) else 0.0
+                if bounds:
+                    _s, e0 = _shot_at(bounds, start)
+                    start = e0
+                    if start >= float(src_dur.get(vi, 0)) - 0.6:
+                        vi += 1
+                        start = main_start.get(vi, 0.0) if vi < len(videos) else 0.0
+                else:
+                    vi += 1
+                    start = main_start.get(vi, 0.0) if vi < len(videos) else 0.0
                 continue
             take = min(left, room)
             plan.append((vi, round(start, 3), round(take, 3)))
@@ -1083,6 +1241,146 @@ def _json_picks(text: str) -> list:
     if isinstance(data, dict):
         data = data.get("picks") or data.get("list") or []
     return data if isinstance(data, list) else []
+
+
+def _build_shot_candidates(videos: list, indexes: dict, flat: list) -> tuple:
+    """把配画面候选从「帧」升级成「镜头段」。
+
+    用索引里的关键帧边界铺出全部镜头（含**没有抽到描述帧的尾部镜头**，否则
+    最后一句旁白会铺不满），再把有描述的帧贴回它所在的镜头。片头片尾、主题曲
+    MV 的帧已被前面的过滤剔掉，因此那些镜头没有描述，只做兜底不做首选。
+    返回 (shots, fidx_to_g)。
+    """
+    shots, by_video, gmap = [], {}, {}
+    for vi, v in enumerate(videos):
+        idx = indexes.get(v) or {}
+        bounds = [float(x) for x in (idx.get("shots") or [])]
+        starts = []
+        if len(bounds) >= 2:
+            for k in range(len(bounds) - 1):
+                s, e = bounds[k], bounds[k + 1]
+                if e - s < 0.5:
+                    continue
+                starts.append(s)
+                gmap[(vi, s)] = len(shots)
+                shots.append({"g": len(shots), "vi": vi, "s": s, "e": e, "d": ""})
+        by_video[vi] = starts
+
+    fidx_to_g = {}
+    for k, fr in enumerate(flat or []):
+        vi, t = int(fr.get("vi") or 0), float(fr.get("t") or 0.0)
+        starts = by_video.get(vi) or []
+        if starts:
+            i = max(0, min(bisect.bisect_right(starts, t) - 1, len(starts) - 1))
+            g = gmap.get((vi, starts[i]))
+            if g is not None:
+                fidx_to_g[k] = g
+                desc = str(fr.get("d") or "").strip()
+                if desc and not shots[g]["d"]:
+                    shots[g]["d"] = desc
+                continue
+        s, e = _shot_at((), t)   # 没有镜头缓存：退化成每帧一个短镜头
+        g = len(shots)
+        shots.append({"g": g, "vi": vi, "s": s, "e": e,
+                      "d": str(fr.get("d") or "").strip()})
+        fidx_to_g[k] = g
+    return shots, fidx_to_g
+
+
+def _cover_with_shots(shots: list, start: int, need: float) -> tuple | None:
+    """从 start 号镜头开始铺满 need 秒，返回 (segments, next_state)。
+
+    每段都落在单个镜头内 —— 这正是「一帧撑整段」滑进下一个镜头的根治点。
+    """
+    left, segs, cur = float(need), [], int(start)
+    while left > 1e-6 and cur < len(shots):
+        sh = shots[cur]
+        room = max(0.5, float(sh["e"]) - float(sh["s"]))
+        take = min(left, room)
+        segs.append((int(sh["vi"]), round(float(sh["s"]), 3), round(take, 3)))
+        left -= take
+        cur += 1
+    if left > 1e-6:
+        return None
+    return segs, cur
+
+
+def _layout_shots(paras: list, durs: list, videos: list, indexes: dict,
+                  picks: dict, flat: list, max_frames: int) -> tuple | None:
+    """镜头级 + 全篇 beam DP 排布；失败返回 None，调用方保留原来的逐句落地。
+
+    与旧逻辑的差别：
+      1. 选中的是镜头段，播放 take 不超过该镜头长度（不跨镜）；
+      2. 逐句独立挑 → 全篇联合优化：语义、时间前进、跨集跳跃、画面重复一起算；
+      3. 不增加任何模型调用，只多一次极轻的 ffprobe 关键帧扫描（已落盘缓存）。
+    """
+    if not any((indexes.get(v) or {}).get("shots") for v in videos):
+        return None
+    shots, fidx_to_g = _build_shot_candidates(videos, indexes, flat)
+    if not shots:
+        return None
+    preferred = {}
+    for i, f in (picks or {}).items():
+        if 0 <= int(f) < len(flat) and int(f) in fidx_to_g:
+            preferred[int(i)] = fidx_to_g[int(f)]
+
+    def cand(i: int, state: int) -> list:
+        out = []
+        pref = preferred.get(i)
+        if pref is not None:
+            seq = [pref, pref + 1, pref - 1, pref + 2, pref - 2]
+        else:
+            seq = [state, state + 1, state + 2, state + 3, state + 4]
+        for g in seq:
+            if state <= g < len(shots) and g not in out:
+                out.append(g)
+            if len(out) >= SHOT_CAND_PER_PARA:
+                break
+        return out
+
+    # state = (end_g 独占) -> (cost, plan_segments, used_shots, starts)
+    states = {0: (0.0, [], frozenset(), ())}
+    for i, need in enumerate(durs):
+        nxt = {}
+        for state, (cost, segs, used, starts) in states.items():
+            for g in cand(i, state):
+                cov = _cover_with_shots(shots, g, need)
+                if not cov:
+                    continue
+                segs2, end2 = cov
+                used_here = frozenset(range(g, end2))
+                c = cost + 0.03 * max(0, g - state)   # 跳过的镜头越多，越不连贯
+                if g in used:
+                    c += 3.0                            # 同一镜头别重复用
+                prev_vi = shots[state - 1]["vi"] if state > 0 else -1
+                if shots[g]["vi"] != prev_vi and prev_vi >= 0:
+                    c += 1.5                            # 跨集要有明确理由
+                pref = preferred.get(i)
+                if pref is not None:
+                    d = abs(g - pref)
+                    c += -8.0 if d == 0 else (-4.0 if d == 1 else (-2.0 if d == 2 else 0.0))
+                d = shots[g]["d"]
+                if d:
+                    c -= min(3.0, max(0.0, score_pair(str(paras[i] or ""), d)) * 0.3)
+                else:
+                    c += 2.0                            # 没有描述的填充镜头只兜底
+                old = nxt.get(end2)
+                if old is None or c < old[0]:
+                    nxt[end2] = (c, segs + segs2, used | used_here, starts + (g,))
+        if not nxt:
+            return None
+        states = dict(sorted(nxt.items(), key=lambda kv: kv[1][0])[:SHOT_BEAM])
+
+    end = min(states, key=lambda k: states[k][0])
+    _cost, plan, _used, starts = states[end]
+    trace = []
+    for i, g in enumerate(starts):
+        sh = shots[g]
+        trace.append({"i": i, "by": "llm-shot" if preferred.get(i) == g else "dp",
+                      "vidx": sh["vi"], "t": round(float(sh["s"]), 1),
+                      "take": round(float(durs[i]), 1),
+                      "vo": str(paras[i] or "")[:24], "desc": sh["d"][:60]})
+    return plan, trace, {"layout": "shot-dp", "shots": len(shots)}
 
 
 def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
@@ -1159,6 +1457,16 @@ def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
     if not picks:
         return None, {"reason": "llm_no_pick", "frames": len(flat)}
 
+    # 🔴 镜头级 + 全篇 DP：有镜头边界时走新排布；没有（ffmpeg 失败/短视频）
+    # 就沿用下面原来的逐句落地，绝不因为新逻辑把出片卡住。
+    shot = _layout_shots(paras, durs, videos, indexes, picks, flat, max_frames)
+    if shot:
+        plan, trace, extra = shot
+        info = {"frames": len(flat), "sentences": len(paras),
+                "by_llm": len(picks), "trace": trace, "picks": picks}
+        info.update(extra)
+        return plan, info
+
     # 落地：从选中的帧开始铺，必要时续到下一素材；同一素材里撞车的往后让一拍
     src_dur = {}
     for vi, v in enumerate(videos):
@@ -1212,7 +1520,7 @@ def plan_by_llm(paras: list, durs: list, videos: list, indexes: dict, chat,
                       "vo": (paras[i] or "")[:24],
                       "desc": (flat[picks[i]]["d"][:60] if picks.get(i) is not None else "")})
     return plan, {"frames": len(flat), "sentences": len(paras),
-                  "by_llm": len(picks), "trace": trace}
+                  "by_llm": len(picks), "trace": trace, "picks": picks}
 
 
 def estimate_prepare_seconds(durations: list, interval: float = 0.0,
