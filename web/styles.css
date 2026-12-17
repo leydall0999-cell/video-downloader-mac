@@ -8325,3 +8325,17 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #storyView .story-pron-act:hover { text-decoration: underline; }
 #storyView .story-pron-add { display: flex; align-items: center; gap: .5rem; margin-top: .55rem; flex-wrap: wrap; }
 #storyView .story-pron-add input { width: 150px; height: 30px; font-size: .82rem; }
+
+/* 读音校对·语境行（2026-12-17）：每条读音附原句+理由，看着语境判断 */
+#storyView .story-pron-row { display: block; }
+#storyView .story-pron-line { display: grid; grid-template-columns: minmax(120px,1fr) minmax(120px,1fr) minmax(150px,auto);
+  gap: .5rem; align-items: center; }
+#storyView .story-pron-ctx { margin: .25rem 0 .15rem .1rem; padding: .3rem .5rem;
+  border-left: 2px solid var(--brand, #4F46E5); font-size: .76rem; line-height: 1.55; }
+#storyView .story-pron-ctx .ctx-q, #storyView .story-pron-ctx .ctx-r { color: var(--text, var(--foreground));
+  outline: none; border-radius: 3px; padding: 1px 3px; }
+#storyView .story-pron-ctx .ctx-q:hover, #storyView .story-pron-ctx .ctx-r:hover { background: rgba(127,127,127,.08); }
+#storyView .story-pron-ctx .ctx-r { color: var(--muted, var(--muted-foreground)); }
+#storyView .story-pron-ctx .ctx-tag { display: inline-block; margin-right: .4rem; padding: 0 5px;
+  border-radius: 8px; background: var(--bg-soft, #eef0f4); color: var(--muted, var(--muted-foreground));
+  font-size: .68rem; white-space: nowrap; }

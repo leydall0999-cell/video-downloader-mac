@@ -31183,17 +31183,37 @@ el.dwVidPlayer.hidden = true;
         var it = _pronItems[i];
         var row = document.createElement('div');
         row.className = 'story-pron-row' + (it.enabled ? '' : ' is-off');
+        var hasCtx = !!(it.quote || it.reason);
         row.innerHTML =
-          '<input type="text" class="pron-key" value="' + escPron(it.key) + '" />' +
-          '<input type="text" class="pron-val" value="' + escPron(it.value) + '" />' +
-          '<span class="story-pron-meta">' +
-            '<span class="story-pron-src ' + escPron(it.source) + '">' + (srcLabel[it.source] || it.source) + '</span>' +
-            '<button type="button" class="story-pron-act pron-toggle-one">' + (it.enabled ? '关闭' : '开启') + '</button>' +
-            '<button type="button" class="story-pron-act pron-del">删除</button>' +
-          '</span>';
+          '<div class="story-pron-line">' +
+            '<input type="text" class="pron-key" value="' + escPron(it.key) + '" />' +
+            '<input type="text" class="pron-val" value="' + escPron(it.value) + '" />' +
+            '<span class="story-pron-meta">' +
+              '<span class="story-pron-src ' + escPron(it.source) + '">' + (srcLabel[it.source] || it.source) + '</span>' +
+              '<button type="button" class="story-pron-act pron-toggle-one">' + (it.enabled ? '关闭' : '开启') + '</button>' +
+              '<button type="button" class="story-pron-act pron-del">删除</button>' +
+            '</span>' +
+          '</div>' +
+          (hasCtx
+            ? '<div class="story-pron-ctx">' +
+                '<div class="ctx-q" contenteditable="true" title="这句话里出现了上面这个词，可结合语境判断读音是否对"><span class="ctx-tag" contenteditable="false">原句</span>' + escPron(it.quote) + '</div>' +
+                '<div class="ctx-r" contenteditable="true" title="AI 判断理由，可修改"><span class="ctx-tag" contenteditable="false">理由</span>' + escPron(it.reason) + '</div>' +
+              '</div>'
+            : '');
         (function (idx, r) {
           r.querySelector('.pron-key').addEventListener('input', function (e) { _pronItems[idx].key = e.target.value; });
           r.querySelector('.pron-val').addEventListener('input', function (e) { _pronItems[idx].value = e.target.value; });
+          function ctxText(el, tag) {
+            if (!el) return '';
+            var clone = el.cloneNode(true);
+            var t = clone.querySelector('.ctx-tag');
+            if (t) t.remove();
+            return (clone.textContent || '').trim();
+          }
+          var qEl = r.querySelector('.ctx-q');
+          var rEl = r.querySelector('.ctx-r');
+          if (qEl) qEl.addEventListener('input', function () { _pronItems[idx].quote = ctxText(qEl); });
+          if (rEl) rEl.addEventListener('input', function () { _pronItems[idx].reason = ctxText(rEl); });
           r.querySelector('.pron-toggle-one').addEventListener('click', function () {
             _pronItems[idx].enabled = !_pronItems[idx].enabled;
             pronRenderRows();
@@ -31252,7 +31272,10 @@ el.dwVidPlayer.hidden = true;
       if (!pronMsg) return;
       // 过滤空 key；value 为空则按原字念
       var items = _pronItems.filter(function (x) { return (x.key || '').trim(); }).map(function (x) {
-        return { key: x.key.trim(), value: (x.value || x.key).trim(), enabled: !!x.enabled };
+        return {
+          key: x.key.trim(), value: (x.value || x.key).trim(), enabled: !!x.enabled,
+          quote: (x.quote || '').trim(), reason: (x.reason || '').trim()
+        };
       });
       var btn = document.getElementById('storyPronSave');
       var oldLabel = btn ? btn.textContent : '';

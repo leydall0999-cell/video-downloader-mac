@@ -91,6 +91,47 @@ def test_placeholder_prevents_ai_readd_logic():
     assert added == [], "占位必须挡住 AI 复发"
 
 
+def test_pron_prompt_requires_context_judgement():
+    """定音 prompt 必须要求先读整句、结合语义判断，且每条附 q(原句)+r(理由)。"""
+    s = _read("server/routers/story.py")
+    assert "逐句通读，结合上下文" in s, "定音必须先读语境，不能只看字形联想"
+    assert "朱五四" in s and "sì" in s, "prompt 里要有朱五四读 sì 的反例，防止再误判成 chóng"
+    assert 'q=它出现的那句原文' in s
+    assert 'r=一句话说明为什么这里读这个音' in s
+    assert '"v"' in s and '"q"' in s and '"r"' in s, "输出格式要含 v/q/r"
+
+
+def test_merge_accepts_new_ctx_format_and_stores_it():
+    """新格式 {词:{v,q,r}} 要能被解析，q/r 存进 _meta.ctx；旧格式 {词:替换} 仍兼容。"""
+    s = _read("server/routers/story.py")
+    assert "isinstance(raw, dict)" in s, "要兼容新对象格式"
+    assert 'ctx[k] = {"q": q[:200], "r": r[:200]}' in s
+    assert 'ctx_map = dict(meta.get("ctx") or {})' in s
+    assert 'meta["ctx"] = ctx_map' in s
+
+
+def test_pron_list_returns_quote_and_reason():
+    s = _read("server/routers/story.py")
+    assert '"quote": str(c.get("q") or "")' in s
+    assert '"reason": str(c.get("r") or "")' in s
+
+
+def test_save_clears_stale_reason_when_value_changed():
+    """用户改了读音但没带理由 → 清掉旧理由，免得理由与新读音对不上。"""
+    s = _read("server/routers/story.py")
+    assert 'ctx_map.pop(k, None)' in s
+
+
+def test_frontend_renders_context():
+    j = _read("web/app.js")
+    assert "story-pron-ctx" in j, "清单每条要显示语境块"
+    assert "ctx-q" in j and "ctx-r" in j, "要显示原句和理由"
+    assert "quote: (x.quote || '').trim()" in j, "保存要回传语境"
+    assert "reason: (x.reason || '').trim()" in j
+    css = _read("web/styles.css")
+    assert ".story-pron-ctx" in css
+
+
 if __name__ == "__main__":
     import pytest
     raise SystemExit(pytest.main([__file__, "-q"]))

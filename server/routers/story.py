@@ -830,41 +830,57 @@ def _pron_source(key: str, notes: dict) -> str:
 
 
 def _pron_prompt(name: str, paragraphs: list) -> str:
-    # 只让模型列「字面读音≠该处实际读音」的专有名词/多音字；正文里读音正常的字不要列。
-    # value 用读音无歧义的同常见字代替（如 重八→崇八、单于→禅于、曾国藩→增国藩）。
+    # 2026-12-17 带语境校对：旧prompt让模型「只给最短词」，脱离句子导致把
+    # 「朱五四(sì)」误当「朱重四(chóng)」。现在要求先读完整句、结合语义判断，
+    # 每条附上「出现在哪句(q)+为什么这个音(r)」，供人工在清单里看着语境复核。
+    # value 仍用读音无歧义的同常见字替换（TTS 只吃纯文本，不支持拼音标注）。
     block = "\n".join("%d. %s" % (i + 1, p) for i, p in enumerate(paragraphs[:400]))
     return (
-        "你是中文配音审校。下面是一段历史解说词，专为配音校对读音。\n"
-        "请找出文中「字面字按常规读、但在这个名字/词里应读另一个音」的字词，"
-        "尤其是历史人物的小名、年号、地名、复姓、生僻多音字（例：朱元璋小名「重八」应读 chóng bā、"
-        "匈奴「单于」读 chán yú、「曾国藩」的「曾」读 zēng）。\n"
+        "你是中文配音审校。下面是一段历史解说词，请为配音校对读音。\n"
+        "【第一步·必须做】逐句通读，结合上下文理解每个专有名词在这句话里到底指什么，"
+        "再判断读音。绝不能只看字形联想：例如「朱五四」是朱元璋父亲的名（四读 sì），"
+        "不能因为长得像「朱重四」就判成 chóng；「曾国藩」的「曾」在此读 zēng 是因它是人名。\n"
+        "【第二步】只挑出「按常规字读会读错、影响听感」的词，尤其是小名、年号、地名、复姓、生僻多音字。\n"
         "硬性要求：\n"
-        "1. 只列读音确实会读错、会影响听感的词；读音正常的字一个都不要列；每条只给最短的错读片段（如「重八」而非整句）。\n"
-        "2. 每条必须是「两字及以上」的完整片段，绝不输出单个字（单字会误伤「曾经」「重要」这类正常词）；"
-        "value 与 key 字数必须相同，用读音相同/极近、本身无多音歧义的常见字替换（如「重八」→「崇八」，"
-        "单于→「蝉于」）。不要用拼音、不要加注音。\n"
-        "3. 只输出 JSON 对象：{\"重八\":\"崇八\",\"单于\":\"禅于\"}；没有需要纠正的词就输出 {}。\n"
-        "4. 不要任何解释、不要代码围栏、不要 Markdown。\n\n"
+        "1. 每条只给最短的错读片段（如「重八」而非整句），必须两字及以上，绝不输出单个字"
+        "（单字会误伤「曾经」「重要」这类正常词）；读音正常的字一个都不要列。\n"
+        "2. 字数必须一致，用读音相同/极近、本身无多音歧义的常见字替换（「重八」→「崇八」）。"
+        "不要用拼音、不要加注音、不要改字义。\n"
+        "3. 每条都要给 q=它出现的那句原文（照抄，便于人工核对语境），r=一句话说明为什么这里读这个音。\n"
+        "4. 只输出 JSON 对象：{\"重八\":{\"v\":\"崇八\",\"q\":\"朱元璋小名重八\",\"r\":\"此处重读chóng，不读zhòng\"}}；"
+        "没有要纠正的词就输出 {}。\n"
+        "5. 不要任何解释、不要代码围栏、不要 Markdown。\n\n"
         "人物：%s\n解说词：\n%s"
         % (name or "这位人物", block)
     )
 
 
 def _merge_pron_dict(new: dict) -> int:
-    """把自动读音表并入用户词典：保留下划线说明行、用户手配的词优先、按词长降序不影响替换。
-    返回真正新增的条数。任何异常都吞掉（定音是增强，绝不影响出片）。"""
+    """把自动读音表并入用户词典：保留下划线说明行、用户手配的词优先。
+    兼容两种格式：旧 {"重八":"崇八"}；新 {"重八":{"v":"崇八","q":"...","r":"..."}}。
+    新格式把 q(原句)/r(理由) 存进 _meta.ctx 供校对清单展示。返回真正新增条数。
+    任何异常都吞掉（定音是增强，绝不影响出片）。"""
     if not isinstance(new, dict) or not new:
         return 0
-    clean = {}
-    for k, v in new.items():
+    clean = {}   # k -> v（替换字）
+    ctx = {}     # k -> {"q":..., "r":...}
+    for k, raw in new.items():
         k = str(k).strip()
-        v = str(v).strip()
+        v, q, r = "", "", ""
+        if isinstance(raw, dict):
+            v = str(raw.get("v") or "").strip()
+            q = str(raw.get("q") or "").strip()
+            r = str(raw.get("r") or "").strip()
+        else:
+            v = str(raw or "").strip()
         # 🔴 只收「多字词」：单字多音字（曾/重/单/朝…）全局替换会误伤正常词
         #    （「曾经」→「增经」、「重要」→「崇要」）。模型爱吐单字（实测曾→增），
         #    len>=2 才收，专有名词至少两字；字数必须一致，避免替换后音色/时长错乱。
         if (k and v and k != v and not k.startswith("_")
                 and 2 <= len(k) <= 12 and len(k) == len(v)):
             clean[k] = v
+            if q or r:
+                ctx[k] = {"q": q[:200], "r": r[:200]}
     if not clean:
         return 0
     try:
@@ -872,16 +888,22 @@ def _merge_pron_dict(new: dict) -> int:
             old, notes = _pron_load_raw()
             meta = _pron_meta(notes)
             auto_set = set(meta.get("auto") or [])
+            ctx_map = dict(meta.get("ctx") or {})
             added = 0
             for k, v in clean.items():
                 if k not in old:          # 已有条目（含用户占位/手配）绝不覆盖
                     old[k] = v
                     auto_set.add(k)       # 标记为 AI 自动定音来源，供校对清单展示
                     added += 1
-            if added:
+                if k in ctx and k not in ctx_map:   # 语境只补一次，用户改过的理由不被冲掉
+                    ctx_map[k] = ctx[k]
+            if added or ctx:
                 meta["auto"] = sorted(auto_set)
+                if ctx_map:
+                    meta["ctx"] = ctx_map
                 notes["_meta"] = meta
                 _pron_dump_raw(old, notes)
+            if added:
                 _log.warning("[读音根除] 词典新增 %d 条：%s", added,
                              ", ".join("%s→%s" % (k, clean[k]) for k in clean if k in old and old[k] == clean[k]))
             return added
@@ -989,6 +1011,7 @@ def story_pron_list() -> dict:
     meta = _pron_meta(notes)
     manual_set = set(meta.get("manual") or [])
     auto_set = set(meta.get("auto") or [])
+    ctx_map = dict(meta.get("ctx") or {})
     items = []
     for k, v in mappings.items():
         # value==key 的占位 = 用户关掉的条目（恢复原音），不展示为生效映射，
@@ -996,9 +1019,12 @@ def story_pron_list() -> dict:
         if k.startswith("_"):
             continue
         src = "manual" if k in manual_set else ("auto" if k in auto_set else "base")
+        c = ctx_map.get(k) or {}
         items.append({
             "key": k, "value": v, "source": src,
             "enabled": (v != k),   # value==key 视为已关闭（按原字念）
+            "quote": str(c.get("q") or ""),   # 出现该词的原文句子，供人工结合语境判断
+            "reason": str(c.get("r") or ""),  # AI 判断理由
         })
     # AI 自动定音(auto)排最前 —— 这些正是最需要人工过目的；其次用户手配(manual)、出厂(base)。
     _order = {"auto": 0, "manual": 1, "base": 2}
@@ -1015,6 +1041,7 @@ def story_pron_save(payload: StoryPronSaveRequest) -> dict:
         meta = _pron_meta(notes)
         auto_set = set(meta.get("auto") or [])
         manual_set = set(meta.get("manual") or [])
+        ctx_map = dict(meta.get("ctx") or {})
         new_map = {}
         for it in new_items:
             if not isinstance(it, dict):
@@ -1029,6 +1056,14 @@ def story_pron_save(payload: StoryPronSaveRequest) -> dict:
             if not v:
                 continue
             new_map[k] = v
+            # 语境(q/r)随清单回写：用户可顺手改理由；改了读音但没带理由则清掉旧理由，
+            # 免得理由和新读音对不上误导下次校对。
+            q = str(it.get("quote") or "").strip()
+            r = str(it.get("reason") or "").strip()
+            if q or r:
+                ctx_map[k] = {"q": q[:200], "r": r[:200]}
+            else:
+                ctx_map.pop(k, None)
             # 只有「用户真的改过值」或「新增」的条目才归为 manual；
             # 没动过的保留原来源，避免点一次保存就把 AI 自动标记全冲掉。
             changed = (k not in old) or (old.get(k) != v) or (not it.get("enabled", True))
@@ -1042,6 +1077,8 @@ def story_pron_save(payload: StoryPronSaveRequest) -> dict:
                 new_map[k] = k
         meta["auto"] = sorted(auto_set)
         meta["manual"] = sorted(manual_set)
+        if ctx_map:
+            meta["ctx"] = ctx_map
         notes["_meta"] = meta
         _pron_dump_raw(new_map, notes)
     return {"ok": True, "count": len(new_map), "path": _PRON_DICT_PATH}
