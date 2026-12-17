@@ -422,6 +422,32 @@ def _chat(prompt: str, max_tokens: int = 3000, temperature: float = 0.7, timeout
         usage["finish_reason"] = data["choices"][0].get("finish_reason") or ""
     except (KeyError, IndexError, TypeError):
         usage["finish_reason"] = ""
+    # 🔴 2026-12-17 每日 token 账本：把本次调用的真实用量落盘，供每日自动汇总。
+    #    写失败绝不影响写稿主流程；不含任何提示词正文，只记用量数字。
+    try:
+        import time as _ltime
+        _ledger = os.path.expanduser("~/.video-downloader/story_usage_local.jsonl")
+        _detail = usage.get("completion_tokens_details") or {}
+        _pdetail = usage.get("prompt_tokens_details") or {}
+        _prompt_head = (prompt or "")[:400]
+        _kind = ("outline" if ("总编" in _prompt_head or "章节大纲" in _prompt_head)
+                 else "section" if ("解说" in _prompt_head or "配音" in _prompt_head)
+                 else "plan" if ("拆成" in _prompt_head or "分集" in _prompt_head)
+                 else "other")
+        _rec = {
+            "ts": int(_ltime.time()),
+            "kind": _kind,
+            "model": prof.get("model", ""),
+            "pt": int(usage.get("prompt_tokens") or 0),
+            "ct": int(usage.get("completion_tokens") or 0),
+            "rt": int(_detail.get("reasoning_tokens") or 0),
+            "cached": int(_pdetail.get("cached_tokens") or 0),
+            "finish": usage.get("finish_reason", ""),
+        }
+        with open(_ledger, "a", encoding="utf-8") as _lf:
+            _lf.write(json.dumps(_rec, ensure_ascii=False) + "\n")
+    except Exception:  # noqa: BLE001
+        pass
     try:
         content = (data["choices"][0]["message"].get("content") or "").strip()
     except (KeyError, IndexError, TypeError):
