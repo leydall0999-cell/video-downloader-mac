@@ -18,11 +18,205 @@
 """
 from __future__ import annotations
 
+import os
+
 # 「小字副行」不并入主行的判据（2026-10-27，**必须与管线 scripts/edit_ffmpeg.py
 # 的 _SUBLINE_MIN_RATIO 同值**）：候选段高度 ≥ 主行高度 × 本值才并入羽化带。
 # 真·双行中文字幕两行等高（比值 ~1.0）照常合并；「中文大字 + 下方英文小字」的副行
 # 只有主行的 14%，判为小字副行而不并入 —— 即「只擦上面大字、下面小字不动」。
 _SUBLINE_MIN_RATIO = 0.4
+
+
+def _bottom_bar_top(px, w0: int, h0: int):
+    """量底部黑边（letterbox 黑条）：从画底往上数「左右各 4% 边条像素全暗(<60)」的行。
+
+    2026-12-17 新增（⚠️ 与管线 scripts/edit_ffmpeg.py::_bottom_bar_top 同值）：
+    老剧素材带硬字幕常烧在底部黑条里。返回 (bar_top, ok)，ok=黑边高度落在画高
+    0.8%~13%（整帧暗场/全黑不算）。非黑边时 bar_top=h0, ok=False。
+    """
+    ex = max(2, int(w0 * 0.04))
+    top = h0
+    while top > 0:
+        y = top - 1
+        ok = True
+        for x in range(0, ex):
+            if px[x, y] >= 60:
+                ok = False
+                break
+        if ok:
+            for x in range(w0 - ex, w0):
+                if px[x, y] >= 60:
+                    ok = False
+                    break
+        if not ok:
+            break
+        top -= 1
+    bh = h0 - top
+    return top, (0.008 * h0 <= bh <= 0.13 * h0)
+
+
+def _text_band_rows(gray_img):
+    """「暗描边白芯」字幕行探测：返回 (top, bot, xmin, xmax) 或 None。
+
+    2026-12-17 用户前提「有配音字幕时、刚好视频里也有原字幕才羽化」的探测层：
+    只认**带暗描边的白色笔画行**，不认大片白物/亮块。
+      - 白芯掩膜：灰度 ≥195，且 7×7 邻域内存在暗像素（<110，字幕黑描边/阴影）。
+        雪地/白墙/白衣服内部没有暗描边 → 不进掩膜，亮场景（《朱元璋》雪地+白裤
+        实测 `_band_rows` 整屏近白、真字幕被吞）不再误报。
+      - 行判据：白芯像素数 ∈ [0.8%, 40%] 宽、笔画游程条数 ≥ max(6,1.4%宽)、
+        平均游程 ≤ max(2.0,0.42%宽)、最长游程 ≤ max(8,2%宽)——文字是很多细笔画，
+        亮块/草叶/条纹是少数宽游程。
+      - 成带：连续文字行成组（允许 2 行间隙），总高 ≤ 8.5% 画高；上下各扩最多 4 行
+        并入字形首尾行；带内按列聚簇（列间隙 ≤ max(8,4.5%宽)）切成横向块，只取
+        居中（|cx-0.5|≤0.08）、跨度 7%~68%、列覆盖 ≥30%、像素数 ≥20 的那块——
+        字幕行居中成段，同帧里的场景招牌/衣饰亮点被列间隙切开后出局。
+    扫描区：画面底部 24%（y ≥ 0.76h）——硬字幕锚底，高处场景文字不参与。
+    """
+    from PIL import Image  # noqa: F401  (调用方传灰度 PIL.Image)
+    w, h = gray_img.size
+    px = gray_img.load()
+    y0 = int(h * 0.76)
+    rad = 3
+    bright_thr, dark_thr = 195, 110
+    # 逐行暗像素前缀和（只需 y0-rad..h-1 段），O(w*h)
+    ytop = max(0, y0 - rad - 1)
+    pref = {}
+    _prev = [0] * (w + 1)
+    for y in range(ytop, h):
+        acc = [0] * (w + 1)
+        run = 0
+        for x in range(w):
+            if px[x, y] < dark_thr:
+                run += 1
+            acc[x + 1] = _prev[x + 1] + run
+        pref[y] = acc
+        _prev = acc
+
+    def _has_dark(x, y):
+        x1 = x - rad
+        if x1 < 0:
+            x1 = 0
+        x2 = x + rad + 1
+        if x2 > w:
+            x2 = w
+        y1 = y - rad
+        if y1 < 0:
+            y1 = 0
+        y2 = y + rad + 1
+        if y2 > h:
+            y2 = h
+        _p2 = pref[y2 - 1]
+        _p1 = pref[y1 - 1] if y1 > 0 else None
+        if _p1 is None:
+            return (_p2[x2] - _p2[x1]) > 0
+        return (_p2[x2] - _p1[x2] - _p2[x1] + _p1[x1]) > 0
+
+    rows = {}
+    for y in range(y0, h):
+        xs = []
+        for x in range(w):
+            if px[x, y] >= bright_thr and _has_dark(x, y):
+                xs.append(x)
+        nw = len(xs)
+        if nw == 0:
+            continue
+        runs = []
+        run = 1
+        for i in range(1, nw):
+            if xs[i] == xs[i - 1] + 1:
+                run += 1
+            else:
+                runs.append(run)
+                run = 1
+        runs.append(run)
+        nr = len(runs)
+        maxr = max(runs)
+        avg = nw / float(nr)
+        strong = (int(w * 0.008) <= nw <= int(w * 0.40)
+                  and nr >= max(6, int(w * 0.014))
+                  and avg <= max(2.0, w * 0.0042)
+                  and maxr <= max(8, int(w * 0.02)))
+        weak = (nw >= max(3, int(w * 0.003)) and nw <= int(w * 0.40)
+                and nr >= 2
+                and avg <= max(4.0, w * 0.012)
+                and maxr <= max(14, int(w * 0.04)))
+        rows[y] = (strong, weak, xs)
+
+    ys = [y for y in range(y0, h) if rows.get(y, (False, False))[0]]
+    groups = []
+    cur = []
+    for y in ys:
+        if cur and y - cur[-1] <= 4:
+            if y - cur[0] + 1 <= h * 0.075:
+                cur.append(y)
+            else:
+                groups.append(cur)
+                cur = [y]
+        else:
+            if cur:
+                groups.append(cur)
+            cur = [y]
+    if cur:
+        groups.append(cur)
+
+    cands = []
+    gapmax = max(6, int(w * 0.03))
+    _dbg = bool(os.environ.get("VDL_TEXTBAND_DEBUG"))
+    if _dbg:
+        print(f"  [textband] {w}x{h} y0={y0} strong_rows={ys} groups={groups}")
+    for gp in groups:
+        if len(gp) < 2:
+            continue
+        top, bot = gp[0], gp[-1]
+        for _ in range(4):
+            if top - 1 >= y0 and rows.get(top - 1, (False, False, False))[1]:
+                top -= 1
+            else:
+                break
+        for _ in range(4):
+            if bot + 1 < h and rows.get(bot + 1, (False, False, False))[1]:
+                bot += 1
+            else:
+                break
+        bh = bot - top + 1
+        if bh < 4 or bh > h * 0.085:
+            continue
+        cols = {}
+        for y in range(top, bot + 1):
+            r = rows.get(y)
+            if r:
+                for x in r[2]:
+                    cols[x] = cols.get(x, 0) + 1
+        if not cols:
+            continue
+        xsorted = sorted(cols)
+        clusters = []
+        cl = [xsorted[0]]
+        for x in xsorted[1:]:
+            if x - cl[-1] <= gapmax:
+                cl.append(x)
+            else:
+                clusters.append(cl)
+                cl = [x]
+        clusters.append(cl)
+        for cl in clusters:
+            xmin, xmax = cl[0], cl[-1]
+            cnt = sum(cols[x] for x in cl)
+            span = (xmax - xmin + 1) / float(w)
+            cx = ((xmin + xmax) / 2.0) / float(w)
+            cover = len(cl) / float(xmax - xmin + 1)
+            _ok = (bot >= h * 0.84
+                   and 0.07 <= span <= 0.68 and abs(cx - 0.5) <= 0.08
+                   and cover >= 0.30 and cnt >= 20)
+            if _dbg:
+                print(f"  [textband] band {top}~{bot} x {xmin}~{xmax} span={span:.2f}"
+                      f" cx={cx:.2f} cover={cover:.2f} cnt={cnt} {'OK' if _ok else ''}")
+            if _ok:
+                cands.append((cnt, bot, top, xmin, xmax))
+    if not cands:
+        return None
+    _cnt, bot, top, xmin, xmax = max(cands, key=lambda c: (c[0], c[1]))
+    return top, bot, xmin, xmax
 
 
 def _band_rows(gray, w0: int, h0: int, min_runs: int = 3, avg_run_max: float | None = None):
@@ -150,18 +344,35 @@ def _band_rows(gray, w0: int, h0: int, min_runs: int = 3, avg_run_max: float | N
     # /噪点行不并入。顺带修掉旧实现的副作用：主行上方一行孤立噪点会被当成起点一路
     # 并下来，把带顶抬高、带变宽。
     segs = sorted(segments, key=lambda s: s[0])
+    _bar_top, _bar_ok = _bottom_bar_top(px, w0, h0)
     main = max(segs, key=lambda s: s[1] - s[0])
+    # 🔴 2026-12-17 底部黑边字幕优先（与管线 scripts/edit_ffmpeg.py 同源同改）：
+    #   老剧黑边里只有字幕是白的；画面白衣服/高光块常比字幕行更高 → 旧「取最长段」
+    #   总选白褂、把黑边里的真字幕当「小字副行」丢掉。有黑边时只在黑边内候选中选主行。
+    _bar_main = False
+    if _bar_ok:
+        _in_bar = [s for s in segs
+                   if (y0 + s[1]) >= _bar_top and (y0 + s[0]) >= _bar_top - 4
+                   and (s[1] - s[0] + 1) <= h0 * 0.11]
+        if _in_bar:
+            main = max(_in_bar, key=lambda s: s[1] - s[0])
+            _bar_main = True
     main_h = main[1] - main[0]
     lo, hi = main[0], main[1]
     for seg in segs:
         if seg is main:
             continue
+        if _bar_main and (y0 + seg[0]) < _bar_top - 4:
+            # 黑边字幕不并入黑边外亮块（实测字幕上方 13 行的剑柄/白袖会被并成 36 行带）
+            continue
         sh = seg[1] - seg[0]
         if sh < main_h * _SUBLINE_MIN_RATIO:   # 小字副行：不并入，下方小字保持不动
             continue
-        if seg[0] - hi <= max(6, int(h0 * 0.045)):
+        # 🔴 2026-12-17 合并判方向：旧 elif 对主行下方任意远的段恒成立（负差≤13）→
+        #   lo 被改成下方段顶（lo>hi）→ top>bot 整帧被弃（真字幕被吞）。与管线同修。
+        if seg[0] > hi and seg[0] - hi <= max(6, int(h0 * 0.045)):
             hi = seg[1]
-        elif lo - seg[1] <= max(6, int(h0 * 0.045)):
+        elif seg[1] < lo and lo - seg[1] <= max(6, int(h0 * 0.045)):
             lo = seg[0]
     top, bot = y0 + lo, y0 + hi
     # 亮场景溢出守卫（2026-09-18）：白窗/天空/白墙的高光常从扫描区顶（0.70h）
@@ -187,7 +398,23 @@ def _band_rows(gray, w0: int, h0: int, min_runs: int = 3, avg_run_max: float | N
     #    画面最底部（>0.93h 但 <0.96h），旧阈值会把它们整帧弃用 ⇒ 预览侧「探测不到」
     #    而渲染侧照擦（管线已是 0.96），两侧结论打架就是「预览不理想」的来源。
     #    仅 0.96h~0.99h 的极端污染仍被拦截。
+    # 🔴 2026-12-17 同步管线「底部黑边字幕例外」：老剧硬字幕烧在底部黑条里，带底可达
+    #    0.99h（《朱元璋》第1集实测 9 帧里 8 帧真字幕在 0.945~0.993 被误杀 →
+    #    白衣服亮块假阳性胜出 → 230px 糊带竖纹）。放行条件：带底≤0.998h、带高≤0.11h、
+    #    带内非白像素里暗背景(<60)占比≥70%（黑条环境）；亮场景/白物污染不满足。
     if bot > h0 * 0.96:
+        _bh_rows = bot - top + 1
+        if bot <= h0 * 0.998 and _bh_rows <= h0 * 0.11:
+            _dark = _total = 0
+            for _y in range(top, bot + 1):
+                for _x in range(0, w0, 2):
+                    _g = px[_x, _y]
+                    if _g < 205:
+                        _total += 1
+                        if _g < 60:
+                            _dark += 1
+            if _total >= 20 and _dark * 10 >= _total * 7:
+                return top, bot
         return None
     return top, bot
 
@@ -325,8 +552,15 @@ def detect_band_ratio(images) -> dict:
         for k, im in enumerate(images):
             try:
                 gray = im.convert("L")
-                b = _band_rows(gray, gray.width, gray.height, min_runs=min_runs,
-                               avg_run_max=None if min_runs else 0)
+                b = None
+                if min_runs:
+                    # 2026-12-17 与管线讲史逐段同源：优先「暗描边白芯」字幕行探测
+                    tb = _text_band_rows(gray)
+                    if tb:
+                        b = (tb[0], tb[1])
+                if not b:
+                    b = _band_rows(gray, gray.width, gray.height, min_runs=min_runs,
+                                   avg_run_max=None if min_runs else 0)
             except Exception:
                 b = None
             if not b:
