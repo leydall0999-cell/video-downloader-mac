@@ -10,6 +10,7 @@
 12 段旁白：解说讲「17 岁大旱全家饿死」，画面是登基大典，屏幕上还滚着原 UP 主
 的字幕和 bilibili 水印。讲史要的是「与文稿同期」的画面，不是别人一整集成品。
 """
+import os
 import re
 
 # 15 分钟以上：单段旁白均分到这么长的画面，内容不可能对上。
@@ -28,6 +29,39 @@ def is_longform(title: str, duration: float = 0.0) -> bool:
     if duration and duration >= LONGFORM_SEC:
         return True
     return bool(_LONGFORM_RE.search(title or ""))
+
+
+# ---------- 题材一致性（2026-12-17） ----------
+# 用户明确要求：「所有能用的素材都不要限制都可以拿来用，但题材要相同 ——
+# 真人故事只用真人实拍/空镜，不能中间插一截动漫视频；静态相关图片（哪怕是漫画图）
+# 可以插几秒表示强调」。这里只挡**动态视频**里一眼就能认出的动漫/二次元素材，
+# 不挡真人实拍、整部剧、空镜、二创；静态图片一律不进这个函数（由 reel_builder 单独处理）。
+_ANIME_RE = re.compile(
+    r"动漫|动画|二次元|番剧|\banime\b|\bcartoon\b|\banimation\b|\banimated\b",
+    re.I,
+)
+
+
+def looks_anime(text: str) -> bool:
+    """标题/路径里是否出现明确的动漫信号；拿不准一律当真人（宁可多用一个真人空镜）。"""
+    return bool(_ANIME_RE.search(str(text or "")))
+
+
+def filter_consistent_videos(paths: list) -> list:
+    """按第一条主素材的题材过滤动态视频。
+
+    第一条就是用户显式选的主片/整部剧（前端 cleanVideos 的排序保证），所以它是
+    题材基准：真人主片 → 剔掉所有明显动漫视频；动漫主片 → 只留动漫视频。
+    全真人或全动漫时不改动顺序。静态图片不传进来，因此不受这条限制。
+    """
+    items = [str(p).strip() for p in (paths or []) if str(p or "").strip()]
+    if len(items) <= 1:
+        return items
+    flags = [looks_anime(os.path.basename(p)) for p in items]
+    if all(flags) or not any(flags):
+        return items
+    primary = flags[0]
+    return [p for p, f in zip(items, flags) if f == primary]
 
 
 # ---------- 候选排序：原始素材优先（2026-12-12） ----------

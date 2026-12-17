@@ -8257,6 +8257,11 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 /* 下载完成自动识别出来的本机素材：左边一道主色，和在线候选区分开 */
 #storyView .story-downloaded { border-left: 3px solid var(--brand, #4f46e5); padding-left: .55rem; margin: .2rem 0 .5rem; display: grid; gap: .3rem; }
 #storyView .story-downloaded .story-materials-item { border-color: var(--brand-soft, #eef2ff); background: var(--brand-soft, #eef2ff); }
+/* 静态强调图片（2026-12-17）：漫画/插画图插几秒，不参与动态素材题材过滤 */
+#storyView .story-emphasis { display: grid; gap: .35rem; margin: .55rem 0; padding: .5rem .65rem;
+  border: 1px dashed var(--brand, #4f46e5); border-left-width: 3px; border-radius: 8px; }
+#storyView .story-emphasis[hidden] { display: none; }
+#storyView .story-emphasis .story-materials-item { display: flex; align-items: center; justify-content: space-between; gap: .5rem; cursor: default; }
 #storyView .story-materials-item.is-short { color: var(--muted, #8b90a6); }
 #storyView .story-materials-item.is-online { display: flex; align-items: center; justify-content: space-between; gap: .5rem; }
 #storyView .story-materials-item.is-online span { flex: 1; min-width: 0; }

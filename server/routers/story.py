@@ -39,8 +39,11 @@ from pydantic import BaseModel
 
 # 整集长片判定放在独立模块里（story_filters），免得测试导入本模块时
 # 因为 `import app` 的循环依赖炸掉。
-from story_filters import is_longform, rotate_candidates
-from reel_builder import InsufficientMaterial, build_material_reel, reel_durations
+from story_filters import is_longform, rotate_candidates, filter_consistent_videos
+from reel_builder import (
+    InsufficientMaterial, build_material_reel, reel_durations,
+    ensure_image_clips, is_image_clip,
+)
 
 router = APIRouter()
 
@@ -224,6 +227,9 @@ class StoryRenderRequest(BaseModel):
     # 单条 video 撑不满旁白（空镜往往十几秒）时，靠它把画面补齐；
     # 为空则退回老行为（video 一条均分到底）。
     videos: list[str] = []
+    # 静态强调图片（2026-12-17）：可以是漫画/插画图，不受动态视频题材一致限制。
+    # 后端把每张图定格成 3 秒 mp4 放进素材带，由语义配画面放到相关旁白处插几秒强调。
+    images: list[str] = []
     limit: int = 0           # 0 = 全部段落；>0 = 只出前 N 段（先看味道）
     voice: str = ""
     # 原字幕羽化（2026-12-12）：讲史素材多是别人的成片，画面底部常烧着原字幕，
@@ -1922,12 +1928,28 @@ def story_render(payload: StoryRenderRequest) -> dict:
         if _v not in vids:
             vids.append(_v)
     if not vids:
-        raise app.HTTPException(status_code=400, detail="参考视频不存在，请重新选一个本地视频文件")
+        raise app.HTTPException(
+            status_code=400,
+            detail="请至少选一段视频主素材；图片只能作为强调画面插几秒，不能单独出片")
+    # 2026-12-17 用户「所有能用的素材都不要限制，但题材要相同」：
+    # 前端已把整部剧 + 本机候选 + 已下载素材 + 手动视频全量合并过来，这里再兜一道
+    # 题材过滤：真人主片混进来的动漫视频一律剔掉。静态图片不在这里，单独转强调片段。
+    vids = filter_consistent_videos(vids)
+    if not vids:
+        raise app.HTTPException(status_code=400, detail="没有与主素材题材一致的视频素材")
     # 🔴 2026-12-15 整部剧兜底：前端常只挑到整部剧的第 1 集（46 分钟），
     # 旁白 48 分钟就报「还差 103 秒」，可同目录 42 集有 32 小时。
     # 只要命名像「第N集」，就把同目录整部剧拉进来，与预读入口用同一函数，
     # 保证两边素材顺序一致、预读 plan 的 vidx 下标不错位。
     vids = _expand_series_from_dir(vids)
+    # 强调图片转成 3 秒定格片段后**追加在动态素材之后**：路径由源图指纹决定，
+    # 预读与出片两次调用得到同一路径 ⇒ vids_hash / plan 的 vidx 不漂移。
+    try:
+        for clip in ensure_image_clips(payload.images, app.FFMPEG_BIN):
+            if clip not in vids:
+                vids.append(clip)
+    except Exception as e:  # noqa: BLE001 - 图片失败只跳过强调，不让主片出不了片
+        _log.warning("[story] 强调图片转换失败，已跳过：%s", e)
     video = vids[0]
 
     episode = max(1, min(int(payload.episode or 1), 12))
@@ -2744,6 +2766,8 @@ _VISION_LOCK = threading.Lock()
 class StoryVisionPrepareRequest(BaseModel):
     """把选中的素材读成「时间轴画面索引」（落盘缓存，出片时秒级复用）。"""
     videos: list[str] = []
+    # 与 /api/story/render 同源：强调图片也要进画面索引，否则出片时 plan 的 vidx 会错位。
+    images: list[str] = []
     interval: float = 0.0     # 0 = 默认 12 秒；8 = 细读更准更慢；20 = 粗读更快
     force: bool = False       # True = 忽略缓存重读
     # 2026-12-14 整部剧：42 集读一遍要十几分钟，不能等出片请求里同步算
@@ -2891,9 +2915,11 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
         #    会把后端进程打死（哪怕切块+子进程隔离也会因持续高内存被系统回收）。
         #    整部剧默认只读画面（每集 88~100 帧，实测 15~25 分钟），配画面照常可用；
         #    想用台词双信号就先选 1~3 集再出片 —— 宁可少一个信号，也不能让出片整体崩。
-        with_dlg = _sa is not None and len(vids) <= 3
+        # 强调图片定格片段没有台词，不能拿去转写：既浪费也容易把整部剧的双信号开关误关。
+        _dynamic_vids = [v for v in vids if not is_image_clip(v)]
+        with_dlg = _sa is not None and len(_dynamic_vids) <= 3
         task["stage"] = "index"
-        task["dialogue_total"] = len(vids) if with_dlg else 0
+        task["dialogue_total"] = len(_dynamic_vids) if with_dlg else 0
         task["dialogue_done"] = 0
         indexes, dialogues = {}, {}
         if with_dlg:
@@ -2901,7 +2927,7 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
             with ThreadPoolExecutor(max_workers=2) as top:
                 futures["index"] = top.submit(sv.ensure_indexes, vids, app.FFMPEG_BIN,
                                               _ffprobe_bin(), iv, max_frames, force, _cb)
-                futures["dialogue"] = top.submit(_sa.ensure_dialogues, vids,
+                futures["dialogue"] = top.submit(_sa.ensure_dialogues, _dynamic_vids,
                                                  app.FFMPEG_BIN, force, _dlg_cb, 6,
                                                  processes=True)
                 for name, fu in futures.items():
@@ -2973,7 +2999,17 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
 def story_vision_prepare(payload: StoryVisionPrepareRequest) -> dict:
     """预读素材画面（顺便按内容配好画面）。全部命中缓存时线程秒回 done，不卡请求。"""
     # 整部剧兜底：前端只传 1 集时，自动把同目录整部剧拉进来（见 _expand_series_from_dir）
-    vids = _expand_series_from_dir(_vision_videos(payload))
+    vids = filter_consistent_videos(_vision_videos(payload))
+    if not vids:
+        raise app.HTTPException(status_code=400, detail="请至少选一段视频主素材；图片只能作为强调画面")
+    vids = _expand_series_from_dir(vids)
+    # 预读和出片必须拿到**同一串路径**（含强调图片定格片段），否则 plan 的 vidx 全错。
+    try:
+        for clip in ensure_image_clips(payload.images, app.FFMPEG_BIN):
+            if clip not in vids:
+                vids.append(clip)
+    except Exception as e:  # noqa: BLE001 - 图片失败只跳过强调，不影响主片预读
+        _log.warning("[story] 预读强调图片转换失败，已跳过：%s", e)
     if not vids:
         raise app.HTTPException(status_code=400, detail="没有可读的本地视频")
     try:

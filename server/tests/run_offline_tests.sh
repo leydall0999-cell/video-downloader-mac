@@ -1468,6 +1468,9 @@ run_pytest_root test_story_original_feather.py
 # 用户「素材不足点自动找素材也没增加素材」的三个叠加缺陷（2026-12-12）：
 # 清空已下素材 / 只列候选不下载 / 拼接失败伪装成「视频太短」。
 run_pytest_root test_story_material_refill.py
+# 全素材混合池 + 动态题材一致 + 静态图片强调插片（2026-12-17）：
+# 整部剧不再排他；真人故事不混动漫视频；漫画图可作几秒强调且预读/出片 vidx 不漂移。
+run_one test_story_material_pool.py
 
 echo ""
 echo "========================================="

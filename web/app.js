@@ -31073,7 +31073,14 @@ el.dwVidPlayer.hidden = true;
     var _visionPrepared = '';
     var findBtn = document.getElementById('storyFindMaterials');
     var materialsBox = document.getElementById('storyMaterials');
+    var emphasisBox = document.getElementById('storyEmphasis');
     var renderVideo = '';
+    // 2026-12-17 用户「所有能用的素材都不要限制，但题材要相同」：
+    // 素材池不再是「整部剧 xor 单条视频」。seriesVideos / manualVideos / 已下载 / 本机候选
+    // 全量合并，只有动态视频按题材过滤；静态强调图片单独走 emphasisImages。
+    var manualVideos = [];
+    var emphasisImages = [];
+    var _genreFilteredN = 0;
     // 整部剧素材（2026-12-14）：用户给一整个剧集文件夹时，不能只拿其中一集当参考片。
     // seriesVideos 一非空，出片就把这几十集全部交给后端 —— 逐集读画面、按内容配画面。
     var seriesVideos = [];
@@ -31219,6 +31226,10 @@ el.dwVidPlayer.hidden = true;
         renderVideo = '';
         seriesVideos = [];
         seriesMeta = null;
+        manualVideos = [];
+        emphasisImages = [];
+        _genreFilteredN = 0;
+        if (emphasisBox) { emphasisBox.hidden = true; emphasisBox.innerHTML = ''; }
         _visionTaskId = '';
         _visionPrepared = '';
       }
@@ -31244,23 +31255,104 @@ el.dwVidPlayer.hidden = true;
     /* ---------------- 定稿出片：选参考视频 → 复用解说引擎渲染 ---------------- */
     function renderMsg(text) { if (renderProgress) renderProgress.textContent = text; }
 
-    function useVideo(path, label, risk) {
-      renderVideo = path;
-      // 手动挑单条 = 明确不整部剧，清掉系列池，免得后端仍按 42 集铺素材
-      seriesVideos = [];
-      seriesMeta = null;
+    function basenameOf(p) {
+      var s = String(p || '');
+      return s.split('/').pop().split('\\').pop().replace(/\.[^.]+$/, '');
+    }
+    var STORY_IMAGE_RE = /\.(jpe?g|png|webp|bmp|gif|tiff?)$/i;
+
+    function resetVisionState() {
       _visionTaskId = '';
       _visionPrepared = '';        // 换了素材，上一批的画面索引状态作废
-      if (renderPath) renderPath.textContent = label || path;
+    }
+
+    // 手动选的视频只「加入」素材池，不再清空整部剧/已下载素材（2026-12-17 用户要求）。
+    function addManualVideo(path, label, risk) {
+      if (!path) return;
+      var m = risk || {};
+      manualVideos = manualVideos.filter(function (x) { return x.path !== path; });
+      manualVideos.unshift({
+        path: path, title: label || basenameOf(path),
+        duration: Number(m.duration || 0) || 0,
+        longform: !!m.longform, derivative: !!m.derivative,
+        fits: m.fits !== false, source: m.source || 'manual'
+      });
+    }
+
+    function renderEmphasisImages() {
+      if (!emphasisBox) return;
+      emphasisBox.innerHTML = '';
+      if (!emphasisImages.length) { emphasisBox.hidden = true; return; }
+      emphasisBox.hidden = false;
+      var h = document.createElement('div');
+      h.className = 'story-materials-title';
+      h.textContent = '强调图片（每张插 3 秒；漫画/插画图也可以，不参与动态视频题材过滤）：';
+      emphasisBox.appendChild(h);
+      emphasisImages.forEach(function (it, i) {
+        var row = document.createElement('div');
+        row.className = 'story-materials-item';
+        var name = document.createElement('span');
+        name.textContent = '图片：' + (it.title || basenameOf(it.path));
+        name.title = it.path;
+        var rm = document.createElement('button');
+        rm.type = 'button';
+        rm.className = 'btn btn-sm';
+        rm.textContent = '移除';
+        rm.addEventListener('click', function () {
+          emphasisImages.splice(i, 1);
+          renderEmphasisImages();
+          syncRenderPath();
+          resetVisionState();
+        });
+        row.appendChild(name); row.appendChild(rm);
+        emphasisBox.appendChild(row);
+      });
+    }
+
+    function addEmphasisImages(paths) {
+      var added = 0;
+      (paths || []).forEach(function (p) {
+        if (!p || !STORY_IMAGE_RE.test(p)) return;
+        var exists = false;
+        emphasisImages.forEach(function (x) { if (x.path === p) exists = true; });
+        if (exists) return;
+        emphasisImages.push({ path: p, title: basenameOf(p) });
+        added += 1;
+      });
+      if (added) {
+        renderEmphasisImages();
+        syncRenderPath();
+        resetVisionState();
+      }
+      return added;
+    }
+
+    function syncRenderPath(label) {
+      if (!renderPath) return;
+      var n = cleanVideos().length;
+      var imgs = emphasisImages.length;
+      var head = label || renderVideo || '未选择';
+      renderPath.textContent = head
+        + (n > 1 ? '（素材池 ' + n + ' 段' + (imgs ? ' + ' + imgs + ' 张强调图' : '') + '）'
+                 : (imgs ? '（' + imgs + ' 张强调图，还需选视频主素材）' : ''));
+    }
+
+    function useVideo(path, label, risk) {
+      if (!path) return;
+      addManualVideo(path, label, risk);
+      renderVideo = path;
+      // 2026-12-17：不再清 seriesVideos —— 整部剧 + 后来点选的空镜要一起进素材池。
+      resetVisionState();
       if (renderPanel) renderPanel.hidden = false;
       if (renderResult) renderResult.hidden = true;
+      syncRenderPath(label || path);
       var warn = '';
       if (risk && risk.longform) {
         // 整集长片能出片。不勾「读懂画面」时管线是「一条参考视频按段数均分」——
         // 25 分钟的《大明风云》P11 被切成 12 段，解说讲 17 岁大旱，画面是登基大典。
         // 勾了就先逐帧读一遍再按内容配，所以这里只说「慢」不再断言「必然错位」。
-        var _m = risk.duration > 0 ? Math.round(risk.duration / 60) + ' 分钟' : '整集';
-        warn = ' ⚠ 这是' + _m + '长片' + (visionWanted()
+        var _m = risk.duration > 0 ? Math.round(risk.duration / 60) + ' 分钟' + '长片' : '整集长片';
+        warn = ' ⚠ 这是' + _m + (visionWanted()
              ? '：勾着「读懂画面再配画面」时它会先逐帧读一遍再按内容配（首次要等几分钟），'
              + '比空镜素材慢但画面能对上。'
              : '，不勾「读懂画面」时画面会按段数均分，和旁白内容大概率对不上'
@@ -31271,7 +31363,8 @@ el.dwVidPlayer.hidden = true;
         warn = ' ⚠ 这段画面只有 ' + Math.round(risk.duration || 0) + ' 秒，比旁白短；'
              + '素材不够铺满时会提示你再下几段（不会重复播放同一段画面）。';
       }
-      renderMsg('已选参考视频：' + (label || path) + '。' + (warn || '点「开始出片」即可。'));
+      var g = _genreFilteredN ? '（已按题材剔除 ' + _genreFilteredN + ' 条不同题材的动态视频）' : '';
+      renderMsg('已加入参考视频：' + (label || path) + g + '。' + (warn || '点「开始出片」即可。'));
     }
 
     // 整部剧：把文件夹里的每一集都放进素材池（不是挑一集当参考片）。
@@ -31289,19 +31382,17 @@ el.dwVidPlayer.hidden = true;
       arr.sort(function (a, b) { return epNo(a) - epNo(b); });
       seriesVideos = arr.map(function (x) { return x.path; });
       renderVideo = seriesVideos[0];
-      _visionPrepared = '';
-      _visionTaskId = '';
+      // 2026-12-17：整部剧不再排他，手动视频/已下素材/强调图片都留在池里。
+      resetVisionState();
       var secs = 0;
       arr.forEach(function (x) { secs += (x.duration || 0); });
       seriesMeta = {
         count: seriesVideos.length, folder: folder || '', seconds: secs,
         title: String(arr[0].title || '').replace(/[\s·]*第\s*\d+\s*[集话回][\s\S]*$/, '')
       };
-      if (renderPath) {
-        var hrs = secs > 0 ? ' · 约 ' + (Math.round(secs / 360) / 10) + ' 小时' : '';
-        renderPath.textContent = '整部剧 ' + seriesMeta.count + ' 集' + hrs
-          + (seriesMeta.title ? '（' + seriesMeta.title + '）' : '');
-      }
+      var hrs = secs > 0 ? ' · 约 ' + (Math.round(secs / 360) / 10) + ' 小时' : '';
+      syncRenderPath('整部剧 ' + seriesMeta.count + ' 集' + hrs
+        + (seriesMeta.title ? '（' + seriesMeta.title + '）' : ''));
       if (renderPanel) renderPanel.hidden = false;
       if (renderResult) renderResult.hidden = true;
       // 整集长片「按段数均分」必然错位，整部剧默认就打开「读懂画面」；
@@ -31310,7 +31401,8 @@ el.dwVidPlayer.hidden = true;
       var mins = seriesMeta.count >= 8 ? '约 15~25 分钟' : '几分钟';
       renderMsg('已把整部剧 ' + seriesMeta.count + ' 集全部放进素材池'
         + (secs > 0 ? '（合计约 ' + (Math.round(secs / 360) / 10) + ' 小时）' : '')
-        + '。点「开始出片」会先逐集读画面（每集约 95 帧，首次' + mins
+        + '。已下载的空镜/手动视频也会一起进池，动态视频按题材过滤、静态图片插几秒强调。'
+        + '点「开始出片」会先逐集读画面（每集约 95 帧，首次' + mins
         + '，读完永久缓存），再按每条旁白的事件内容挑对应画面。'
         + (seriesMeta.count >= 8 ? '整部剧为护内存不转台词；想用台词双信号请先选 1~3 集。' : ''));
     }
@@ -31424,18 +31516,61 @@ el.dwVidPlayer.hidden = true;
       }).catch(function () { /* 刷新失败不影响主流程 */ });
     }
 
-    // 素材池现有总时长（秒）：已下载到本机的 + 本机候选里干净的，按路径去重。
-    // 不算整集长片/二创：它们不进素材带（会重新制造画面错位）。
-    function materialSeconds() {
-      var all = (downloadedItems || []).concat(lastCandidates || []);
-      var seen = {}, sum = 0;
-      for (var i = 0; i < all.length; i++) {
-        var it = all[i];
-        if (!it || !it.path || it.longform || it.derivative) continue;
-        if (seen[it.path]) continue;
-        seen[it.path] = 1;
-        sum += Number(it.duration || 0) || 0;
+    // 2026-12-17 全量素材池：整部剧 + 手动视频 + 已下载 + 本机候选，按路径去重。
+    // 不再因为 longform/derivative 把素材剔掉 —— 用户要求「能用的都拿来用」，
+    // 唯一的硬限制是动态视频题材一致；这条限制只作用于视频，静态图片豁免。
+    function findMaterialMeta(path) {
+      var all = (downloadedItems || []).concat(lastCandidates || []).concat(manualVideos || []);
+      for (var i = 0; i < all.length; i++) { if (all[i] && all[i].path === path) return all[i]; }
+      return null;
+    }
+
+    function collectMaterialItems() {
+      var seen = {}, out = [];
+      function push(x, meta) {
+        var p = typeof x === 'string' ? x : (x && x.path);
+        if (!p || STORY_IMAGE_RE.test(p) || seen[p]) return;
+        var base = String(p).split('/').pop().split('\\').pop();
+        if (base.indexOf('._') === 0) return;   // AppleDouble 垃圾
+        seen[p] = 1;
+        var m = (x && typeof x === 'object') ? x : (meta || {});
+        out.push({
+          path: p, title: m.title || basenameOf(p),
+          duration: Number(m.duration || 0) || 0,
+          longform: !!m.longform, derivative: !!m.derivative,
+          fits: m.fits !== false, source: m.source || ''
+        });
       }
+      seriesVideos.forEach(function (p) { push(p, seriesMeta || null); });
+      manualVideos.forEach(function (x) { push(x); });
+      (downloadedItems || []).forEach(function (x) { push(x); });
+      (lastCandidates || []).forEach(function (x) { push(x); });
+      if (renderVideo) push(renderVideo, findMaterialMeta(renderVideo) || null);
+      return out;
+    }
+
+    // 只挡一眼就能认出的动漫动态视频；拿不准当真人（宁可多用一个真人空镜）。
+    function looksAnimeItem(it) {
+      var s = String((it && it.title) || '') + ' ' + String((it && it.path) || '')
+            + ' ' + String((it && it.source) || '');
+      return /(动漫|动画|二次元|番剧|\banime\b|\bcartoon\b|\banimation\b|\banimated\b)/i.test(s);
+    }
+
+    function filterMaterialItems(items) {
+      if (!items || items.length < 2) { _genreFilteredN = 0; return items || []; }
+      var primary = looksAnimeItem(items[0]);   // 第一条是用户主片/整部剧
+      var out = items.filter(function (x) { return looksAnimeItem(x) === primary; });
+      _genreFilteredN = items.length - out.length;
+      return out;
+    }
+
+    // 素材池现有总时长（秒）：所有同题材动态素材都算（整部剧不再被排除），
+    // 强调图片不计入 —— 它只是几秒强调，不该让「素材够不够」误判为够。
+    function materialSeconds() {
+      var sum = 0;
+      filterMaterialItems(collectMaterialItems()).forEach(function (it) {
+        sum += Number(it.duration || 0) || 0;
+      });
       return sum;
     }
 
@@ -31745,24 +31880,36 @@ el.dwVidPlayer.hidden = true;
         renderMsg('出片需要桌面版的文件选择能力；请从桌面应用里打开本页。');
         return;
       }
-      api.chooseFiles('video').then(function (list) {
+      // 2026-12-17：一次可以混选视频和静态图片。图片走强调插片，视频进动态素材池；
+      // 桌面桥的 'any' 同时放行视频/图片，不必再开两次系统面板。
+      api.chooseFiles('any').then(function (list) {
         if (!list || !list.length) return;
-        // 一次选了多个文件（⌘/Shift 多选，或整部剧）→ 全部进素材池，
-        // 不能只取 list[0]（2026-12-14 用户：「整部剧怎么就参考其中一集」）
-        if (list.length > 1) {
-          useSeries(list.map(function (p) {
-            var nm = String(p).split('/').pop().replace(/\.[^.]+$/, '');
-            return { path: p, title: nm, duration: 0 };
-          }), '');
-          return;
-        }
-        renderVideo = list[0];
-        seriesVideos = []; seriesMeta = null; _visionTaskId = ''; _visionPrepared = '';
-        if (renderPath) renderPath.textContent = renderVideo;
+        var vids = [], imgs = [];
+        (list || []).forEach(function (p) {
+          if (!p) return;
+          if (STORY_IMAGE_RE.test(p)) imgs.push(p); else vids.push(p);
+        });
+        var imgN = addEmphasisImages(imgs);
         if (renderPanel) renderPanel.hidden = false;
         if (renderResult) renderResult.hidden = true;
-        renderMsg('已选参考视频。建议先出 12 段看效果；旁白总时长别超过视频时长。');
-      }).catch(function (e) { renderMsg('选视频失败：' + e); });
+        if (vids.length > 1) {
+          useSeries(vids.map(function (p) {
+            return { path: p, title: basenameOf(p), duration: 0 };
+          }), '');
+          if (imgN) renderMsg('已加入 ' + imgN + ' 张强调图片（每张插 3 秒）。'
+            + '整部剧/多段视频和原有素材已一起放进素材池。');
+          return;
+        }
+        if (vids.length === 1) {
+          useVideo(vids[0], basenameOf(vids[0]), {});
+          if (imgN) renderMsg('已加入 ' + vids.length + ' 段视频 + ' + imgN
+            + ' 张强调图片（每张插 3 秒）。');
+          return;
+        }
+        syncRenderPath();
+        renderMsg('已加入 ' + imgN + ' 张强调图片（每张插 3 秒，漫画图也可以）。'
+          + '还需要至少一段视频主素材：再点一次「添加视频/强调图片」即可接着加。');
+      }).catch(function (e) { renderMsg('选素材失败：' + e); });
     }
 
     function pollRender(jobId) {
@@ -31941,27 +32088,11 @@ el.dwVidPlayer.hidden = true;
       });
     }
 
-    // 收集「干净素材」交给后端拼素材带（多素材出片）。
-    // 只收 longform/derivative 之外的：整集长片混进来会让素材带开头就是别人的片子。
+    // 交给后端的动态素材全集：整部剧 + 手动视频 + 已下载 + 本机候选，去重后按题材过滤。
+    // 2026-12-17 用户明确要求：不再有「整部剧排他」「最多 8 条干净素材」这种人为限制。
+    // 静态强调图片不在这里，单独通过 images 字段提交。
     function cleanVideos() {
-      // 整部剧：一集都不能少（旧逻辑会把整集长片全剔掉、最多留 8 条空镜）
-      if (seriesVideos.length) return seriesVideos.slice();
-      if (!renderVideo) return [];
-      var all = (downloadedItems || []).concat(lastCandidates || []);
-      var cur = null;
-      for (var i = 0; i < all.length; i++) { if (all[i].path === renderVideo) cur = all[i]; }
-      // 用户硬选了整集长片：单条走老路（均分到底），不把长片和空镜混着拼
-      if (cur && (cur.longform || cur.derivative)) return [];
-      var out = [], seen = {};
-      for (var j = 0; j < all.length; j++) {
-        var it = all[j];
-        if (!it || !it.path || it.longform || it.derivative) continue;
-        if (seen[it.path]) continue;
-        seen[it.path] = 1;
-        out.push(it.path);
-        if (out.length >= 8) break;   // 8 条够轮换了，再多只是拖慢拼接
-      }
-      return out;
+      return filterMaterialItems(collectMaterialItems()).map(function (x) { return x.path; });
     }
 
     // 下载一个在线候选，下完 resolve（本机路径已在 addDownloaded 里登记）。
@@ -32108,6 +32239,9 @@ el.dwVidPlayer.hidden = true;
         method: 'POST', headers: storyHeaders(),
         body: JSON.stringify({
           videos: vids,
+          // 强调图片和出片提交同一份：后端用源图指纹生成稳定片段路径，
+          // 两边 vids 顺序一致，预读 plan 的 vidx 到出片时才有意义。
+          images: emphasisImages.map(function (x) { return x.path; }),
           interval: visionIntervalVal(),
           // 让后端直接从磁盘读这一集文稿来配画面（和出片读同一份，正文天然一致）
           name: reviewCard._storyName || '',
@@ -32190,19 +32324,34 @@ el.dwVidPlayer.hidden = true;
       if (renderGo) { renderGo.disabled = true; renderGo.textContent = '正在准备素材（约数分钟）'; }
       if (renderResult) renderResult.hidden = true;
       var _vids = cleanVideos();
+      var _imgs = emphasisImages.map(function (x) { return x.path; });
+      if (!_vids.length) {
+        if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
+        renderMsg(_imgs.length
+          ? '图片只能作为强调画面插几秒，请再选至少一段视频主素材。'
+          : '请先添加至少一段视频素材。');
+        if (_imgs.length) pickRenderVideo();
+        return;
+      }
+      var _genRE = _genreFilteredN ? '（已按题材剔除 ' + _genreFilteredN + ' 条）' : '';
+      var _imRE = _imgs.length ? ' + ' + _imgs.length + ' 张强调图（各 3 秒）' : '';
       renderMsg(seriesVideos.length
-        ? '提交渲染任务…（素材：整部剧 ' + seriesVideos.length + ' 集，已按旁白内容配好画面）'
+        ? '提交渲染任务…（素材：整部剧 ' + seriesVideos.length + ' 集 + 全部同题材素材'
+          + _genRE + _imRE + '）'
         : (_vids.length > 1
-          ? '提交渲染任务…（' + _vids.length + ' 段素材按旁白段落拼接）'
-          : '提交渲染任务…'));
+          ? '提交渲染任务…（' + _vids.length + ' 段素材按旁白段落拼接'
+            + _genRE + _imRE + '）'
+          : '提交渲染任务…' + _imRE));
       storyFetchRetry('/api/story/render', {
         method: 'POST',
         headers: storyHeaders(),
         body: JSON.stringify({
           name: reviewCard._storyName || '',
           episode: reviewCard._storyEpisode || 1,
-          video: seriesVideos.length ? seriesVideos[0] : renderVideo,
+          // 第一项就是题材基准：必须与预读/素材池顺序一致，plan 的 vidx 才不会错位。
+          video: _vids[0] || renderVideo,
           videos: _vids,
+          images: _imgs,
           limit: lim,
           use_vision: _visionPrepared === 'ok',
           vision_interval: visionIntervalVal(),

@@ -27,6 +27,14 @@ from codec_utils import h264_args
 FALLBACK_WH = (1920, 1080)
 REEL_FPS = 30
 
+# ── 静态强调图片（2026-12-17 用户「相关图片插几秒表示强调，漫画图也可以」）────
+# 图片不是动态视频，不受「真人/动漫题材一致」限制；但只能当几秒强调，不能占满整段旁白。
+# 做法是在缓存目录把每张图定格成一个 3 秒 mp4，再当普通素材交给 plan/selection，
+# 这样语义配画面可以把它放在相关旁白处，干净利落地 3 秒后切回动态素材。
+IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff"})
+EMPHASIS_SEC = 3.0
+EMPHASIS_WH = (1280, 720)
+
 # ── 片头自动跳过（2026-12-16 用户「片头不要加进去，素材要用正片」）────────────
 # 讲史素材整部剧每集开头都有 1~2 分钟片头（书法大字/演职员表/片头曲）。素材带
 # 若从第 0 秒切，每集片头都会被拼进去。检测法：片头曲结束后有一段明显静音/黑场，
@@ -139,6 +147,80 @@ def probe_duration(path: str, ffprobe_bin: str = "") -> float:
         return float(out or 0.0)
     except Exception:
         return 0.0
+
+
+def is_image(path: str) -> bool:
+    """路径是不是静态图片（讲史强调素材）。"""
+    return os.path.splitext(str(path or ""))[1].lower() in IMAGE_EXTS
+
+
+def is_image_clip(path: str) -> bool:
+    """是不是本模块生成的强调图片定格片段（用于跳过台词转写等无关步骤）。"""
+    return os.path.basename(str(path or "")).startswith("story_emphasis_")
+
+
+def _emphasis_dir() -> str:
+    d = os.path.expanduser("~/.video-downloader/story_emphasis")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def image_clip_path(image: str, seconds: float = EMPHASIS_SEC) -> str:
+    """图片 → 定格片段的稳定路径：源文件不变就复用，换图/改图自动失效。"""
+    stat = os.stat(image)
+    key = "%s|%d|%d|%.3f" % (
+        os.path.abspath(image), stat.st_size, stat.st_mtime_ns, float(seconds))
+    digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:18]
+    return os.path.join(_emphasis_dir(), "story_emphasis_%s.mp4" % digest)
+
+
+def ensure_image_clips(images: list, ffmpeg_bin: str,
+                       seconds: float = EMPHASIS_SEC) -> list:
+    """把静态图片转成几秒 mp4，返回可直接进素材带的视频路径列表。
+
+    失败只跳过那张图，不阻断出片 —— 图片是强调点缀，不是主素材。
+    """
+    if not ffmpeg_bin or not images:
+        return []
+    out = []
+    for raw in images:
+        p = str(raw or "").strip()
+        if not p or not is_image(p) or not os.path.isfile(p):
+            continue
+        if os.path.basename(p).startswith("._"):
+            continue
+        tmp = ""
+        try:
+            target = image_clip_path(p, seconds)
+            if not os.path.isfile(target) or os.path.getsize(target) < 1024:
+                cache = _emphasis_dir()
+                fd, tmp = tempfile.mkstemp(prefix="story_emphasis_", suffix=".mp4", dir=cache)
+                os.close(fd)
+                w, h = EMPHASIS_WH
+                w -= w % 2
+                h -= h % 2
+                enc = h264_args(ffmpeg_bin, "balanced", pix_fmt="yuv420p")
+                r = _run([
+                    ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
+                    "-loop", "1", "-framerate", str(REEL_FPS),
+                    "-t", "%.3f" % float(seconds), "-i", p,
+                    "-vf", "scale=%d:%d:force_original_aspect_ratio=decrease,"
+                           "pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%d"
+                           % (w, h, w, h, REEL_FPS),
+                ] + enc + ["-an", tmp])
+                if r.returncode != 0 or not os.path.isfile(tmp) or os.path.getsize(tmp) < 1024:
+                    raise RuntimeError((r.stderr or "")[-200:])
+                os.replace(tmp, target)
+            if target not in out:
+                out.append(target)
+        except Exception as e:  # noqa: BLE001 - 一张图失败不该毁掉整次出片
+            try:
+                if tmp and os.path.isfile(tmp):
+                    os.unlink(tmp)
+            except Exception:
+                pass
+            print("[强调图片] 跳过 %s：%s" % (os.path.basename(p), str(e)[:120]), flush=True)
+    return out
 
 
 def reel_durations(paras: list) -> list:
