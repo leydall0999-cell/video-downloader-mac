@@ -1860,7 +1860,10 @@ def _parse_feather_opt(raw: str) -> dict:
         return {}
     out: dict = {}
     mode = str(d.get("mode") or "").strip().lower()
-    if mode in ("fade", "stretch", "blur"):
+    if mode == "none":
+        mode = "off"
+    # off：完全不做原字幕羽化（讲史素材带已在拼接时裁掉原字幕区，无需也绝不能擦）。
+    if mode in ("fade", "stretch", "blur", "off"):
         out["mode"] = mode
     try:
         by, bh = d.get("band_y_ratio"), d.get("band_h_ratio")

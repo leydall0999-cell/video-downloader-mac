@@ -2231,7 +2231,7 @@ def story_render(payload: StoryRenderRequest) -> dict:
 
     def _story_prepare() -> None:
         """后台线程：读懂画面 → 拼素材带 → 写 script.json → 交给 _commentary_run 渲染。"""
-        nonlocal dur, durs, video, vision_plan, vision_info, reel_path
+        nonlocal dur, durs, video, vision_plan, vision_info, reel_path, feather_opt
         try:
             if payload.use_vision:
                 durs = reel_durations(paras)
@@ -2332,6 +2332,11 @@ def story_render(payload: StoryRenderRequest) -> dict:
 
             if reel_path:
                 video = reel_path
+                # 2026-12-18：素材带在拼接时已把底部 150px 原字幕区裁掉并等比放大铺满
+                # （reel_builder.REEL_CROP_BOTTOM_PX_1080），带里不再有原字幕 → 关闭羽化，
+                # 绝不再探测/擦除（也就不会误糊画面或残留）；旁白字幕走无羽化默认底部落位。
+                # 没走素材带的单条原生视频仍有原字幕，保持原 feather_opt 探测擦除不变。
+                feather_opt = json.dumps({"mode": "off"})
                 real = float(app._probe_video_duration(reel_path) or 0.0) or sum(durs)
                 # 拼接每段有 ±0.05s 误差，按实际总长等比归一化，保证最后一段 end == 成片总长，
                 # 否则管线末尾会「超出片尾余量」把最后几段旁白丢掉。

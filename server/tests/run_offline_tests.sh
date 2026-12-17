@@ -1478,6 +1478,9 @@ run_pytest_root test_story_vision_parse.py
 run_pytest_root test_story_manual_edges.py
 # 配音读音校对清单（2026-12-17）：AI 自动定音黑盒可见可改，关掉的词写占位防复发。
 run_pytest_root test_story_pron_audit.py
+# 素材带裁底去字幕（2026-12-18 用户「150px / 1.16× / 左右约7% / 0 残留」）：拼接时裁底 150px
+# 等比放大铺满、1920 集数不再垫黑边；带里无原字幕 ⇒ 讲史出片关羽化，单条原生回退保留羽化。
+run_pytest_root test_story_reel_crop.py
 
 echo ""
 echo "========================================="

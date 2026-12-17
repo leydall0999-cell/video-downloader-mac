@@ -27,6 +27,40 @@ from codec_utils import h264_args
 FALLBACK_WH = (1920, 1080)
 REEL_FPS = 30
 
+# ── 素材带「裁底去字幕」几何（2026-12-18 用户拍板：150px / 1.16× / 左右约 7% / 0 残留）──
+# 讲史素材原字幕（画面内小字、底部黑边粗字）都压在画布底部 150px 内（实测对白字幕顶边
+# y≥935/1080）。素材带统一裁掉底部 150px（按画布高 1080 折算）再等比放大铺回原画幅：
+# 字幕直接不在画幅里，渲染端关闭羽化也绝不残留；代价是左右各裁约 7%（纯裁剪上限）。
+# 之前用「fit+pad」会把 1920×1080 的集数上下各垫 36px 黑边，字幕跟着上移 36px 甚至
+# 露出裁切线，所以这里统一改成 fill 居中裁切（不垫黑边），同一套纵向坐标对全剧成立。
+REEL_CROP_BOTTOM_PX_1080 = 150.0
+
+
+def reel_crop_geometry(w: int, h: int) -> tuple:
+    """素材带裁底放大几何：返回 (vis_w, vis_h, x, y)。
+
+    从归一化到 w×h 的画幅里，扣掉底部 150px（1080 高口径），居中取剩余区域；
+    再把这块等比放大回 w×h，等价于整体等比放大 ≈1.16×、底边不出画。
+    """
+    w, h = int(w), int(h)
+    cut = int(round(h * REEL_CROP_BOTTOM_PX_1080 / 1080.0))
+    vis_h = max(2, h - cut)
+    vis_h -= vis_h % 2
+    vis_w = int(round(w * vis_h / float(h) / 2.0)) * 2
+    vis_w = max(2, min(w, vis_w))
+    x = max(0, (w - vis_w) // 2)
+    return vis_w, vis_h, x, 0
+
+
+def reel_clip_vf(w: int, h: int, fps: int = REEL_FPS) -> str:
+    """单段素材铺进素材带的滤镜：fill 铺满 → 裁底 150px → 等比放大回原画幅。"""
+    vw, vh, x, y = reel_crop_geometry(w, h)
+    return (
+        "scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d,"
+        "crop=%d:%d:%d:%d,scale=%d:%d:flags=lanczos,setsar=1,fps=%d"
+        % (w, h, w, h, vw, vh, x, y, w, h, fps)
+    )
+
 # ── 静态强调图片（2026-12-17 用户「相关图片插几秒表示强调，漫画图也可以」）────
 # 图片不是动态视频，不受「真人/动漫题材一致」限制；但只能当几秒强调，不能占满整段旁白。
 # 做法是在缓存目录把每张图定格成一个 3 秒 mp4，再当普通素材交给 plan/selection，
@@ -420,9 +454,7 @@ def build_material_reel(videos: list, durs: list, out_path: str,
             part = os.path.join(tmp, "p%03d.mp4" % n)
             r = _run([ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error",
                       "-ss", f"{start:.3f}", "-t", f"{take:.3f}", "-i", videos[idx],
-                      "-vf", "scale=%d:%d:force_original_aspect_ratio=decrease,"
-                             "pad=%d:%d:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=%d"
-                             % (w, h, w, h, REEL_FPS)]
+                      "-vf", reel_clip_vf(w, h)]
                      + enc + ["-an", part])
             if r.returncode != 0 or not os.path.isfile(part):
                 raise RuntimeError("裁片段失败（第 %d 段）：%s" % (n + 1, (r.stderr or "")[-300:]))
