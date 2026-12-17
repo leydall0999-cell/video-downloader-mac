@@ -1601,7 +1601,14 @@ def story_materials(payload: StoryMaterialsRequest) -> dict:
         return [r for r in ((data.get("data") or {}).get("result") or [])
                 if r.get("type") == "video" and r.get("bvid")]
 
-    if not out and not payload.local_only:
+    # 🔴 2026-12-17 根治「有一条短素材就整段跳过联网」：原来 `if not out` 只要本机
+    #    扫到任意一条候选（哪怕只有 72.9 秒、远不够 need≈123 秒），联网搜索就整个跳过，
+    #    用户看到「网上也没找到」其实是网络源根本没启动。改为按本机**干净候选总时长**判断：
+    #    非整集(longform)、非二创(derivative)的时长累加，够 need 才跳过联网；不够就补网搜。
+    #    指定文件夹/folder 模式 42 集总时长远超 need ⇒ 自动不联网，行为不变。
+    _have = sum(float(c.get("duration") or 0) for c in out
+                if not c.get("longform") and not c.get("derivative"))
+    if _have < need and not payload.local_only:
         seen_url = set()
         # ⓪ Pexels / Pixabay 免 key 空镜：要开真实浏览器，单次约 10 秒，
         #    所以先起线程跟下面的 Mixkit/百度/B站并行跑，最后统一收集，

@@ -2195,6 +2195,17 @@ def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit
                 title = ""
         in_dir = _commentary_root("input")
         out_dir = _commentary_root("output")
+        # 🔴 2026-12-17 讲史成片存独立目录：讲史 job 带 story 标记，成片写 output/story/，
+        # 解说列表 _commentary_roots() 非递归只扫 output 顶层 ⇒ 讲史片自动不混进解说完成记录。
+        # 只在讲史 job 上生效；普通解说 job 完全走原路径，行为不变。
+        _story_job = False
+        try:
+            with _commentary_lock:
+                _story_job = bool((commentary_jobs.get(job_id) or {}).get("story"))
+        except Exception:
+            _story_job = False
+        if _story_job:
+            out_dir = out_dir / "story"
         in_dir.mkdir(parents=True, exist_ok=True)
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2334,6 +2345,10 @@ def _commentary_run(job_id: str, src_path: str, vertical: bool, voice: str, edit
             args += ["--export-jianying", export_jianying]
 
         run_env = COMMENTARY_RT.env()
+        if _story_job:
+            # 让管线 config.OUTPUT 同步落到 output/story/（与上面的 out_dir 一致），
+            # 否则管线会写回 output 顶层、这里就找不到成片。
+            run_env["COMMENTARY_OUTPUT_SUBDIR"] = "story"
         # 重构叙事二创（一集多观点·跨集混剪）：源剧集所在目录 = 跨集取画素材库。
         # 管线按 segments[].xep/xs 从同目录的「情满四合院 第N集.mp4」等文件取画面；
         # 只有同目录有多集时才会用到，单集场景零影响（跨集段不存在）。
