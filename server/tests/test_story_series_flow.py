@@ -287,8 +287,12 @@ def test_series_expand_wired_in_prepare_and_render():
     少一处，预读按 42 集算 plan、出片只用 1 集，vidx 就全错位。"""
     src = (Path(__file__).resolve().parents[1] / "routers" / "story.py").read_text(
         encoding="utf-8")
-    assert src.count("_expand_series_from_dir(") >= 3  # 定义1 + 两处调用
-    # 预读入口
-    assert "_expand_series_from_dir(_vision_videos(payload))" in src
-    # 出片入口（在 story_render 的 vids 去重之后）
-    assert "vids = _expand_series_from_dir(vids)" in src
+    assert src.count("_expand_series_from_dir(") >= 3  # 定义1 + 预读/出片两处调用
+    # 预读入口：2026-12-17 起先做题材过滤（filter_consistent_videos），再做整部剧扩展
+    prep_at = src.find("def story_vision_prepare")
+    assert prep_at != -1
+    prep = src[prep_at:prep_at + 4000]
+    assert "_vision_videos(payload)" in prep and "_expand_series_from_dir(vids)" in prep
+    assert prep.find("_vision_videos(payload)") < prep.find("_expand_series_from_dir(vids)")
+    # 出片入口（在 story_render 的 vids 去重之后，同样先题材过滤再扩展）
+    assert src.count("vids = _expand_series_from_dir(vids)") >= 2

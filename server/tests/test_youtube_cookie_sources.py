@@ -60,10 +60,17 @@ def _install_stubs(*, browser: str = "", cache: str = "", pool: str = "") -> Non
     _SAVED["pool_mod"] = sys.modules.get("cookie_pool")
     sys.modules["cookie_pool"] = fake_pool
 
+    # 本机池 miss 时 `_pooled_cookie` 会回落云端共享池；离线守卫必须隔离
+    # 真实云端状态（构建机云池可能恰好有/没有 youtube cookie）。
+    _SAVED["cloud_pool_cookie"] = D._cloud_pool_cookie
+    D._cloud_pool_cookie = lambda domain: pool  # type: ignore[assignment]
+
 
 def _restore_stubs() -> None:
     if "browser" in _SAVED:
         D.get_browser_cookie_header = _SAVED["browser"]  # type: ignore[assignment]
+    if "cloud_pool_cookie" in _SAVED:
+        D._cloud_pool_cookie = _SAVED["cloud_pool_cookie"]  # type: ignore[assignment]
     for key, name in (("cache_mod", "cookie_cache"), ("pool_mod", "cookie_pool")):
         mod = _SAVED.get(key)
         if mod is None:
@@ -156,12 +163,6 @@ class TestYoutubeCandidateOrder(unittest.TestCase):
         # 去重后 cache 与 browser 同值 → 只留 browser
         self.assertEqual([s for s, _ in cands], ["browser", "pool"])
 
-    @unittest.skipIf(
-        os.environ.get("VDL_OFFLINE_MAC_BUILD"),
-        "离线 Mac 构建：本用例依赖「云端 cookie 池不含 youtube cookie」的先决条件，"
-        "而真实云端池状态在离线构建机不可控（当前恰含 youtube cookie），属环境依赖，跳过；"
-        "云连通 CI 仍跑，保留契约守卫。",
-    )
     def test_missing_sources_are_omitted(self):
         _install_stubs(browser="", cache="", pool="")
         self.assertEqual(D._youtube_cookie_candidates(""), [])

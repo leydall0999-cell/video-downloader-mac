@@ -1496,6 +1496,34 @@ run_pytest_root test_commentary_save_token.py
 # 桌面保存桥接 token 兜底（2026-12-18 绝不复发最后一道）
 run_one test_launcher_save_token_fallback.py
 
+# ── 2026-12-19 补齐漏登记守卫 ──────────────────────────────────────────────
+# 以下 22 个 test_* 文件此前已在 server/tests/ 但**未登记进门禁**（只写文件＝没门禁），
+# 2026-12-19 逐个实测通过后补挂；含本轮新片场解析器/浏览器兜底及讲史、网盘、更新等守卫。
+run_one test_bilibili_patch_state.py
+run_one test_browser_fallback.py
+run_one test_capability_ram.py
+run_one test_commentary_ad_segments.py
+run_one test_lo_engine_no_dock.py
+run_one test_local_feature_usage_cloud.py
+run_pytest_root test_desktop_choose_files_win.py
+run_pytest_root test_desktop_qwen3tts_win.py
+run_pytest_root test_file_logging_guard.py
+run_pytest_root test_netdisk_chunked.py
+run_pytest_root test_netdisk_parallel.py
+run_pytest_root test_object_store.py
+run_pytest_root test_resume_adoption.py
+run_pytest_root test_scan_and_int8_guards.py
+run_pytest_root test_story_filter_retry.py
+run_pytest_root test_story_life_flow.py
+run_pytest_root test_story_llm_fallback.py
+run_pytest_root test_story_polish_batch.py
+run_pytest_root test_story_series_flow.py
+run_pytest_root test_story_vision_shots.py
+run_pytest_root test_update_parallel_download.py
+run_pytest_root test_xinpianchang_probe.py
+# 注：test_real_inference_smoke.py 需真实模型权重（@slow，显式 RUN_SLOW_REAL_INFERENCE=1），
+#     按设计不进默认门禁，不登记。
+
 echo ""
 echo "========================================="
 echo "  通过: $PASS   失败: $FAIL"
