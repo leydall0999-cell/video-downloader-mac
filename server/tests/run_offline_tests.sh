@@ -1484,6 +1484,8 @@ run_pytest_root test_story_reel_crop.py
 # 讲史配音/音量/克隆（2026-12-18）：配音与音量卡跨视图复用同一份 DOM；讲史出片带
 # voice/tts_provider 给后端并透传 _commentary_run。
 run_pytest_root test_story_voice_ui.py
+# 豆包每日 190 万软上限：到顶让位免费模型、豆包仅付费兜底、当天内可逆。
+run_pytest_root test_story_daily_cap.py
 
 echo ""
 echo "========================================="

@@ -14,6 +14,7 @@
    否则会拼成 `/v4/v1/chat/completions` 而 404。
 4. 文稿落盘到 `~/WorkBuddy/创作/讲史/<名字>/draft_ep<N>.json`，与讲史 skill 的目录约定一致。
 """
+import datetime as _dt
 import glob
 import html as ihtml
 import json
@@ -345,6 +346,103 @@ def _llm_profiles():
     return profiles
 
 
+# ─────────────────────────────────────────────────────────────────────
+# 2026-12-18 豆包每日软上限（用户要求：190 万/天）
+#   意图：豆包走协作奖励，当日采集量 ≤ 返还上限时≈免费；超过上限的部分次日不返还、
+#   等于真花钱。故当天用到软上限后，把豆包从主位挪到主备链**末尾**：
+#     · 未到上限 → 豆包排第一（免费额度先用满）
+#     · 到上限   → 智谱/魔搭等免费模型顶到前面，豆包只在它们全挂时才兜底（这一步才花钱）
+#   关键：**每次 _chat 都重新算**，所以当天内随时可逆——只要豆包当日用量回落到上限内
+#   （跨天归零），豆包立刻回主位；同一天再次使用即使刚才走过付费兜底，仍先试免费模型。
+#   计数口径：与火山「今日采集」一致 = pt + ct（pt 已含缓存命中，ct 已含推理，勿重复相加）。
+# ─────────────────────────────────────────────────────────────────────
+_DOUBAO_DAILY_CAP_DEFAULT = 1_900_000
+_DAILY_CAP_STATE = {"deferred": False}   # 仅用于状态翻转时打一条日志，不影响决策
+
+
+def _doubao_daily_cap() -> int:
+    """豆包每日软上限。优先级：环境变量 > story 配置 > 默认 190 万。"""
+    env = os.environ.get("VDL_DOUBAO_DAILY_CAP")
+    if env:
+        try:
+            v = int(env)
+            if v > 0:
+                return v
+        except (TypeError, ValueError):
+            pass
+    try:
+        with open(os.path.expanduser("~/.video-downloader/llm_story_profiles.json"),
+                  encoding="utf-8") as _f:
+            v = int((json.load(_f) or {}).get("doubao_daily_cap") or 0)
+            if v > 0:
+                return v
+    except Exception:  # noqa: BLE001
+        pass
+    return _DOUBAO_DAILY_CAP_DEFAULT
+
+
+def _is_doubao_profile(prof: dict) -> bool:
+    """是否火山豆包（花钱/返还侧）：model 名含 doubao 或 base 是火山域名。"""
+    model = str(prof.get("model") or "").lower()
+    base = str(prof.get("base") or "").lower()
+    return ("doubao" in model
+            or "volces.com" in base or "volcengine" in base or "ark.cn-beijing" in base)
+
+
+def _doubao_used_today() -> int:
+    """从本地账本统计「今天」豆包已用 token（pt+ct，对齐火山采集口径）。
+    账本缺失/单行损坏都容错为 0，绝不影响写稿主流程。"""
+    ledger = os.environ.get("VDL_USAGE_LEDGER") or os.path.expanduser(
+        "~/.video-downloader/story_usage_local.jsonl")
+    today = _dt.date.today()
+    total = 0
+    try:
+        with open(ledger, encoding="utf-8") as _f:
+            for line in _f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                    ts = rec.get("ts")
+                    if ts is None:
+                        continue
+                    if _dt.datetime.fromtimestamp(float(ts)).date() != today:
+                        continue
+                    if "doubao" not in str(rec.get("model") or "").lower():
+                        continue
+                    total += int(rec.get("pt") or 0) + int(rec.get("ct") or 0)
+                except Exception:  # noqa: BLE001 - 单行脏数据跳过
+                    continue
+    except FileNotFoundError:
+        pass
+    except Exception:  # noqa: BLE001
+        pass
+    return total
+
+
+def _apply_daily_cap(profiles: list) -> list:
+    """按当日豆包用量重排主备链。每次调用都调用本函数 → 当天内可逆。"""
+    if len(profiles) < 2:
+        return profiles
+    doubao = [p for p in profiles if _is_doubao_profile(p)]
+    if not doubao or len(doubao) == len(profiles):
+        return profiles  # 没有豆包、或全是豆包 → 无可让位
+    cap = _doubao_daily_cap()
+    used = _doubao_used_today()
+    defer = used >= cap
+    if defer != _DAILY_CAP_STATE["deferred"]:
+        _log.warning("story 豆包每日软上限：今日已用 %d / 上限 %d token，%s",
+                     used, cap,
+                     "豆包让位到链尾，先用免费模型（都失败才回豆包付费）" if defer
+                     else "豆包回到主位（免费额度重新可用）")
+        _DAILY_CAP_STATE["deferred"] = defer
+    if not defer:
+        return profiles
+    # 豆包挪到末尾，其余保持原有相对顺序；豆包之间也保持顺序
+    return [p for p in profiles if not _is_doubao_profile(p)] + doubao
+
+
 def _chat_url(base: str) -> str:
     tail = base.rsplit("/", 1)[-1].lower()
     if tail in ("v1", "v2", "v3", "v4"):
@@ -378,7 +476,7 @@ def _chat(prompt: str, max_tokens: int = 3000, temperature: float = 0.7, timeout
     2026-12-14 实测：智谱 GLM 偶发把讲史章节判为敏感（role=assistant，输出侧拦截），
     同一提示重试即过；不重试则整本 24 章因一章失败全部作废。
     """
-    profiles = _llm_profiles()
+    profiles = _apply_daily_cap(_llm_profiles())
     last_err = None
     data = None
     for pi, prof in enumerate(profiles):
