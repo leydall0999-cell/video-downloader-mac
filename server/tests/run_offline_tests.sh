@@ -1490,6 +1490,9 @@ run_pytest_root test_story_daily_cap.py
 # 裸 fetch 未带 Authorization 会被自家登录门禁 401，已登录用户照样失败。
 run_pytest_root test_commentary_fetch_auth.py
 
+# 成片保存调用必须带 token（2026-12-18 复发两次：漏传→401→保存后看不到文件）
+run_pytest_root test_commentary_save_token.py
+
 echo ""
 echo "========================================="
 echo "  通过: $PASS   失败: $FAIL"

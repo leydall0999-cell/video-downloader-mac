@@ -15701,7 +15701,7 @@ el.dwVidPlayer.hidden = true;
     btn.textContent = '选择中…';
     try {
       if (api && api.save_commentary_file_dialog) {
-        const res = await api.save_commentary_file_dialog(id, name);
+        const res = await api.save_commentary_file_dialog(id, name, authBearerToken());
         if (typeof res === 'string') {
           if (res === 'CANCELLED' || res.startsWith('ERROR: 已取消')) {
             // 用户取消，静默无操作
