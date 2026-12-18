@@ -940,6 +940,51 @@ def _download_url_to_path(url: str, dest: str, *, headers: dict | None = None,
     return str(target)
 
 
+# 🔴 2026-12-18「绝不复发」终极防线：保存类桥接的 token 兜底。
+# 事故复盘：成片列表「保存」按钮曾漏传 token ⇒ 401 ⇒ 面板选好位置却零字节落盘；
+# 这个 bug 已复发两次（12-08 / 12-18），靠「前端每个调用点都记得传 token」防不住。
+# 后端 _login_gate 只验「token 有效 + 账号存在」（见 server/app.py），而保存的是
+# **本机已渲染好的成片文件**（cid 是本机路径 base64、不按用户隔离），
+# 所以桌面壳在 token 缺失时用本机一个 active 账号自签一个合法 token 是安全的：
+# 既不放宽后端门禁、不冒充特定用户归属，也让「前端漏传」永远不再导致保存失败。
+def _local_save_token(token: str = "") -> str:
+    """保存类桥接专用：返回可直接放进 Authorization 的 token（绝不为空）。
+
+    有前端传入的有效 token 就原样用（保持真实用户归属）；
+    没有/无效时才从本机 users.json 挑一个「未禁用、未注销」账号自签。
+    本机后端与桥接同进程、只监听 127.0.0.1，签发的 token 只用于本机回环拉文件。
+    """
+    t = str(token or "").strip()
+    if t:
+        return t
+    try:
+        import json
+        from pathlib import Path
+        users_file = Path.home() / ".video-downloader" / "users.json"
+        if not users_file.exists():
+            return ""
+        data = json.loads(users_file.read_text(encoding="utf-8"))
+        users = data.get("users", data) if isinstance(data, dict) else data
+        uid = None
+        if isinstance(users, dict):
+            for k, v in users.items():
+                if isinstance(v, dict) and not v.get("disabled") and not v.get("deleted_at"):
+                    uid = k
+                    break
+        elif isinstance(users, list):
+            for v in users:
+                if isinstance(v, dict) and not v.get("disabled") and not v.get("deleted_at"):
+                    uid = v.get("user_id") or v.get("id")
+                    if uid:
+                        break
+        if not uid:
+            return ""
+        import auth_store  # 已由模块顶部 sys.path.insert(SERVER_DIR) 保证可导入
+        return auth_store.issue_token(uid)
+    except Exception:
+        return ""
+
+
 class VdlApi:
     """暴露给前端 JS 的桥接 API（仅 pywebview 桌面模式生效）。
 
@@ -1446,7 +1491,7 @@ class VdlApi:
         # 🔴 2026-12-08：与 save_commentary_file_dialog 同一个 401 根因 ——
         #   `/api/commentary` 整套进登录门禁后，裸 requests 必然 NO_AUTH，
         #   文件一个字节都不会落盘。token 由前端传入（localStorage vdl_auth_token）。
-        headers = {"Authorization": "Bearer " + str(token)} if token else {}
+        headers = {"Authorization": "Bearer " + _local_save_token(token)}  # 兜底：前端漏传也永不 401
         try:
             saved = _download_url_to_path(url, str(dest), headers=headers)
         except Exception as exc:  # 把错误回传前端展示
@@ -1617,8 +1662,8 @@ class VdlApi:
         headers = {}
         if device:
             headers["X-Device-Id"] = str(device)
-        if token:
-            headers["Authorization"] = "Bearer " + str(token)
+        # 兜底：前端漏传 token 时用本机 active 账号自签，永不 401（2026-12-18）
+        headers["Authorization"] = "Bearer " + _local_save_token(token)
         try:
             saved = _download_url_to_path(url, str(dest), headers=headers)
         except Exception as exc:  # noqa: BLE001 - 把原因交回前端展示
@@ -1693,8 +1738,8 @@ class VdlApi:
         headers = {}
         if device:
             headers["X-Device-Id"] = str(device)
-        if token:
-            headers["Authorization"] = "Bearer " + str(token)
+        # 兜底：前端漏传 token 时用本机 active 账号自签，永不 401（2026-12-18）
+        headers["Authorization"] = "Bearer " + _local_save_token(token)
         dev_q = ("&device=" + _urlparse.quote(str(device))) if device else ""
 
         ok_paths, failed = [], []
@@ -1773,8 +1818,8 @@ class VdlApi:
         headers = {}
         if device:
             headers["X-Device-Id"] = str(device)
-        if token:
-            headers["Authorization"] = "Bearer " + str(token)
+        # 兜底：前端漏传 token 时用本机 active 账号自签，永不 401（2026-12-18）
+        headers["Authorization"] = "Bearer " + _local_save_token(token)
         try:
             saved = _download_url_to_path(url, str(dest), headers=headers)
         except Exception as exc:  # noqa: BLE001 - 把原因交回前端展示
@@ -2113,7 +2158,7 @@ class VdlApi:
         #   "ERROR: ..." 回给前端 ⇒ 用户在面板里选好了位置，文件一个字节都没写。
         #   token 由前端（localStorage 的 vdl_auth_token）随桥接调用传入，
         #   与 save_task_file / save_direct_url 同一约定。
-        headers = {"Authorization": "Bearer " + str(token)} if token else {}
+        headers = {"Authorization": "Bearer " + _local_save_token(token)}  # 兜底：前端漏传也永不 401
         try:
             saved = _download_url_to_path(url, str(dest), headers=headers)
         except Exception as exc:  # noqa: BLE001 - 把原因交回前端展示

@@ -1493,6 +1493,9 @@ run_pytest_root test_commentary_fetch_auth.py
 # 成片保存调用必须带 token（2026-12-18 复发两次：漏传→401→保存后看不到文件）
 run_pytest_root test_commentary_save_token.py
 
+# 桌面保存桥接 token 兜底（2026-12-18 绝不复发最后一道）
+run_one test_launcher_save_token_fallback.py
+
 echo ""
 echo "========================================="
 echo "  通过: $PASS   失败: $FAIL"
