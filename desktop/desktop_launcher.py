@@ -958,28 +958,20 @@ def _local_save_token(token: str = "") -> str:
     if t:
         return t
     try:
-        import json
-        from pathlib import Path
-        users_file = Path.home() / ".video-downloader" / "users.json"
-        if not users_file.exists():
-            return ""
-        data = json.loads(users_file.read_text(encoding="utf-8"))
-        users = data.get("users", data) if isinstance(data, dict) else data
+        import auth_store  # 已由模块顶部 sys.path.insert(SERVER_DIR) 保证可导入
+        # 🔴 必须走 auth_store._load_users()：它内部遵守 VDL_DATA_DIR 约定，
+        # 与 issue_token/verify_token 读同一份账号库。自己读 ~/.video-downloader/users.json
+        # 会在隔离数据目录下签出 verify 不认的 token（离线套件实测踩过）。
+        data = auth_store._load_users()
+        users = data.get("users", [])
         uid = None
-        if isinstance(users, dict):
-            for k, v in users.items():
-                if isinstance(v, dict) and not v.get("disabled") and not v.get("deleted_at"):
-                    uid = k
+        for v in users:
+            if isinstance(v, dict) and not v.get("disabled") and not v.get("deleted_at"):
+                uid = v.get("user_id") or v.get("id")
+                if uid:
                     break
-        elif isinstance(users, list):
-            for v in users:
-                if isinstance(v, dict) and not v.get("disabled") and not v.get("deleted_at"):
-                    uid = v.get("user_id") or v.get("id")
-                    if uid:
-                        break
         if not uid:
             return ""
-        import auth_store  # 已由模块顶部 sys.path.insert(SERVER_DIR) 保证可导入
         return auth_store.issue_token(uid)
     except Exception:
         return ""

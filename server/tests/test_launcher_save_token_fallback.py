@@ -61,17 +61,11 @@ def test_fallback_function():
         import auth_store
         uid = auth_store.verify_token(t)
         check("签出的 token 能被 verify_token 认可", bool(uid), str(uid))
-        # 签发者必须是 active 账号（未禁用/未注销）
-        users_file = pathlib.Path.home() / ".video-downloader" / "users.json"
-        if users_file.exists() and uid:
-            data = json.loads(users_file.read_text(encoding="utf-8"))
-            users = data.get("users", data) if isinstance(data, dict) else data
-            acct = None
-            if isinstance(users, list):
-                acct = next((u for u in users if u.get("user_id") == uid), None)
-            elif isinstance(users, dict):
-                acct = users.get(uid)
-            check("签给 active 账号", bool(acct) and not acct.get("disabled") and not acct.get("deleted_at"))
+        # 签发者必须是 active 账号（未禁用/未注销）——同样走 auth_store 隔离数据目录
+        import auth_store
+        acct = next((u for u in auth_store._load_users().get("users", [])
+                     if u.get("user_id") == uid), None)
+        check("签给 active 账号", bool(acct) and not acct.get("disabled") and not acct.get("deleted_at"))
 
 
 def test_wiring():
