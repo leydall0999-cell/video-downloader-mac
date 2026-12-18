@@ -8347,3 +8347,14 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
   max-width: 760px;
   margin: 0;
 }
+
+/* 2026-12-18 用户「把详细过程放在这里下方」：审核面板操作按钮下方的步骤明细宿主。
+   🔴 只搬 #comStepsPanel 本体，不复制 DOM；高度必须封顶，避免撑破固定审核面板。 */
+#comScriptPanel .com-steps-review-host { flex: 0 0 auto; max-height: 30vh; overflow: auto; }
+#comScriptPanel .com-steps-review-host:empty { display: none; }
+#comScriptPanel .com-steps-review-host .com-steps-panel {
+  margin-top: .55rem; padding-top: .5rem; border-top: 1px solid var(--line);
+}
+#comScriptPanel .com-steps-review-host .com-steps { max-height: 16vh; }
+#comScriptPanel .com-steps-review-host .com-logs { max-height: 110px; }
+#comScriptPanel.is-min .com-steps-review-host { display: none; }

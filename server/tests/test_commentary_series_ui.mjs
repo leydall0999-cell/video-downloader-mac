@@ -155,4 +155,32 @@ ok(/v === 'full_normal' \|\| v === 'full_deep' \|\| tv === 'series'/.test(appJs)
 ok(/只有 deep_hl \/ normal_hl/.test(appJs) && /full_normal \/ full_deep 走完整转写稿/.test(appJs),
   '前两族联动的依据注释被改动（保留它说明旧行为为何如此）');
 
-console.log(`OK ${n} 项断言 · 第三种成片形态（剪辑模板第三项）+ 解说类型回归 4 档`);
+// ---------- E. 步骤明细落在审核面板按钮下方（2026-12-18）----------
+// 三套桌面前端都要把同一个 #comStepsPanel 从进度条搬到 com-script-actions 下方；
+// 只搬 DOM 不复制节点，面板收起/最小化还要能搬回底部，否则会复发「明细看不到」或重复节点。
+const stepPlacementRepos = [
+  ['video-downloader-app', repoRoot],
+  ['video-downloader', join(repoRoot, '..', 'video-downloader')],
+  ['video-downloader-win', join(repoRoot, '..', 'video-downloader-win')],
+];
+for (const [name, root] of stepPlacementRepos) {
+  const h = readFileSync(join(root, 'web', 'index.html'), 'utf8');
+  const j = readFileSync(join(root, 'web', 'app.js'), 'utf8');
+  const c = readFileSync(join(root, 'web', 'styles.css'), 'utf8');
+  const panelAt = h.indexOf('id="comScriptPanel"');
+  ok(panelAt > 0, `${name}: index.html 找不到 comScriptPanel`);
+  const panelBlock = h.slice(panelAt, panelAt + 9000);
+  const actionsAt = panelBlock.indexOf('class="com-script-actions"');
+  const hostAt = panelBlock.indexOf('id="comStepsReviewHost"');
+  ok(actionsAt > 0 && hostAt > actionsAt,
+    `${name}: 步骤明细宿主必须放在审核面板「保存修改 / 渲染」按钮下方`);
+  ok(/const syncComStepsPlacement = \(\) => \{/.test(j)
+      && /_stepsReviewHost\.appendChild\(sp\)/.test(j)
+      && /_stepsBottomParent\.insertBefore\(sp, anchor\)/.test(j),
+    `${name}: app.js 缺少步骤明细「搬进审核面板 / 搬回进度条」的同源搬运逻辑`);
+  ok(/new MutationObserver\(\(\) => syncComStepsPlacement\(\)\)/.test(j),
+    `${name}: 审核面板显示/隐藏/最小化时没有触发步骤明细重新归位`);
+  ok(/\.com-steps-review-host/.test(c), `${name}: styles.css 缺少步骤明细宿主样式`);
+}
+
+console.log(`OK ${n} 项断言 · 第三种成片形态 + 解说类型回归 + 步骤明细归位（三端）`);
