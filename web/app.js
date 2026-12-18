@@ -21303,6 +21303,24 @@ el.dwVidPlayer.hidden = true;
     el.libraryView.hidden = !isLib;
     el.subscribeView.hidden = !isSub;
     if (el.storyView) el.storyView.hidden = !isStory;
+    // 2026-12-18：配音与音量卡在「解说」「AI 讲史」两个视图间复用同一份 DOM。
+    // 切到讲史 → 整张卡挪进 #storyVoiceHost；回解说（或任何其它视图）→ 挪回 #comVolHome。
+    // 节点移动不改变 id / 监听 / 状态，两处永远看到同一份音色、引擎、我的音色与音量。
+    try {
+      const _volCard = document.querySelector('.com-vol-card');
+      const _volHome = document.getElementById('comVolHome');
+      const _volHost = document.getElementById('storyVoiceHost');
+      if (_volCard && _volHome && _volHost) {
+        const _volDst = isStory ? _volHost : _volHome;
+        if (_volCard.parentElement !== _volDst) _volDst.appendChild(_volCard);
+      }
+      // 录制/全部音色两个弹窗原是 #commentaryView 的子节点：切到讲史后父容器 hidden 会让
+      // showModal 的弹窗打不开 ⇒ 统一挂到 body（dialog 本就适合 body 级，样式是全局 class）。
+      ['comVoiceRecModal', 'comVoiceLibModal'].forEach((_did) => {
+        const _d = document.getElementById(_did);
+        if (_d && _d.parentElement !== document.body) document.body.appendChild(_d);
+      });
+    } catch (_eVol) { /* 搬卡失败不影响其它功能 */ }
     el.torrentView.hidden = !isTor;
     el.commentaryView.hidden = !isCom;
     el.uploadConvertView.hidden = !isUp;
@@ -32491,6 +32509,30 @@ el.dwVidPlayer.hidden = true;
 
     function doRender(skipVision) {
       if (!skipVision && visionWanted()) { prepareVisionThenRender(); return; }
+      // 2026-12-18：讲史出片读取「配音与音量」卡（与解说模块复用的同一份 DOM/设置）。
+      var _svVoice = '';
+      var _svProv = '';
+      try {
+        var _vpEl = document.getElementById('comVoicePick');
+        var _tpEl = document.getElementById('comTtsProvider');
+        var _vpick = _vpEl ? String(_vpEl.value || '') : '';
+        var _eng = _tpEl ? String(_tpEl.value || '') : '';
+        if (_vpick === '__my_voice__') {
+          _svProv = 'qwen3tts';
+          _svVoice = '';
+          var _badge = document.getElementById('comMyVoiceBadge');
+          if (!(_badge && _badge.classList.contains('is-ready'))) {
+            if (!window.confirm(
+              '还没配「我的音色」——这次出片用不到你的克隆声，旁白会退回默认系统音色。\n\n' +
+              '建议先取消：切到 AI 讲史出片面板的「🔊 配音与音量 → 我的音色」里录一段（3~15 秒）或选一段录音并填好文字稿保存。\n\n' +
+              '仍要继续出片吗？'
+            )) return;
+          }
+        } else if (_vpick) {
+          _svVoice = _vpick;
+          _svProv = (_eng === 'qwen3tts') ? 'qwen3tts' : 'edge';
+        }
+      } catch (_eV) { /* 取不到就按后端默认音色 */ }
       var lim = parseInt((renderLimit && renderLimit.value) || '0', 10);
       if (isNaN(lim) || lim < 0) lim = 0;
       _renderPollJob = '';
@@ -32527,6 +32569,8 @@ el.dwVidPlayer.hidden = true;
           videos: _vids,
           images: _imgs,
           limit: lim,
+          voice: _svVoice,
+          tts_provider: _svProv,
           use_vision: _visionPrepared === 'ok',
           vision_interval: visionIntervalVal(),
           vision_task: _visionTaskId || '',

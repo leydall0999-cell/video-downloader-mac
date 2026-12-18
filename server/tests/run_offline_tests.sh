@@ -1481,6 +1481,9 @@ run_pytest_root test_story_pron_audit.py
 # 素材带裁底去字幕（2026-12-18 用户「150px / 1.16× / 左右约7% / 0 残留」）：拼接时裁底 150px
 # 等比放大铺满、1920 集数不再垫黑边；带里无原字幕 ⇒ 讲史出片关羽化，单条原生回退保留羽化。
 run_pytest_root test_story_reel_crop.py
+# 讲史配音/音量/克隆（2026-12-18）：配音与音量卡跨视图复用同一份 DOM；讲史出片带
+# voice/tts_provider 给后端并透传 _commentary_run。
+run_pytest_root test_story_voice_ui.py
 
 echo ""
 echo "========================================="

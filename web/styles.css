@@ -3466,8 +3466,8 @@ html.theme-dark .com-hover-tip {
    🔴 底色/边框沿用折叠卡那套 color-mix(accent …%, surface/line)，**不要写死 #F5FCFD**：
    本 App 有暗色主题（html.theme-dark），写死浅色会在暗色下变成刺眼的亮块。
    🔴 选择器带 #commentaryView，避免被后面同权的暗色规则按「后来者胜」压掉。 */
-#commentaryView .com-row-myvoice { margin-top: .55rem; }
-#commentaryView .com-row-myvoice > .com-cell-myvoice {
+:is(#commentaryView, #storyView) .com-row-myvoice { margin-top: .55rem; }
+:is(#commentaryView, #storyView) .com-row-myvoice > .com-cell-myvoice {
   flex: 1 1 100%; min-width: 0;
   box-sizing: border-box;
   background: color-mix(in srgb, var(--accent) 4%, var(--surface));
@@ -3476,7 +3476,7 @@ html.theme-dark .com-hover-tip {
   padding: .55rem .6rem;
   display: flex; flex-direction: column; gap: .45rem;
 }
-#commentaryView .com-cell-myvoice > .com-opt-title {
+:is(#commentaryView, #storyView) .com-cell-myvoice > .com-opt-title {
   display: flex; align-items: center; gap: .4rem;
   font-size: .82rem; font-weight: 700; color: var(--text);
   margin: 0;
@@ -3488,7 +3488,7 @@ html.theme-dark .com-hover-tip {
   color: var(--text-mute);
 }
 .com-myvoice-badge.is-ready { background: #DDF5E4; color: #1B7A3D; }
-#commentaryView .com-myvoice-grid {
+:is(#commentaryView, #storyView) .com-myvoice-grid {
   /* 单列堆叠：右栏可用宽只有 ~188px，两列（按钮｜路径）会把路径压到 45px、
      提示文字挤成 4 行，读起来很碎。全部改成整行，各自独占宽度。 */
   display: flex;
@@ -3617,8 +3617,8 @@ html.theme-dark .com-hover-tip {
 }
 /* 保存/选择后的即时反馈配色：沿用 .com-script-ok/-err/-warn 那套语义色，
    否则 ok/warn 全一个灰，用户看不出「到底成没成」。 */
-#commentaryView #comMyVoiceStatus[data-kind="ok"] { color: var(--success, #16a34a); }
-#commentaryView #comMyVoiceStatus[data-kind="warn"] { color: var(--warning, #b45309); }
+:is(#commentaryView, #storyView) #comMyVoiceStatus[data-kind="ok"] { color: var(--success, #16a34a); }
+:is(#commentaryView, #storyView) #comMyVoiceStatus[data-kind="warn"] { color: var(--warning, #b45309); }
 
 .com-retain-field {
   display: flex; flex-wrap: wrap; align-items: center;
@@ -8339,3 +8339,11 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #storyView .story-pron-ctx .ctx-tag { display: inline-block; margin-right: .4rem; padding: 0 5px;
   border-radius: 8px; background: var(--bg-soft, #eef0f4); color: var(--muted, var(--muted-foreground));
   font-size: .68rem; white-space: nowrap; }
+
+
+/* 2026-12-18：讲史视图里的「配音与音量」卡（与解说共用同一份 DOM，切视图时搬过来）。 */
+.story-voice-host { margin: .2rem 0 .6rem; }
+.story-voice-host .com-vol-card {
+  max-width: 760px;
+  margin: 0;
+}

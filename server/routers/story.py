@@ -243,6 +243,9 @@ class StoryRenderRequest(BaseModel):
     images: list[str] = []
     limit: int = 0           # 0 = 全部段落；>0 = 只出前 N 段（先看味道）
     voice: str = ""
+    # 配音引擎（2026-12-18）：与解说模块共用同一套「配音与音量」设置。
+    # 空 = edge（系统音色）；qwen3tts = 本地语音克隆（用「我的音色」样本）。
+    tts_provider: str = ""
     # 原字幕羽化（2026-12-12）：讲史素材多是别人的成片，画面底部常烧着原字幕，
     # 配我们的旁白字幕前必须先擦掉。传法与解说模块完全一致（JSON 字符串，
     # 字段 mode/strength/dynamic/band_*_ratio/dy_ratio/dh_ratio），
@@ -2401,6 +2404,7 @@ def story_render(payload: StoryRenderRequest) -> dict:
             app.executor.submit(
                 app._commentary_run, job_id, video, False, voice,
                 edit_only=str(script_path), title=title, feather_opt=feather_opt,
+                tts_provider=(payload.tts_provider or "").strip(),
             )
         except Exception as _exc:  # noqa: BLE001 — 准备失败要让轮询看到原因
             _log.warning("[story] 出片准备失败：%s", _exc)

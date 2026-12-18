@@ -3425,7 +3425,11 @@
           <p class="com-feather-hint" id="comFeatherHint" data-page-node-id="comFeatherHint" hidden>虚线框＝成片里会被擦除的原字幕位置；拖动可微调（改这里＝手动指定，覆盖自动探测）。</p>
         </details>
 
-      <!-- ===== 配音与音量整卡（合并含试听按钮；details 默认折起） ===== -->
+      <!-- ===== 配音与音量整卡（合并含试听按钮；details 默认折起） =====
+           2026-12-18：这张卡在「解说」与「AI 讲史」两个视图间复用同一份 DOM ——
+           切到讲史时整张卡挪进 #storyVoiceHost，切回解说挪回 #comVolHome；
+           id / 事件 / 状态全不变，两边永远同一份配置（含音色选择、引擎、我的音色克隆、音量）。 -->
+      <div id="comVolHome" class="com-vol-home">
       <details class="com-vol-card" data-page-node-id="rs6i6mlJ11jXDTlJyyE1qN">
         <summary class="com-vol-card-head" title="保存后对所有解说任务生效" data-page-node-id="s0lI51tyEnA3mUrA4lFmuI">
           <span class="com-vol-label" data-page-node-id="4sDVUysPa6CMMiMOblGMJq">🔊 配音与音量</span>
@@ -3540,6 +3544,7 @@
         </div>
         <span class="com-status com-vol-status" id="comVolStatus" hidden data-page-node-id="H6LFK6FHhW4jZ2cy0HIxr7"></span>
       </details>
+      </div>
 
       <!-- ============ 说话语气（2026-11-18 用户：「分开，分为两个，不要放一个里面」）============
            comTone＝旁白用什么口吻说话（搞笑/严肃/霸道/愤青/悬疑/治愈/毒舌/吐槽）。
@@ -4188,6 +4193,9 @@
         <button class="btn" data-story-act="save">💾 只保存修改</button>
       </div>
       <div class="story-render-panel" id="storyRenderPanel" hidden>
+        <!-- 配音与音量（2026-12-18 搬到讲史）：与解说模块是同一张卡/同一份设置，
+             由 app.js switchView 在切到讲史时把这整张卡挪进来。 -->
+        <div id="storyVoiceHost" class="story-voice-host"></div>
         <div class="story-render-row">
           <span class="story-render-label">素材：</span>
           <span class="story-render-path" id="storyRenderPath">未选择</span>
