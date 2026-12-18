@@ -74,6 +74,14 @@ def main():
     check("无 m3u8 时取 mp4", BR._pick_stream([], [mp4]) == mp4)
     check("全空返回空串", BR._pick_stream([], []) == "")
     check(".ts 不会被选为结果", BR._pick_stream([], [ts]) == "" or not BR._pick_stream([], [ts]).endswith(".ts"))
+    # 优酷会把整份 m3u8 原文塞进 gm.mmstat.com 埋点请求（URL 含 m3u8URL= 字样），
+    # 埋点不算流，路径确为 .m3u8 的 CDN 清单优先。
+    yk_mmstat = ("https://gm.mmstat.com/yt/youkuplayer.fdl.ykplayer_process?"
+                 "gokey=abc%26m3u8URL%3D%2523EXTM3U")
+    yk_real = "https://valipl.cp31.ott.cibntv.net/6775F6/030006.m3u8?ccode=0502"
+    check("埋点域名识别", BR._is_tracker_url(yk_mmstat) and not BR._is_tracker_url(yk_real))
+    check("埋点混入时不选埋点、选真 m3u8",
+          BR._pick_stream([yk_mmstat, yk_real], []) == yk_real)
 
     print("[4] 其他纯逻辑")
     check("_enabled 默认开启", (os.environ.get("VDL_GENERIC_BROWSER") or "1") != "0")
@@ -90,6 +98,39 @@ def main():
         check("B站不算未知", not DL._host_is_unknown_to_vdl("www.bilibili.com"))
         check("空 host 不算未知", not DL._host_is_unknown_to_vdl(""))
         check("yt-dlp 已知 hotstar 不算未知", not DL._host_is_unknown_to_vdl("www.hotstar.com"))
+
+        print("[6] 土豆 → 优酷同 ID 迁移（不联网）")
+        tudou = "https://play.tudou.com/v_show/id_XNjQwNjQ3MDUwNA==.html"
+        check("同 ID 拼出优酷播放页",
+              DL._tudou_youku_url(tudou) == "https://v.youku.com/v_show/id_XNjQwNjQ3MDUwNA==.html")
+        check("无 ID 链接返回空", DL._tudou_youku_url("https://play.tudou.com/") == "")
+
+        calls = []
+        orig_302, orig_yk = DL._expand_generic_302, DL._youku_dispatch
+
+        def _boom(*a, **k):
+            raise RuntimeError("302 已失效")
+
+        def _spy(url, cookie="", proxy=""):
+            calls.append(url)
+            return {"url": "https://cdn/ok.m3u8", "extractor": "stub"}
+
+        try:
+            DL._expand_generic_302 = _boom
+            DL._youku_dispatch = _spy
+            r = DL._tudou_info(tudou)
+            check("302 失败后走同 ID 优酷通道", calls == [DL._tudou_youku_url(tudou)],
+                  f"calls={calls}")
+            check("返回优酷解析结果", r.get("extractor") == "stub")
+            # 连 ID 都没有 → 仍然明确报停运
+            try:
+                DL._tudou_info("https://play.tudou.com/")
+                check("无 ID 明确报停运", False, "没有抛错")
+            except Exception as exc:  # noqa: BLE001
+                check("无 ID 明确报停运", getattr(exc, "category", "") == "service_discontinued",
+                      f"category={getattr(exc, 'category', '')}")
+        finally:
+            DL._expand_generic_302, DL._youku_dispatch = orig_302, orig_yk
     except Exception as exc:  # noqa: BLE001
         print(f"  ⚠️ 跳过 downloader 导入（离线环境可能不可用）: {exc}")
 

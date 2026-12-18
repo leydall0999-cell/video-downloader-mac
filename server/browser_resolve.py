@@ -179,14 +179,32 @@ def _shutdown(proc: subprocess.Popen | None) -> None:
             pass
 
 
+_TRACKER_HOSTS = ("mmstat.com", "google-analytics.com", "doubleclick.net",
+                  "tanx.com", "cnzz.com", "umeng.com", "growingio.com")
+
+
+def _is_tracker_url(u: str) -> bool:
+    """统计/埋点域名一律不算媒体流。
+
+    优酷播放器会把整份 m3u8 原文塞进 ``gm.mmstat.com/...?m3u8URL=#EXTM3U...``
+    的埋点请求里，URL 含 "m3u8" 字样，若不剔除会被误当首个 HLS 清单选中。
+    """
+    h = (urllib.parse.urlparse(u).hostname or "").lower()
+    return any(h == d or h.endswith("." + d) for d in _TRACKER_HOSTS)
+
+
 def _pick_stream(hls: list[str], mp4: list[str]) -> str:
-    """优先 master playlist（含 adp./index.m3u8 这类总清单），其次任意 m3u8，再 mp4。
+    """优先 master playlist（含 adp./index.m3u8 这类总清单），其次路径确为
+    .m3u8 的清单，再任意 m3u8，最后 mp4。
 
     分片 URL（`.ts`）永远不作为结果 —— 它们只是 HLS 的一片。
     """
     for u in hls:
         low = u.lower()
         if "adp." in low or "/index.m3u8" in low or "master" in low:
+            return u
+    for u in hls:
+        if urllib.parse.urlparse(u).path.lower().endswith(".m3u8"):
             return u
     if hls:
         return hls[0]
@@ -332,6 +350,8 @@ def _capture(ws_url: str, timeout: int, page_url: str, cookies: str = "") -> dic
             u = resp.get("url", "")
             ct = (resp.get("mimeType") or "").lower()
             if not u:
+                continue
+            if _is_tracker_url(u):
                 continue
             if ("mpegurl" in ct or ".m3u8" in u.lower()) and u not in hls:
                 hls.append(u)
