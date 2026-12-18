@@ -12534,7 +12534,7 @@ el.dwVidPlayer.hidden = true;
   const comAdProbe = (i, p) => {
     fetch('/api/commentary/ad-probe', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: Object.assign({ 'Content-Type': 'application/x-www-form-urlencoded' }, authBearerHeaders()),
       body: 'path=' + encodeURIComponent(p),
     }).then(r => r.json()).then(j => {
       if (!j || !j.ok) return;
@@ -14230,8 +14230,12 @@ el.dwVidPlayer.hidden = true;
       const _prevProvider = comTtsProviderForBackend();
       if (_prevProvider) form.append('provider', _prevProvider);
       // request 不能直接拿 blob，但 /api/commentary/voice-preview 返回 mp3 二进制；
-      // 这里直接用 fetch 处理，方便放 audio 播放
-      const resp = await fetch('/api/commentary/voice-preview', { method: 'POST', body: form });
+      // 这里直接用 fetch 处理，方便放 audio 播放。
+      // 🔴 2026-12-18：必须带 Authorization——/api/commentary/* 全方法走登录门禁，
+      // 裸 fetch 会被自家门禁回 401「解说功能需要登录后使用」（已登录用户照样被拦）。
+      const resp = await fetch('/api/commentary/voice-preview', {
+        method: 'POST', body: form, headers: authBearerHeaders(),
+      });
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         throw new Error(errData.detail || errData.error || '生成失败');
@@ -14291,7 +14295,9 @@ el.dwVidPlayer.hidden = true;
       // 这样这里听到的响度才真的等于成片响度（后端已支持对克隆产物做后处理）。
       const _volProvider = comTtsProviderForBackend();
       if (_volProvider) form.append('provider', _volProvider);
-      const resp = await fetch('/api/commentary/voice-preview', { method: 'POST', body: form });
+      const resp = await fetch('/api/commentary/voice-preview', {
+        method: 'POST', body: form, headers: authBearerHeaders(),
+      });
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         throw new Error(errData.detail || errData.error || '生成失败');
@@ -14581,7 +14587,7 @@ el.dwVidPlayer.hidden = true;
 
   const comRefreshActiveVoiceName = async () => {
     try {
-      const r = await fetch('/api/commentary/voice-library');
+      const r = await fetch('/api/commentary/voice-library', { headers: authBearerHeaders() });
       if (!r.ok) return;
       const j = await r.json();
       comActiveVoiceName = String((j && j.active_name) || '').trim();
@@ -14640,7 +14646,7 @@ el.dwVidPlayer.hidden = true;
           fd.append('audio_path', s.audio_path);
           fd.append('ref_text', s.ref_text);
           fd.append('name', nm);
-          const r = await fetch('/api/commentary/voice-sample', { method: 'POST', body: fd });
+          const r = await fetch('/api/commentary/voice-sample', { method: 'POST', body: fd, headers: authBearerHeaders() });
           const j = await r.json().catch(() => ({}));
           if (!r.ok) {
             window.alert('改名失败：' + ((j && j.detail) || ('HTTP ' + r.status)));
@@ -16155,7 +16161,7 @@ el.dwVidPlayer.hidden = true;
       const fd = new FormData();
       fd.append('audio', p.blob, 'voice_rec.wav');
       fd.append('duration', p.sec.toFixed(2));
-      const res = await fetch('/api/commentary/voice-sample/record', { method: 'POST', body: fd });
+      const res = await fetch('/api/commentary/voice-sample/record', { method: 'POST', body: fd, headers: authBearerHeaders() });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         comSetVoiceStatus('warn', (data && data.detail) || ('保存录音失败（HTTP ' + res.status + '）'));
@@ -16487,7 +16493,7 @@ el.dwVidPlayer.hidden = true;
         // 配音名字（2026-09-20）：随样本一起落库，并登记进音色库（「🎧 全部音色」列表用）
         const nm = (el.comVoiceName ? el.comVoiceName.value : '').trim();
         if (nm) fd.append('name', nm);
-        const res = await fetch('/api/commentary/voice-sample', { method: 'POST', body: fd });
+        const res = await fetch('/api/commentary/voice-sample', { method: 'POST', body: fd, headers: authBearerHeaders() });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
           comRec.closeAfterSave = false;   // 失败不关弹窗：得让用户看到原因
@@ -16546,7 +16552,7 @@ el.dwVidPlayer.hidden = true;
     fd.append('audio_path', it.audio_path);
     fd.append('ref_text', it.ref_text);
     if (it.name) fd.append('name', it.name);
-    const res = await fetch('/api/commentary/voice-sample', { method: 'POST', body: fd });
+    const res = await fetch('/api/commentary/voice-sample', { method: 'POST', body: fd, headers: authBearerHeaders() });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error((data && data.detail) || ('切换失败（HTTP ' + res.status + '）'));
     // 2026-11-21：切到这条之后，两处音色下拉显示的名字要跟着换
@@ -16561,7 +16567,9 @@ el.dwVidPlayer.hidden = true;
     form.append('voice', voiceValue);
     form.append('text', '你好，我是视频解说员。我将为你解说这段视频。');
     if (provider) form.append('provider', provider);
-    const resp = await fetch('/api/commentary/voice-preview', { method: 'POST', body: form });
+    const resp = await fetch('/api/commentary/voice-preview', {
+      method: 'POST', body: form, headers: authBearerHeaders(),
+    });
     if (!resp.ok) {
       const d = await resp.json().catch(() => ({}));
       throw new Error((d && (d.detail || d.error)) || ('试听失败（HTTP ' + resp.status + '）'));
@@ -16697,7 +16705,7 @@ el.dwVidPlayer.hidden = true;
           try {
             const fd = new FormData();
             fd.append('id', it.id);
-            const res = await fetch('/api/commentary/voice-library/delete', { method: 'POST', body: fd });
+            const res = await fetch('/api/commentary/voice-library/delete', { method: 'POST', body: fd, headers: authBearerHeaders() });
             const data = await res.json().catch(() => ({}));
             if (!res.ok) throw new Error((data && data.detail) || ('删除失败（HTTP ' + res.status + '）'));
             comVoiceLibHint('已删除「' + it.name + '」'

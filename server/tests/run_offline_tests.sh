@@ -1486,6 +1486,9 @@ run_pytest_root test_story_reel_crop.py
 run_pytest_root test_story_voice_ui.py
 # 豆包每日 190 万软上限：到顶让位免费模型、豆包仅付费兜底、当天内可逆。
 run_pytest_root test_story_daily_cap.py
+# 解说端点 fetch 鉴权守卫（2026-12-18）：试听/预览/音色库等 /api/commentary/*
+# 裸 fetch 未带 Authorization 会被自家登录门禁 401，已登录用户照样失败。
+run_pytest_root test_commentary_fetch_auth.py
 
 echo ""
 echo "========================================="
