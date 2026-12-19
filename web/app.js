@@ -31297,6 +31297,7 @@ el.dwVidPlayer.hidden = true;
         var on = _pronItems.filter(function (x) { return x.enabled; }).length;
         pronCount.textContent = '（' + on + ' 条生效' + (_pronItems.length - on ? ' · ' + (_pronItems.length - on) + ' 条已关闭' : '') + '）';
       }
+      if (typeof storyPronRefreshStrips === 'function') storyPronRefreshStrips();
     }
 
     function pronLoad() {
@@ -31308,6 +31309,7 @@ el.dwVidPlayer.hidden = true;
         .then(function (res) {
           if (res.ok && res.d && res.d.ok) {
             _pronItems = (res.d.items || []).slice();
+            _pronLoaded = true;
             pronRenderRows();
             pronMsg.textContent = '已读取 ' + _pronItems.length + ' 条（AI自动的排在最前）。';
           } else {
@@ -31317,16 +31319,8 @@ el.dwVidPlayer.hidden = true;
     }
 
     function pronLoadQuiet() {
-      // 静默版：只拉数据渲染角标，不动 msg（文稿就绪时自动调用，不打扰用户）。
-      storyFetchRetry('/api/story/pron/list', {
-        method: 'POST', headers: storyHeaders(), body: '{}'
-      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
-        .then(function (res) {
-          if (res.ok && res.d && res.d.ok) {
-            _pronItems = (res.d.items || []).slice();
-            pronRenderRows();
-          }
-        }).catch(function () {});
+      // 静默版：只拉数据渲染角标/各段词条，不动 msg（文稿就绪时自动调用，不打扰用户）。
+      return _pronEnsureLoaded();
     }
 
     function pronSave() {
@@ -31380,6 +31374,321 @@ el.dwVidPlayer.hidden = true;
     });
 
     if (!startBtn || !stepsBox || !parasBox) return;
+
+    // ===== 2026-12-20 每段后面的读音校对（试听 + 改同音字）=====
+    // 词典按段落就近展示：每段末尾列出本段命中的词条，点词条就能改「读作」
+    // （只能换成同音字，字幕/全文仍显示原文），并支持整句/单词 TTS 试听。
+    // 试听走现有 /api/commentary/voice-preview；文本先按当前词典（含未保存改动）
+    // 做与服务端 edit_ffmpeg::_apply_pron 一致的长词优先替换，听到的就是出片音。
+    var _pronLoaded = false;
+    var _pronLoadPromise = null;
+    var _storyPronCache = {};
+    var _storyPronAudio = null;
+
+    function _storyPronToken() {
+      try { return localStorage.getItem('vdl_auth_token') || sessionStorage.getItem('vdl_auth_token') || ''; } catch (_) { return ''; }
+    }
+
+    function _pronEnsureLoaded() {
+      if (_pronLoaded) return Promise.resolve();
+      if (_pronLoadPromise) return _pronLoadPromise;
+      _pronLoadPromise = storyFetchRetry('/api/story/pron/list', {
+        method: 'POST', headers: storyHeaders(), body: '{}'
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (d && d.ok) {
+          _pronItems = (d.items || []).slice();
+          _pronLoaded = true;
+          if (typeof pronRenderRows === 'function') pronRenderRows();
+          storyPronRefreshStrips();
+        }
+      }).catch(function () {}).then(function () { _pronLoadPromise = null; });
+      return _pronLoadPromise;
+    }
+
+    function pronApplyText(text) {
+      var s = String(text == null ? '' : text);
+      var pairs = [];
+      for (var i = 0; i < _pronItems.length; i++) {
+        var it = _pronItems[i];
+        if (!it || !it.key || !it.enabled) continue;
+        var v = it.value || it.key;
+        if (v && v !== it.key) pairs.push([it.key, v]);
+      }
+      pairs.sort(function (a, b) { return b[0].length - a[0].length; });
+      for (var j = 0; j < pairs.length; j++) {
+        if (s.indexOf(pairs[j][0]) !== -1) s = s.split(pairs[j][0]).join(pairs[j][1]);
+      }
+      return s;
+    }
+
+    function storyPronPlayDataUrl(dataUrl) {
+      return new Promise(function (resolve, reject) {
+        if (!_storyPronAudio) {
+          _storyPronAudio = new Audio();
+          _storyPronAudio.preload = 'auto';
+          _storyPronAudio.setAttribute('playsinline', '');
+          _storyPronAudio.style.display = 'none';
+          document.body.appendChild(_storyPronAudio);
+        }
+        try { _storyPronAudio.pause(); } catch (_) {}
+        _storyPronAudio.src = dataUrl;
+        var pr = _storyPronAudio.play();
+        if (pr && typeof pr.then === 'function') pr.then(function () { resolve(); }, function (e) { reject(e || new Error('播放失败')); });
+        else resolve();
+      });
+    }
+
+    function storyPronBlobToDataUrl(blob) {
+      return new Promise(function (resolve, reject) {
+        var fr = new FileReader();
+        fr.onload = function () { resolve(String(fr.result || '')); };
+        fr.onerror = function () { reject(new Error('音频读取失败')); };
+        fr.readAsDataURL(blob);
+      });
+    }
+
+    // 试听：text 原文；spokenOverride 传入时直接念它（试听某个词的同音读法）
+    function storyPronPreview(text, btn, spokenOverride, msgEl) {
+      var raw = String(text == null ? '' : text).trim();
+      if (!raw) return Promise.resolve();
+      var oldLabel = btn ? btn.textContent : '';
+      var oldDisabled = btn ? !!btn.disabled : false;
+      if (msgEl) { msgEl.textContent = ''; msgEl.className = 'story-pron-lmsg'; }
+      if (btn) { btn.disabled = true; btn.textContent = '⏳生成中…'; }
+      var finish = function () { if (btn) { btn.disabled = oldDisabled; btn.textContent = oldLabel; } };
+      return _pronEnsureLoaded().then(function () {
+        var say = (spokenOverride != null && spokenOverride !== '') ? String(spokenOverride) : pronApplyText(raw);
+        if (!say) { finish(); return; }
+        var voice = 'zh-CN-XiaoxiaoNeural';
+        var provider = '';
+        try { if (typeof comVoiceForBackend === 'function') { var v = comVoiceForBackend(); if (v) voice = String(v); } } catch (_) {}
+        try { if (typeof comTtsProviderForBackend === 'function') { provider = String(comTtsProviderForBackend() || ''); } } catch (_) {}
+        if (provider === 'qwen3tts') {
+          if (!voice) voice = 'zh-CN-XiaoxiaoNeural';
+        } else if (!/^zh-/.test(voice)) {
+          voice = 'zh-CN-XiaoxiaoNeural';
+        }
+        var key = provider + '|' + voice + '|' + say;
+        var shown = say.length > 34 ? say.slice(0, 34) + '…' : say;
+        var useDataUrl = function (du) {
+          return storyPronPlayDataUrl(du).then(function () {
+            if (msgEl) { msgEl.textContent = '♪ 已试听：' + shown; }
+            finish();
+          });
+        };
+        if (_storyPronCache[key]) {
+          return useDataUrl(_storyPronCache[key]).catch(function (e) {
+            finish();
+            if (msgEl) { msgEl.className = 'story-pron-lmsg is-err'; msgEl.textContent = '❌ 播放失败：' + ((e && e.message) || e); }
+          });
+        }
+        var fd = new FormData();
+        fd.append('voice', voice);
+        fd.append('text', say);
+        if (provider) fd.append('provider', provider);
+        var headers = {};
+        var tk = _storyPronToken();
+        if (tk) headers['Authorization'] = 'Bearer ' + tk;
+        return fetch('/api/commentary/voice-preview', { method: 'POST', body: fd, headers: headers })
+          .then(function (resp) {
+            if (!resp.ok) {
+              return resp.json().catch(function () { return {}; }).then(function (d) {
+                throw new Error((d && (d.detail || d.error)) || ('HTTP ' + resp.status));
+              });
+            }
+            return resp.blob();
+          })
+          .then(storyPronBlobToDataUrl)
+          .then(function (du) { _storyPronCache[key] = du; return useDataUrl(du); })
+          .catch(function (e) {
+            finish();
+            if (msgEl) { msgEl.className = 'story-pron-lmsg is-err'; msgEl.textContent = '❌ 试听失败：' + ((e && e.message) || e); }
+          });
+      });
+    }
+
+    function storyPronFindItem(key) {
+      for (var i = 0; i < _pronItems.length; i++) {
+        if ((_pronItems[i].key || '') === key) return { item: _pronItems[i], idx: i };
+      }
+      return null;
+    }
+
+    function storyPronChipText(it) {
+      var v = it.value || it.key;
+      return it.enabled && v !== it.key ? (it.key + '→' + v) : (it.key + '（原音）');
+    }
+
+    function storyPronFillRow(row) {
+      if (!row) return;
+      var ed = row.querySelector('.story-para-text');
+      var box = row.querySelector('.story-pron-chips');
+      if (!ed || !box) return;
+      var text = ed.textContent || '';
+      box.innerHTML = '';
+      var hits = [];
+      var cand = [];
+      for (var i = 0; i < _pronItems.length; i++) {
+        var it = _pronItems[i];
+        if (!it || !it.key) continue;
+        var pos = text.indexOf(it.key);
+        if (pos === -1) continue;
+        cand.push({ it: it, s: pos, e: pos + it.key.length });
+      }
+      // 同一处只留最长的那条（朱重八命中时不再重复列「重八」「重八小时候」）
+      cand.sort(function (a, b) { return (a.s - b.s) || ((b.e - b.s) - (a.e - a.s)); });
+      var spans = [];
+      for (var c = 0; c < cand.length; c++) {
+        var x = cand[c];
+        var overlap = false;
+        for (var d = 0; d < spans.length; d++) {
+          if (!(x.e <= spans[d].s || x.s >= spans[d].e)) { overlap = true; break; }
+        }
+        if (overlap) continue;
+        spans.push({ s: x.s, e: x.e });
+        hits.push(x.it);
+      }
+      var maxShow = 10;
+      for (var k = 0; k < hits.length && k < maxShow; k++) {
+        (function (it) {
+          var chip = document.createElement('button');
+          chip.type = 'button';
+          var v = it.value || it.key;
+          var off = !it.enabled || v === it.key;
+          chip.className = 'story-pron-chip' + (off ? ' is-off' : '');
+          chip.title = '点击修改读音 / 试听（字幕仍显示原文）';
+          chip.textContent = storyPronChipText(it);
+          chip.addEventListener('click', function () { storyPronOpenEditor(row, it); });
+          box.appendChild(chip);
+        })(hits[k]);
+      }
+      if (hits.length > maxShow) {
+        var more = document.createElement('span');
+        more.className = 'story-pron-more';
+        more.textContent = '等 ' + hits.length + ' 项';
+        box.appendChild(more);
+      }
+    }
+
+    function storyPronRefreshStrips() {
+      if (!parasBox) return;
+      var rows = parasBox.querySelectorAll('.story-para-row');
+      for (var i = 0; i < rows.length; i++) storyPronFillRow(rows[i]);
+    }
+
+    function storyPronOpenEditor(row, item, prefillKey) {
+      var box = row.querySelector('.story-pron-edit');
+      if (!box) return;
+      var origKey = item ? (item.key || '') : '';
+      if (!box.hidden && box.dataset.origKey === origKey && origKey) { box.hidden = true; return; }
+      box.hidden = false;
+      box.dataset.origKey = origKey;
+      box.innerHTML = '';
+      var line = document.createElement('div');
+      line.className = 'story-pron-edit-row';
+      var keyIn = document.createElement('input');
+      keyIn.type = 'text';
+      keyIn.className = 'story-pron-in spe-key';
+      keyIn.placeholder = '原文（字幕显示的字）';
+      keyIn.value = origKey || prefillKey || '';
+      var arrow = document.createElement('span');
+      arrow.className = 'spe-arrow';
+      arrow.textContent = '→ 读作';
+      var valIn = document.createElement('input');
+      valIn.type = 'text';
+      valIn.className = 'story-pron-in spe-val';
+      valIn.placeholder = '同音字（留空=按原字读）';
+      valIn.value = item && item.enabled && item.value && item.value !== item.key ? item.value : '';
+      var listenWord = document.createElement('button');
+      listenWord.type = 'button';
+      listenWord.className = 'btn btn-sm';
+      listenWord.textContent = '▶ 试听词';
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'button';
+      saveBtn.className = 'btn btn-sm btn-primary';
+      saveBtn.textContent = '保存';
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn-sm btn-ghost';
+      cancelBtn.textContent = '取消';
+      var msg = document.createElement('span');
+      msg.className = 'story-pron-lmsg';
+      line.appendChild(keyIn); line.appendChild(arrow); line.appendChild(valIn);
+      line.appendChild(listenWord); line.appendChild(saveBtn); line.appendChild(cancelBtn); line.appendChild(msg);
+      var hint = document.createElement('div');
+      hint.className = 'story-pron-edit-hint';
+      hint.textContent = '只改配音读法（换成读音相同的字），字幕/全文始终显示原文；保存后下次出片生效。';
+      box.appendChild(line); box.appendChild(hint);
+      listenWord.addEventListener('click', function () {
+        var say = (valIn.value || '').trim() || (keyIn.value || '').trim();
+        if (!say) { msg.className = 'story-pron-lmsg is-err'; msg.textContent = '请先填原文或读作'; return; }
+        storyPronPreview(say, listenWord, say, msg);
+      });
+      cancelBtn.addEventListener('click', function () { box.hidden = true; box.innerHTML = ''; });
+      saveBtn.addEventListener('click', function () {
+        storyPronSaveInline(row, box, origKey, keyIn.value, valIn.value, msg, saveBtn);
+      });
+      var onEnter = function (e) { if (e && e.key === 'Enter') { e.preventDefault(); saveBtn.click(); } };
+      keyIn.addEventListener('keydown', onEnter);
+      valIn.addEventListener('keydown', onEnter);
+      try { (origKey ? valIn : keyIn).focus(); } catch (_) {}
+    }
+
+    function storyPronSaveInline(row, box, origKey, rawKey, rawVal, msg, btn) {
+      var newKey = String(rawKey || '').trim();
+      var newVal = String(rawVal || '').trim();
+      var err = function (t) { if (msg) { msg.className = 'story-pron-lmsg is-err'; msg.textContent = '❌ ' + t; } };
+      if (!newKey) return err('请填原文。');
+      if (newKey.length > 40 || newVal.length > 40) return err('原文/读作最多 40 字。');
+      if (newVal && newVal.length !== newKey.length) return err('同音替换需与原文等长（如 重八→崇八）。');
+      if (newKey === newVal) newVal = '';
+      var found = storyPronFindItem(origKey);
+      if (!origKey || newKey !== origKey) {
+        var clash = storyPronFindItem(newKey);
+        if (clash && (!found || clash.item !== found.item)) return err('词典里已有「' + newKey + '」这条读音。');
+      }
+      var ed = row.querySelector('.story-para-text');
+      var ptext = ((ed && ed.textContent) || '').trim();
+      if (found) {
+        if (newKey !== origKey) _pronItems.splice(found.idx, 1);
+        found.item.key = newKey;
+        found.item.value = newVal || newKey;
+        found.item.enabled = !!newVal && newVal !== newKey;
+        found.item.quote = ptext.slice(0, 200);
+      } else {
+        _pronItems.unshift({
+          key: newKey, value: newVal || newKey, enabled: !!newVal, source: 'manual',
+          quote: ptext.slice(0, 200), reason: ''
+        });
+      }
+      if (msg) { msg.className = 'story-pron-lmsg'; msg.textContent = '保存中…'; }
+      if (btn) btn.disabled = true;
+      var items = _pronItems.filter(function (x) { return (x.key || '').trim(); }).map(function (x) {
+        return {
+          key: x.key.trim(), value: (x.value || x.key).trim(), enabled: !!x.enabled,
+          quote: (x.quote || '').trim(), reason: (x.reason || '').trim()
+        };
+      });
+      return storyFetchRetry('/api/story/pron/save', {
+        method: 'POST', headers: storyHeaders(), body: JSON.stringify({ items: items })
+      }).then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+        .then(function (res) {
+          if (btn) btn.disabled = false;
+          if (res.ok && res.d && res.d.ok) {
+            _storyPronCache = {};
+            if (msg) msg.textContent = '✅ 已保存，下次出片生效';
+            box.hidden = true;
+            box.innerHTML = '';
+            if (typeof pronRenderRows === 'function') pronRenderRows();
+            storyPronRefreshStrips();
+          } else {
+            err('保存失败：' + ((res.d && res.d.detail) || '未知错误'));
+          }
+        }).catch(function (e) {
+          if (btn) btn.disabled = false;
+          err('保存失败：' + ((e && e.message) || e));
+        });
+    }
 
     // 不内置任何样例文稿：输入谁就只显示谁，绝不拿别人的稿子冒充。
 
@@ -32666,17 +32975,63 @@ el.dwVidPlayer.hidden = true;
     if (renderGo) renderGo.addEventListener('click', startRender);
 
     // 单段：可编辑正文 + 「优化这段」（内联输入要求，不弹系统框）
+    // 2026-12-20：段后直接挂读音校对条（▶ 试听这句 / 本段命中的读音词条 / ＋读音）。
     function buildPara(text, i, name) {
       var row = document.createElement('div');
       row.className = 'story-para-row';
       var idx = document.createElement('span');
       idx.className = 'story-para-idx';
       idx.textContent = String(i + 1);
+      var main = document.createElement('div');
+      main.className = 'story-para-main';
       var ed = document.createElement('div');
       ed.className = 'story-para-text';
       ed.setAttribute('contenteditable', 'true');
       ed.setAttribute('spellcheck', 'false');
       ed.textContent = text;
+
+      // 读音校对条（贴在正文后面）
+      var strip = document.createElement('div');
+      strip.className = 'story-pron-strip';
+      var listenBtn = document.createElement('button');
+      listenBtn.type = 'button';
+      listenBtn.className = 'story-pron-listen';
+      listenBtn.textContent = '▶ 试听这句';
+      listenBtn.title = '用当前音色 TTS 试听这句（按已保存/正在修改的读音映射替换后朗读）';
+      var lmsg = document.createElement('span');
+      lmsg.className = 'story-pron-lmsg';
+      listenBtn.addEventListener('click', function () {
+        storyPronPreview(ed.textContent || '', listenBtn, null, lmsg);
+      });
+      var chips = document.createElement('span');
+      chips.className = 'story-pron-chips';
+      var addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'story-pron-addinline';
+      addBtn.textContent = '＋读音';
+      addBtn.title = '给本句某个词添加/修改读音（只能换成同音字，字幕仍显示原文）';
+      addBtn.addEventListener('click', function () {
+        var sel = '';
+        try {
+          var sg = window.getSelection();
+          if (sg && sg.rangeCount && sg.toString()) {
+            var sNode = sg.anchorNode;
+            if (sNode && ed.contains(sNode)) sel = String(sg.toString() || '').trim();
+          }
+        } catch (_) {}
+        if (sel.length > 12) sel = '';
+        storyPronOpenEditor(row, null, sel);
+      });
+      strip.appendChild(listenBtn);
+      strip.appendChild(chips);
+      strip.appendChild(addBtn);
+      strip.appendChild(lmsg);
+      var editBox = document.createElement('div');
+      editBox.className = 'story-pron-edit';
+      editBox.hidden = true;
+      main.appendChild(ed);
+      main.appendChild(strip);
+      main.appendChild(editBox);
 
       var right = document.createElement('div');
       right.className = 'story-para-actions';
@@ -32722,6 +33077,7 @@ el.dwVidPlayer.hidden = true;
             ed.textContent = res.d.text;
             panel.hidden = true;
             inp.value = '';
+            if (typeof storyPronFillRow === 'function') storyPronFillRow(row);
           } else {
             alert('优化失败：' + ((res.d && res.d.detail) || '未知错误'));
           }
@@ -32735,7 +33091,13 @@ el.dwVidPlayer.hidden = true;
 
       right.appendChild(btn);
       right.appendChild(panel);
-      row.appendChild(idx); row.appendChild(ed); row.appendChild(right);
+      row.appendChild(idx); row.appendChild(main); row.appendChild(right);
+      if (typeof storyPronFillRow === 'function') storyPronFillRow(row);
+      var _pt = null;
+      ed.addEventListener('input', function () {
+        clearTimeout(_pt);
+        _pt = setTimeout(function () { if (typeof storyPronFillRow === 'function') storyPronFillRow(row); }, 450);
+      });
       return row;
     }
 
@@ -32908,6 +33270,7 @@ el.dwVidPlayer.hidden = true;
       for (var i = 0; i < paras.length; i++) {
         parasBox.appendChild(buildPara(paras[i], i, reviewCard._storyName || ''));
       }
+      if (typeof pronLoadQuiet === 'function') pronLoadQuiet();
       if (reviewCard._storySources && reviewCard._storySources.length) {
         var src = document.createElement('div');
         src.className = 'story-sources';
