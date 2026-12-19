@@ -86,7 +86,7 @@ def test_filter_error_retries_then_succeeds(monkeypatch):
     assert content == "正文"
     assert usage["prompt_tokens"] == 5
     assert len(calls) == 2, calls
-    assert "中性" in calls[1]["messages"][0]["content"]
+    assert "保持口语" in calls[1]["messages"][0]["content"]
     assert calls[1]["temperature"] < calls[0]["temperature"]
     assert calls[0]["messages"][0]["content"] == "原始提示词"
     assert calls[0]["reasoning_effort"] == "low"

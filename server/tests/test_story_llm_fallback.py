@@ -147,7 +147,7 @@ def test_filter_error_retries_within_primary_no_fallback(monkeypatch):
     assert content == "主家正文"
     assert len(calls) == 2
     assert all("primary.example" in c["url"] for c in calls)  # 两次都在主家
-    assert "中性" in calls[1]["payload"]["messages"][0]["content"]
+    assert "保持口语" in calls[1]["payload"]["messages"][0]["content"]
 
 
 def test_both_fail_raises_last_error(monkeypatch):
