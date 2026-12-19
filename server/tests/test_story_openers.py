@@ -1,0 +1,71 @@
+"""讲史开篇「说书开场白」规则回归（2026-12-19 22:50）。
+
+用户要求：开头要像说书/故事号那样，先招呼看官老爷、寒暄两句，再报题、
+留引子，慢慢进正题；不能每次都是一个模子,也不能一上来就报年份。
+这里钉三件事：
+1. 模板池够多，每条都带「招呼 + 寒暄 + 报题({name})」骨架；
+2. 每次写开篇随机抽 3 条（不重复、不同次抽取有变化）；
+3. 规则只进第 1 章 / 单集写稿提示词，后续章节不重复用。
+"""
+import os
+import random
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+os.environ.setdefault("VDL_DATA_DIR", tempfile.mkdtemp())
+
+import app  # noqa: F401  先完整加载，避免 routers.story 循环导入
+
+from routers import story
+
+
+def test_story_opener_pool_has_greeting_smalltalk_and_topic():
+    pool = story._STORY_OPENERS
+    assert len(pool) >= 12
+    assert len({tag for tag, _ in pool}) == len(pool)
+    greet = ("看官老爷", "列位看官", "看官", "老少爷们", "您各位", "各位观众")
+    for tag, tpl in pool:
+        assert "{name}" in tpl, tag
+        assert any(g in tpl for g in greet), tag
+        # 寒暄/照面：问好、天气、日子、坐稳、茶、欢迎、赏脸、出门、别急着划走
+        assert any(k in tpl for k in (
+            "好", "今儿", "日子", "天气", "坐稳", "茶", "欢迎", "赏脸", "出门",
+            "闲着", "忙", "别急", "时", "瞧")), tag
+        assert ("……" in tpl) or ("——" in tpl), tag
+
+
+def test_pick_story_openers_random_and_distinct():
+    a = story._pick_story_openers(3, rng=random.Random(1))
+    b = story._pick_story_openers(3, rng=random.Random(2))
+    assert len(a) == 3 and len({t for t, _ in a}) == 3
+    assert len(b) == 3 and len({t for t, _ in b}) == 3
+    tags = {t for t, _ in a} | {t for t, _ in b}
+    assert len(tags) >= 4  # 两次抽取不应完全一样
+    # 抽更多次能覆盖到池里多数路数
+    seen = set()
+    for seed in range(60):
+        seen |= {t for t, _ in story._pick_story_openers(3, rng=random.Random(seed))}
+    assert len(seen) >= 10
+
+
+def test_opener_rule_contains_four_steps_and_three_refs():
+    rule = story._opener_rule("朱元璋")
+    for must in ("先招呼", "再寒暄", "再报题", "留引子", "朱元璋", "不许照抄原句"):
+        assert must in rule, must
+    assert rule.count("参考路数「") == 3
+    assert "您敢信吗" in rule  # 明确禁用
+    assert "{name}" not in rule
+
+
+def test_opener_rule_only_on_first_chapter_and_draft():
+    sec = {"title": "濠州贫农", "points": ["p1"]}
+    p1 = story._section_prompt("朱元璋", 1, "朱元璋的一生", "概要", ["一", "二", "三"],
+                               sec, 1, 3, "", 25, life=True)
+    p2 = story._section_prompt("朱元璋", 1, "朱元璋的一生", "概要", ["一", "二", "三"],
+                               sec, 2, 3, "上一章结尾", 25, life=True)
+    d = story._draft_prompt("朱元璋", "第1集", "概要", ["a"], 20)
+    assert "先招呼看官" in p1 and "参考路数「" in p1
+    assert "先招呼看官" not in p2
+    assert "先招呼看官" in d and "参考路数「" in d
