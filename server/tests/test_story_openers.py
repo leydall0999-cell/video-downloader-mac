@@ -1,11 +1,13 @@
-"""讲史开篇「说书开场白」规则回归（2026-12-19 22:50）。
+"""讲史开篇「说书开场白」规则回归（2026-12-19 22:50，22:54 补招呼语多变）。
 
-用户要求：开头要像说书/故事号那样，先招呼看官老爷、寒暄两句，再报题、
-留引子，慢慢进正题；不能每次都是一个模子,也不能一上来就报年份。
-这里钉三件事：
-1. 模板池够多，每条都带「招呼 + 寒暄 + 报题({name})」骨架；
-2. 每次写开篇随机抽 3 条（不重复、不同次抽取有变化）；
-3. 规则只进第 1 章 / 单集写稿提示词，后续章节不重复用。
+用户要求：开头要像说书/故事号那样，先招呼看官、寒暄两句，再报题、
+留引子，慢慢进正题；不能每次都是一个模子，也不能一上来就报年份。
+22:54 追加：招呼语本身也不能全是「各位看官老爷」，要多变。
+这里钉四件事：
+1. 模板池够多，每条都带「招呼 + 寒暄 + 报题({name})」骨架，且招呼语互不相同；
+2. 每次写开篇随机抽 3 条路数 + 2 句招呼语（不重复、不同次抽取有变化）；
+3. 规则只进第 1 章 / 单集写稿提示词，后续章节不重复用；
+4. 招呼语池够多，规则里明确不许总用「各位看官老爷」。
 """
 import os
 import random
@@ -25,7 +27,9 @@ def test_story_opener_pool_has_greeting_smalltalk_and_topic():
     pool = story._STORY_OPENERS
     assert len(pool) >= 12
     assert len({tag for tag, _ in pool}) == len(pool)
-    greet = ("看官老爷", "列位看官", "看官", "老少爷们", "您各位", "各位观众")
+    greet = ("看官", "老少爷们", "屏幕前", "诸位", "街坊", "大哥大姐", "叔伯婶子",
+             "老板", "观众朋友", "来了您呐", "欢迎各位", "瞧一瞧", "茶余饭后",
+             "在座各位", "各位")
     for tag, tpl in pool:
         assert "{name}" in tpl, tag
         assert any(g in tpl for g in greet), tag
@@ -34,6 +38,24 @@ def test_story_opener_pool_has_greeting_smalltalk_and_topic():
             "好", "今儿", "日子", "天气", "坐稳", "茶", "欢迎", "赏脸", "出门",
             "闲着", "忙", "别急", "时", "瞧")), tag
         assert ("……" in tpl) or ("——" in tpl), tag
+    # 22:54：招呼也要多变——不能条条都是「各位看官老爷」
+    assert sum(1 for _, t in pool if "各位看官老爷" in t) == 0
+    assert sum(1 for _, t in pool if "看官" in t) <= 2
+    heads = {t.split("！")[0].split("——")[0].split("，")[0][:8] for _, t in pool}
+    assert len(heads) >= 12
+
+
+def test_greeting_pool_is_varied_and_pickable():
+    gs = story._STORY_GREETINGS
+    assert len(gs) >= 12 and len(set(gs)) == len(gs)
+    a = story._pick_story_greetings(2, rng=random.Random(1))
+    b = story._pick_story_greetings(2, rng=random.Random(2))
+    assert len(a) == 2 and len(set(a)) == 2
+    assert len(b) == 2 and set(a) != set(b)
+    seen = set()
+    for seed in range(60):
+        seen |= set(story._pick_story_greetings(2, rng=random.Random(seed)))
+    assert len(seen) >= 12
 
 
 def test_pick_story_openers_random_and_distinct():
@@ -55,6 +77,9 @@ def test_opener_rule_contains_four_steps_and_three_refs():
     for must in ("先招呼", "再寒暄", "再报题", "留引子", "朱元璋", "不许照抄原句"):
         assert must in rule, must
     assert rule.count("参考路数「") == 3
+    assert "别动不动就是「各位看官老爷」" in rule
+    assert "这次随机抽到 2 句招呼可借：" in rule
+    assert any(("「%s」" % g) in rule for g in story._STORY_GREETINGS)
     assert "您敢信吗" in rule  # 明确禁用
     assert "{name}" not in rule
 
