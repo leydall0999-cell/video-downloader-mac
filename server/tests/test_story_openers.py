@@ -27,7 +27,7 @@ from routers import story
 
 def test_story_opener_pool_has_greeting_smalltalk_and_topic():
     pool = story._STORY_OPENERS
-    assert len(pool) >= 30
+    assert len(pool) >= 44
     assert len({tag for tag, _ in pool}) == len(pool)
     greet = ("看官", "老少爷们", "屏幕前", "诸位", "街坊", "大哥大姐", "叔伯婶子",
              "老板", "观众朋友", "来了您呐", "欢迎各位", "瞧一瞧", "茶余饭后",
@@ -48,18 +48,32 @@ def test_story_opener_pool_has_greeting_smalltalk_and_topic():
 
 
 def test_opener_pool_has_support_point_openers():
-    """22:58：必须有从家常/时事/头条等「支点」引入正文的路数。"""
+    """22:58：必须有从家常/时事/头条等「支点」引入正文的路数；23:02 加短视频梗/饭圈弹幕/考试季/旅游打卡。"""
     supports = [(tag, tpl) for tag, tpl in story._STORY_OPENERS if tag.startswith("支点·")]
-    assert len(supports) >= 15
+    assert len(supports) >= 26
     names = "".join(tag for tag, _ in supports)
     for kind in ("饭桌", "菜价", "辅导", "头条", "时事", "加班", "房贷",
-                 "节气", "过节", "追剧", "数字", "老话", "地名", "孩子", "先辟个谣"):
+                 "节气", "过节", "追剧", "数字", "老话", "地名", "孩子", "先辟个谣",
+                 "短视频", "直播", "弹幕", "饭圈", "考试", "志愿", "打卡", "导航"):
         assert kind in names, kind
+
+
+def test_support_point_openers_for_shortvideo_fandom_exam_travel():
+    """23:02 用户点名四类：短视频梗、饭圈/弹幕话术、考试季、旅游打卡。"""
+    pool = story._STORY_OPENERS
+    tags = [tag for tag, _ in pool]
+    for must_tag in ("支点·刷短视频", "支点·短视频反转", "支点·弹幕护体",
+                     "支点·饭圈打榜", "支点·考试季", "支点·旅游打卡"):
+        assert must_tag in tags, must_tag
+    # 招呼池也要跟上这几类人群
+    gs = story._STORY_GREETINGS
+    for must_greet in ("各位老铁", "各位家人们", "各位考生、各位家长", "各位旅游搭子"):
+        assert must_greet in gs, must_greet
 
 
 def test_greeting_pool_is_varied_and_pickable():
     gs = story._STORY_GREETINGS
-    assert len(gs) >= 18 and len(set(gs)) == len(gs)
+    assert len(gs) >= 28 and len(set(gs)) == len(gs)
     a = story._pick_story_greetings(2, rng=random.Random(1))
     b = story._pick_story_greetings(2, rng=random.Random(2))
     assert len(a) == 2 and len(set(a)) == 2
@@ -87,7 +101,8 @@ def test_pick_story_openers_random_and_distinct():
 def test_opener_rule_contains_four_steps_and_four_refs():
     rule = story._opener_rule("朱元璋")
     for must in ("先招呼", "再寒暄", "再报题", "留引子", "朱元璋", "不许照抄原句",
-                 "支点", "支点红线", "家常", "时事新闻", "头条"):
+                 "支点", "支点红线", "家常", "时事新闻", "头条",
+                 "短视频", "弹幕", "饭圈", "考试季", "旅游打卡"):
         assert must in rule, must
     assert rule.count("参考路数「") == 4
     assert "别动不动就是「各位看官老爷」" in rule
