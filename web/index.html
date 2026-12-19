@@ -4193,6 +4193,8 @@
         <button class="btn btn-primary" data-story-act="start">✅ 定稿，开始做视频</button>
         <button class="btn" data-story-act="polish">✨ 全文润色</button>
         <button class="btn" data-story-act="save">💾 只保存修改</button>
+        <button class="btn" data-story-act="copyall" title="把整篇按「【第N章 标题】+ 每段一行」复制到剪贴板，发给 AI 改完再粘回">📋 一键复制全文</button>
+        <button class="btn" data-story-act="openbox" title="把改好的全文整篇贴进一个总框，App 自动按章节、分段整理归位并写回文件">📥 粘回改好的全文</button>
       </div>
       <div class="story-render-panel" id="storyRenderPanel" hidden>
         <!-- 配音与音量（2026-12-18 搬到讲史）：与解说模块是同一张卡/同一份设置，
@@ -4226,6 +4228,22 @@
         <div class="story-render-result" id="storyRenderResult" hidden></div>
       </div>
       <div class="story-paras" id="storyParas"></div>
+    </div>
+    <!-- 2026-12-20 总框粘回：整篇改稿一次贴进来，按【第N章 标题】/每行一段自动整理归位 -->
+    <div class="story-import-modal" id="storyImportModal" hidden>
+      <div class="story-import-box" role="dialog" aria-modal="true" aria-label="粘回改好的全文">
+        <div class="story-import-head">
+          <span>📥 把改好的全文整篇贴进来</span>
+          <button type="button" class="story-import-x" id="storyImportClose" aria-label="关闭">✕</button>
+        </div>
+        <div class="story-import-tip">整篇一次粘贴即可：<b>【第N章 标题】</b> 行当作章标题（保留它，段数可增可减），其余每一行是一段。App 会自动重排章节目录、写回文稿文件，并停在审核区等你重新「按章节分集」。</div>
+        <textarea id="storyImportText" class="story-import-text" spellcheck="false" placeholder="在这里粘贴修改后的全文（Cmd+V）…&#10;&#10;【第1章 濠州钟离的贫苦农家子】&#10;第一段正文…&#10;第二段正文…"></textarea>
+        <div class="story-import-foot">
+          <span id="storyImportMsg" class="story-import-msg"></span>
+          <button type="button" class="btn" id="storyImportCancel">取消</button>
+          <button type="button" class="btn btn-primary" id="storyImportApply">📥 整理归位并保存</button>
+        </div>
+      </div>
     </div>
   </section>
 

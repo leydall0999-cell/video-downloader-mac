@@ -32792,6 +32792,253 @@ el.dwVidPlayer.hidden = true;
       return texts;
     }
 
+    // ── 2026-12-20 一键复制全文 / 总框粘回归位 ──────────────────────────
+    // 复制格式：章标题行 `【第N章 标题】` + 每行一段 + 空行。粘回时按章标题
+    // 重建 section_breaks（段数可增可减），再调用 /api/story/save 一并写回 full.json。
+    var importModal = document.getElementById('storyImportModal');
+    var importText = document.getElementById('storyImportText');
+    var importMsg = document.getElementById('storyImportMsg');
+    var importApply = document.getElementById('storyImportApply');
+
+    function _storyShowHint(msg, keepMs) {
+      if (!reviewCard) return;
+      var hint = reviewCard.querySelector('.story-bar-hint');
+      if (!hint) {
+        var bar = reviewCard.querySelector('.story-bar');
+        if (!bar) return;
+        hint = document.createElement('div');
+        hint.className = 'story-bar-hint';
+        bar.after(hint);
+      }
+      hint.textContent = msg || '';
+      clearTimeout(reviewCard._hintTimer);
+      if (msg) reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, keepMs || 20000);
+    }
+
+    function _copyScaledBreaks(breaks, totalNow) {
+      var out = [];
+      if (!breaks || !breaks.length) return out;
+      var lastB = breaks[breaks.length - 1] || {};
+      var totalOrig = parseInt(lastB.end, 10) || totalNow;
+      var k = totalOrig > 0 ? totalNow / totalOrig : 1;
+      var prev = 0;
+      for (var i = 0; i < breaks.length; i++) {
+        var b = breaks[i] || {};
+        var s = Math.max(prev, Math.round((parseInt(b.start, 10) || 0) * k));
+        var e = Math.max(s, Math.round((parseInt(b.end, 10) || 0) * k));
+        s = Math.min(s, totalNow); e = Math.min(e, totalNow);
+        out.push({ no: i + 1, title: String(b.title || ''), start: s, end: e });
+        prev = e;
+      }
+      return out;
+    }
+
+    function buildStoryCopyText() {
+      var paras = collectStoryParas();
+      if (!paras.length) return '';
+      var breaks = (reviewCard && reviewCard._sectionBreaks) || [];
+      if (!breaks.length) return paras.join('\n') + '\n';
+      var fixed = _copyScaledBreaks(breaks, paras.length);
+      var lines = [];
+      var firstStart = fixed.length ? fixed[0].start : 0;
+      for (var q = 0; q < firstStart && q < paras.length; q++) lines.push(paras[q]);
+      if (firstStart > 0) lines.push('');
+      for (var i = 0; i < fixed.length; i++) {
+        var b = fixed[i];
+        lines.push('【第' + (i + 1) + '章 ' + (b.title || '') + '】');
+        for (var k = b.start; k < b.end && k < paras.length; k++) {
+          if (paras[k]) lines.push(paras[k]);
+        }
+        lines.push('');
+      }
+      var lastEnd = fixed.length ? fixed[fixed.length - 1].end : 0;
+      for (var t = lastEnd; t < paras.length; t++) lines.push(paras[t]);
+      return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim() + '\n';
+    }
+
+    function parseStoryImportText(raw) {
+      var txt = String(raw || '').replace(/\r\n?/g, '\n').replace(/\u00a0/g, ' ');
+      var all = txt.split('\n');
+      var heads = [];
+      var pre = [];
+      var cur = null;
+      // 章标题：允许【第1章 标题】/【第一章 标题】/## 第1章 标题 三种写法
+      var re1 = /^【\s*第?\s*([0-9０-９一二三四五六七八九十百零〇两]+)\s*章?\s*[：:、.．·\-—\s]*\s*(.*?)\s*】$/;
+      var re2 = /^#{1,3}\s*第?\s*([0-9０-９一二三四五六七八九十百零〇两]+)\s*章?\s*[：:、.．·\-—\s]*\s*(.*)$/;
+      for (var i = 0; i < all.length; i++) {
+        var line = all[i].replace(/^\s+|\s+$/g, '');
+        if (!line) continue;
+        var m = re1.exec(line) || re2.exec(line);
+        if (m) {
+          cur = { title: (m[2] || '').replace(/^[：:、.．·\-—\s]+/, '').trim(), paras: [] };
+          heads.push(cur);
+          continue;
+        }
+        if (cur) cur.paras.push(line); else pre.push(line);
+      }
+      var paras = [];
+      var breaks = [];
+      var old = reviewCard._sectionBreaks || [];
+      if (heads.length) {
+        if (pre.length) heads[0].paras = pre.concat(heads[0].paras);
+        for (var h = 0; h < heads.length; h++) {
+          if (!heads[h].paras.length) {
+            return { error: '第 ' + (h + 1) + ' 章「' + heads[h].title + '」下面没有正文' };
+          }
+          var s = paras.length;
+          for (var j = 0; j < heads[h].paras.length; j++) paras.push(heads[h].paras[j]);
+          breaks.push({ no: h + 1, title: heads[h].title || ('第' + (h + 1) + '章'), start: s, end: paras.length });
+        }
+      } else {
+        for (var p = 0; p < all.length; p++) {
+          var t = all[p].replace(/^\s+|\s+$/g, '');
+          if (t) paras.push(t);
+        }
+        if (old.length) breaks = _copyScaledBreaks(old, paras.length);
+      }
+      if (!paras.length) return { error: '没有识别到任何正文' };
+      if (paras.length > 3000) return { error: '段数 ' + paras.length + ' 太多（上限 3000），请检查是否贴错内容' };
+      var words = 0;
+      for (var w = 0; w < paras.length; w++) words += paras[w].replace(/\s+/g, '').length;
+      return { paragraphs: paras, breaks: breaks, words: words, chapters: breaks.length };
+    }
+
+    function renderStoryParas(paras) {
+      parasBox.innerHTML = '';
+      for (var i = 0; i < paras.length; i++) {
+        parasBox.appendChild(buildPara(paras[i], i, reviewCard._storyName || ''));
+      }
+      if (reviewCard._storySources && reviewCard._storySources.length) {
+        var src = document.createElement('div');
+        src.className = 'story-sources';
+        src.textContent = '史料出处：' + reviewCard._storySources.join('、');
+        parasBox.appendChild(src);
+      }
+    }
+
+    function _storyMetaText(n, words) {
+      var t = reviewCard._storyTitle ? (reviewCard._storyTitle + ' · ') : '';
+      if (reviewCard._isLife) return t + '完整本（未分集）· ' + n + ' 段 / ' + words + ' 字';
+      return t + '第 ' + (reviewCard._storyEpisode || 1) + ' 集 · ' + n + ' 段 / ' + words + ' 字';
+    }
+
+    // 把总框解析结果归位到审核区，并自动保存（带 section_breaks 一并回写 full.json）
+    function applyStoryImport(parsed) {
+      var life = !!reviewCard._isLife;
+      var paras = parsed.paragraphs || [];
+      var breaks = parsed.breaks || [];
+      reviewCard._sectionBreaks = breaks;
+      renderStoryParas(paras);
+      if (meta) meta.textContent = _storyMetaText(paras.length, parsed.words || 0);
+      enableSaveOnly();
+      if (life) {
+        if (splitCount && breaks.length) {
+          splitCount.max = String(Math.min(12, breaks.length));
+          var curN = parseInt(splitCount.value || '3', 10);
+          if (!(curN >= 1 && curN <= parseInt(splitCount.max, 10))) splitCount.value = splitCount.max;
+        }
+        // 正文变了：旧的 draft_epN 已过期，要求重新按章节分集再出片
+        reviewCard._storyEpisodes = [];
+        if (splitResult) { splitResult.hidden = true; splitResult.innerHTML = ''; }
+        if (splitStatus) splitStatus.textContent = '正文已更新，请重新点「按章节分集」';
+        var startEl = reviewCard.querySelector('[data-story-act="start"]');
+        if (startEl) { startEl.disabled = true; startEl.title = '正文已更新：请先重新点「按章节分集」'; }
+        if (renderPanel) {
+          var epPick = renderPanel.querySelector('.story-episode-picker');
+          if (epPick) epPick.parentNode.removeChild(epPick);
+        }
+      }
+      var payload = {
+        name: reviewCard._storyName || '',
+        episode: reviewCard._storyEpisode || 1,
+        title: reviewCard._storyTitle || '',
+        paragraphs: paras,
+        scope: life ? 'life' : '',
+        section_breaks: breaks,
+        sections: (breaks || []).map(function (b) { return b.title || ''; })
+      };
+      return storyFetchRetry('/api/story/save', {
+        method: 'POST', headers: storyHeaders(), body: JSON.stringify(payload)
+      }).then(function (r) {
+        return r.json().then(function (d) { return { ok: r.ok, d: d }; });
+      }).then(function (res) {
+        var d = res.d || {};
+        if (res.ok && d.saved) {
+          reviewCard._savedPath = d.path || reviewCard._savedPath;
+          return { ok: true, msg: '✅ 已整理归位：' + d.paragraphs + ' 段 / ' + d.words + ' 字，已写回文件（旧稿自动备份 .bak）' };
+        }
+        return { ok: false, msg: '⚠️ 已归位到界面，但写回文件失败：' + (d.detail || '未知错误') + '（可点「只保存修改」重试）' };
+      }).catch(function (e) {
+        return { ok: false, msg: '⚠️ 已归位到界面，但写回文件失败：' + e + '（可点「只保存修改」重试）' };
+      });
+    }
+
+    function openStoryImportBox(prefill) {
+      if (!importModal) return;
+      if (importMsg) importMsg.textContent = '';
+      if (prefill !== undefined && importText) importText.value = prefill || '';
+      importModal.hidden = false;
+      try { importText.focus(); if (prefill) importText.select(); } catch (_) {}
+    }
+    function closeStoryImportBox() {
+      if (importModal) importModal.hidden = true;
+      if (importMsg) importMsg.textContent = '';
+    }
+
+    function _legacyCopyText(text) {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed'; ta.style.left = '-9999px'; ta.style.top = '0';
+        document.body.appendChild(ta);
+        ta.focus(); ta.select();
+        var ok = false;
+        try { ok = document.execCommand('copy'); } catch (_) {}
+        document.body.removeChild(ta);
+        return !!ok;
+      } catch (_) { return false; }
+    }
+
+    // 2026-12-20 刷新/重启后自动恢复上次完整本（此前刷新就只能重新生成）。
+    // 页面刚起来时登录 token 可能还没写入 localStorage → 401 时退避重试几次。
+    var _storyRestoreBusy = false;
+    function restoreLatestStory(tries) {
+      tries = tries || 0;
+      if (_storyRestoreBusy) return;
+      if (parasBox.querySelector('.story-para-text')) return;
+      _storyRestoreBusy = true;
+      fetch('/api/story/latest', { headers: storyHeaders(), cache: 'no-store' }).then(function (r) {
+        if (r.status === 401) return { __retry: true };
+        return r.ok ? r.json() : null;
+      }).then(function (j) {
+        _storyRestoreBusy = false;
+        if (j && j.__retry) {
+          if (tries < 6) setTimeout(function () { restoreLatestStory(tries + 1); }, 700 * (tries + 1));
+          return;
+        }
+        if (!j || !j.found || !j.paragraphs || !j.paragraphs.length) return;
+        if (parasBox.querySelector('.story-para-text')) return; // 用户已经开始新创作
+        reviewCard.hidden = false;
+        reviewCard._savedPath = j.path || '';
+        reviewCard._storyName = j.name || '';
+        reviewCard._storyEpisode = j.episode || 1;
+        reviewCard._storyTitle = j.title || '';
+        reviewCard._storySources = j.sources || [];
+        reviewCard._sectionBreaks = j.section_breaks || [];
+        reviewCard._isLife = true;
+        reviewCard._storyEpisodes = [];
+        if (nameInput && !nameInput.value) nameInput.value = j.name || '';
+        renderStoryParas(j.paragraphs);
+        if (meta) meta.textContent = _storyMetaText(j.paragraphs.length, j.words || 0);
+        enableSaveOnly();
+        showSplitPanel(j.section_titles || []);
+        _storyShowHint('↩ 已自动恢复上次的完整本「' + (j.name || '') + '」：' + j.paragraphs.length + ' 段 / ' + (j.words || 0) + ' 字（来自 full.json）', 30000);
+      }).catch(function () {
+        _storyRestoreBusy = false;
+        if (tries < 3) setTimeout(function () { restoreLatestStory(tries + 1); }, 800);
+      });
+    }
+
     // 完整一生写完 → 显示「决定分集」面板；出片按钮先锁住，分完集才放行
     function showSplitPanel(sectionTitles) {
       if (!splitPanel) return;
@@ -33214,9 +33461,68 @@ el.dwVidPlayer.hidden = true;
           }
           polishNext();
           return;
+        } else if (act === 'copyall') {
+          var copyTxt = buildStoryCopyText();
+          if (!copyTxt) { hint.textContent = '没有可复制的正文。'; return; }
+          var copyN = collectStoryParas().length;
+          var copyDone = function (ok) {
+            if (ok) {
+              hint.textContent = '✅ 已复制全文：' + copyN + ' 段 / ' + copyTxt.replace(/\s+/g, '').length
+                + ' 字（含章标题）。发给 AI 改完，再点「📥 粘回改好的全文」贴回来。';
+              clearTimeout(reviewCard._hintTimer);
+              reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 30000);
+            } else {
+              hint.textContent = '⚠️ 自动复制被拦：已把全文放进总框并全选，请按 Cmd+C 复制。';
+              openStoryImportBox(copyTxt);
+            }
+          };
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(copyTxt).then(function () { copyDone(true); })
+              .catch(function () { copyDone(_legacyCopyText(copyTxt)); });
+          } else {
+            copyDone(_legacyCopyText(copyTxt));
+          }
+          return;
+        } else if (act === 'openbox') {
+          openStoryImportBox('');
+          return;
         }
         clearTimeout(reviewCard._hintTimer);
         reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 6000);
       });
     }
+
+    // 总框弹层绑定
+    if (importModal) {
+      var importCloseBtn = document.getElementById('storyImportClose');
+      var importCancelBtn = document.getElementById('storyImportCancel');
+      if (importCloseBtn) importCloseBtn.addEventListener('click', closeStoryImportBox);
+      if (importCancelBtn) importCancelBtn.addEventListener('click', closeStoryImportBox);
+      importModal.addEventListener('click', function (e) {
+        if (e.target === importModal) closeStoryImportBox();
+      });
+      if (importApply) {
+        importApply.addEventListener('click', function () {
+          var raw = importText ? String(importText.value || '') : '';
+          var parsed = parseStoryImportText(raw);
+          if (parsed.error) { if (importMsg) importMsg.textContent = '❌ ' + parsed.error; return; }
+          var oldN = collectStoryParas().length;
+          importApply.disabled = true;
+          importApply.textContent = '整理中…';
+          if (importMsg) importMsg.textContent = '已识别 ' + parsed.paragraphs.length + ' 段 / ' + parsed.chapters + ' 章，正在归位并保存…';
+          applyStoryImport(parsed).then(function (res) {
+            var extra = oldN !== parsed.paragraphs.length ? '（段数 ' + oldN + ' → ' + parsed.paragraphs.length + '）' : '';
+            _storyShowHint(res.msg + extra, 30000);
+            if (res.ok) closeStoryImportBox();
+            else if (importMsg) importMsg.textContent = res.msg + extra;
+          }).then(function () {
+            importApply.disabled = false;
+            importApply.textContent = '📥 整理归位并保存';
+          });
+        });
+      }
+    }
+
+    // 页面加载后尝试恢复上次的完整本（静默，无稿则什么都不做）
+    setTimeout(restoreLatestStory, 300);
   })();

@@ -229,6 +229,10 @@ class StorySaveRequest(BaseModel):
     title: str = ""
     paragraphs: list[str] = []
     scope: str = ""
+    # 2026-12-20「总框粘回归位」：整篇改稿后章节边界可能变了（段数增减/换章），
+    # 前端解析【第N章 标题】后随保存一起回写，避免 full.json 留着旧下标导致下轮分集串位。
+    section_breaks: list[dict] = []   # 每章 {no,title,start,end}
+    sections: list[str] = []
 
 
 class StoryRenderRequest(BaseModel):
@@ -1396,6 +1400,37 @@ def story_save(payload: StorySaveRequest) -> dict:
     if (payload.title or "").strip():
         old["title"] = payload.title.strip()
 
+    # 2026-12-20：总框整篇改稿可能增删/挪动段落，章节区间随这次保存一起更新；
+    # 校验通过才写（越界/空章一律丢弃），失败保留旧值，绝不把全文切丢。
+    _kb = payload.section_breaks or []
+    if _kb:
+        _clean = []
+        _prev = 0
+        _ok = True
+        for _i, _b in enumerate(_kb):
+            if not isinstance(_b, dict):
+                _ok = False
+                break
+            try:
+                _s = int(_b.get("start"))
+                _e = int(_b.get("end"))
+            except Exception:
+                _ok = False
+                break
+            if not (0 <= _prev <= _s < _e <= len(paras)):
+                _ok = False
+                break
+            _clean.append({
+                "no": _i + 1,
+                "title": str(_b.get("title") or "").strip() or ("第%d章" % (_i + 1)),
+                "start": _s,
+                "end": _e,
+            })
+            _prev = _e
+        if _ok and _clean and _clean[-1]["end"] == len(paras):
+            old["section_breaks"] = _clean
+            old["sections"] = [x["title"] for x in _clean]
+
     os.makedirs(d, exist_ok=True)
     # 🔴 回写前留一份上一版：文稿是用户手改过的内容，一次误覆盖就找不回来。
     #    （2026-12-11 教训：测试回写时直接改了用户的真实草稿，没有备份就无法还原。）
@@ -1410,6 +1445,61 @@ def story_save(payload: StorySaveRequest) -> dict:
         json.dump(old, fh, ensure_ascii=False, indent=2)
     os.replace(tmp, path)   # 原子替换：中途崩了也不会留下半截 JSON
     return {"saved": True, "path": path, "paragraphs": len(paras), "words": words}
+
+
+@router.get("/api/story/latest")
+def story_latest(name: str = "") -> dict:
+    """恢复最近一份讲史完整本（full.json，2026-12-20）。
+
+    用途：App 重启/页面刷新后，讲史审核区自动把上次的整本稿读回来（此前页面一刷新
+    就只能重新生成）。不传 name 取 mtime 最新的那份；读不到返回 {"found": False}。
+    """
+    cand = []
+    nm = (name or "").strip()
+    if nm:
+        safe = re.sub(r"[\\/:*?\"<>|]", "_", nm).replace("..", "_").strip()
+        p = os.path.join(STORY_ROOT, safe, "full.json")
+        if safe and os.path.isfile(p):
+            cand.append((p, safe))
+    else:
+        try:
+            for d in glob.glob(os.path.join(STORY_ROOT, "*")):
+                p = os.path.join(d, "full.json")
+                if os.path.isfile(p):
+                    cand.append((p, os.path.basename(d)))
+        except Exception:  # noqa: BLE001
+            cand = []
+    if not cand:
+        return {"found": False}
+    cand.sort(key=lambda x: os.path.getmtime(x[0]), reverse=True)
+    p, nm_out = cand[0]
+    try:
+        with open(p, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception as e:  # noqa: BLE001
+        return {"found": False, "error": str(e)[:200]}
+    if not isinstance(data, dict) or not data.get("paragraphs"):
+        return {"found": False}
+    paras = [str(x) for x in (data.get("paragraphs") or []) if str(x).strip()]
+    if not paras:
+        return {"found": False}
+    breaks = [b for b in (data.get("section_breaks") or []) if isinstance(b, dict)]
+    sections = [str(s) for s in (data.get("sections") or []) if str(s).strip()]
+    titles = [str(b.get("title") or "") for b in breaks] or sections
+    return {
+        "found": True,
+        "name": nm_out,
+        "path": p,
+        "scope": "life",
+        "title": str(data.get("title") or (nm_out + "的一生")),
+        "episode": int(data.get("episode") or 1),
+        "paragraphs": paras,
+        "words": sum(len(re.sub(r"\s+", "", x)) for x in paras),
+        "section_breaks": breaks,
+        "section_titles": titles,
+        "sources": [str(s) for s in (data.get("sources") or []) if str(s).strip()],
+        "saved_at": str(data.get("saved_at") or ""),
+    }
 
 
 # ===== 读音校对清单（2026-12-17）=====

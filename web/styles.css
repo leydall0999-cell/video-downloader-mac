@@ -8358,3 +8358,15 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #comScriptPanel .com-steps-review-host .com-steps { max-height: 16vh; }
 #comScriptPanel .com-steps-review-host .com-logs { max-height: 110px; }
 #comScriptPanel.is-min .com-steps-review-host { display: none; }
+
+/* 2026-12-20 讲史「一键复制全文 / 总框粘回归位」 */
+#storyView .story-import-modal { position: fixed; inset: 0; z-index: 9999; display: flex; align-items: center; justify-content: center; padding: 3vh 3vw; background: rgba(15, 23, 42, .58); backdrop-filter: blur(2px); }
+#storyView .story-import-modal[hidden] { display: none; }
+#storyView .story-import-box { width: min(920px, 94vw); max-height: 88vh; display: flex; flex-direction: column; gap: .6rem; padding: 1rem 1.1rem; border-radius: 14px; background: var(--bg-card, #fff); color: var(--text, #1f2433); border: 1px solid var(--line, #e3e5ee); box-shadow: 0 24px 60px rgba(15, 23, 42, .28); }
+#storyView .story-import-head { display: flex; align-items: center; justify-content: space-between; font-size: .98rem; font-weight: 600; }
+#storyView .story-import-x { border: 0; background: transparent; color: var(--muted, #8b90a6); font-size: 1rem; cursor: pointer; padding: .1rem .3rem; }
+#storyView .story-import-tip { font-size: .8rem; line-height: 1.65; color: var(--muted, #8b90a6); }
+#storyView .story-import-text { flex: 1 1 auto; width: 100%; min-height: 46vh; max-height: 60vh; resize: vertical; box-sizing: border-box; padding: .65rem .75rem; border: 1px solid var(--line, #e3e5ee); border-radius: 10px; background: var(--bg-soft, #f8f9fd); color: var(--text, #1f2433); font: inherit; font-size: .86rem; line-height: 1.75; outline: none; white-space: pre-wrap; }
+#storyView .story-import-text:focus { border-color: var(--brand, #4f46e5); box-shadow: 0 0 0 2px var(--brand-soft, rgba(79,70,229,.12)); }
+#storyView .story-import-foot { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+#storyView .story-import-msg { flex: 1 1 220px; font-size: .8rem; color: var(--brand, #4F46E5); line-height: 1.5; }
