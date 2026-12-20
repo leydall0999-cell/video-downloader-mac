@@ -14305,10 +14305,16 @@ el.dwVidPlayer.hidden = true;
 
   /** 试听当前「配音与音量」设置：把面板里的响度/增益套用到示例旁白，调参前先听效果 */
   const previewNarration = async () => {
+    // 🔴 2026-12-20：配音卡搬到讲史视图后，讲史页从不触发解说诊断 ⇒ commentaryEnvReady 恒为 false，
+    // 试听被守卫直接拒。试听前主动刷新一次诊断再判（幂等，解说页已就绪时也不重复刷新）。
+    if (!commentaryEnvReady) {
+      try { await refreshCommentaryDiagnostics(); } catch (_e) { /* 刷新失败走下方提示 */ }
+    }
     if (!commentaryEnvReady) {
       el.comScriptStatus.hidden = false;
       el.comScriptStatus.className = 'com-script-status com-script-err';
       el.comScriptStatus.textContent = '解说环境未就绪，无法试听';
+      showToast('解说环境未就绪，无法试听', 3000, 'err');
       return;
     }
     const voice = comVoiceForBackend();
@@ -14343,10 +14349,12 @@ el.dwVidPlayer.hidden = true;
       el.comScriptStatus.textContent = _volProvider === 'qwen3tts'
         ? `✓ 已试听你的克隆声（响度 ${loudness} / 增益 ${boost}×）`
         : `✓ 已试听（响度 ${loudness} / 增益 ${boost}×）`;
+      showToast(el.comScriptStatus.textContent, 2600);
       setTimeout(() => { el.comScriptStatus.hidden = true; }, 2500);
     } catch (err) {
       el.comScriptStatus.className = 'com-script-status com-script-err';
       el.comScriptStatus.textContent = `试听失败：${err.message}`;
+      showToast(`试听失败：${err.message}`, 4000, 'err');
     } finally {
       el.comVolPreview.disabled = false;
       el.comVolPreview.textContent = original;
@@ -14448,7 +14456,17 @@ el.dwVidPlayer.hidden = true;
       try { localStorage.setItem('vdl_com_voice_choice', el.comScriptVoice.value); } catch (_) {}
       // 反向同步「配音与音量」卡里的音色下拉（同一状态的两个入口）
       try { comSyncVoicePickTo(); } catch (_e) {}
-      if (el.comScriptVoice.value !== COM_CLONE_VOICE) return;
+      if (el.comScriptVoice.value !== COM_CLONE_VOICE) {
+        // 🔴 2026-12-20：选【系统音色】时若引擎还停在克隆档(qwen3tts)，
+        //    出片/试听会走旧克隆样本、把刚选的系统音色整个吃掉 —— 现象是
+        //    「换了男声，出来的还是原来的女声」。音色库面板 onUse 早有这段保护，
+        //    但配音卡/全局配音下拉这条入口漏了，现补齐，两处行为对齐。
+        if (el.comTtsProvider && COM_CLONE_PROVIDERS.indexOf(el.comTtsProvider.value) >= 0) {
+          el.comTtsProvider.value = 'edge';
+          el.comTtsProvider.dispatchEvent(new Event('change'));
+        }
+        return;
+      }
       if (!el.comTtsProvider) return;
       if (COM_CLONE_PROVIDERS.indexOf(el.comTtsProvider.value) >= 0) return;  // 已经是克隆引擎
       el.comTtsProvider.value = COM_CLONE_PROVIDERS[0];
@@ -14716,6 +14734,18 @@ el.dwVidPlayer.hidden = true;
       } catch (_e) { /* 拿不到样本状态就只填系统音色 */ }
       const saved = (() => { try { return localStorage.getItem('vdl_com_voice_choice') || ''; } catch (_) { return ''; } })();
       try { comFillScriptVoice(saved || undefined); } catch (_e2) { /* 下拉不在也不影响其它功能 */ }
+      // 🔴 2026-12-20：恢复后做一次「音色 ↔ 引擎」一致性校正。若存的是系统音色、
+      //    引擎却停在克隆档(qwen3tts)，出片/试听会走旧克隆样本、把系统音色吃掉
+      //    （现象：选了男声，出来的还是原来的克隆女声）。comFillScriptVoice 不派发
+      //    change，所以这里主动补一次，和 change 处理里的同一保护对齐。
+      try {
+        if (el.comScriptVoice && el.comTtsProvider
+            && el.comScriptVoice.value !== COM_CLONE_VOICE
+            && COM_CLONE_PROVIDERS.indexOf(el.comTtsProvider.value) >= 0) {
+          el.comTtsProvider.value = 'edge';
+          el.comTtsProvider.dispatchEvent(new Event('change'));
+        }
+      } catch (_eC) { /* 初始化校正失败不影响其它功能 */ }
       // 引擎状态若已恢复成克隆，补刷一次状态 —— 初始化那趟跑在引擎恢复之前，
       // 会让「📇 我的音色」行一直 hidden（用户会以为录制好的音色丢了）。
       try { await comRefreshTtsStatus(); } catch (_e3) {}
@@ -21356,6 +21386,9 @@ el.dwVidPlayer.hidden = true;
       if (_volCard && _volHome && _volHost) {
         const _volDst = isStory ? _volHost : _volHome;
         if (_volCard.parentElement !== _volDst) _volDst.appendChild(_volCard);
+        // 2026-12-20 用户：「配音角色调出来一直显示，不要选择完隐藏」——
+        // 讲史视图下默认展开这张卡，音色/语音克隆随时可见可改；解说视图保持原折叠状态。
+        if (isStory) _volCard.setAttribute('open', '');
       }
       // 录制/全部音色两个弹窗原是 #commentaryView 的子节点：切到讲史后父容器 hidden 会让
       // showModal 的弹窗打不开 ⇒ 统一挂到 body（dialog 本就适合 body 级，样式是全局 class）。
@@ -21363,6 +21396,13 @@ el.dwVidPlayer.hidden = true;
         const _d = document.getElementById(_did);
         if (_d && _d.parentElement !== document.body) document.body.appendChild(_d);
       });
+      // 🔴 2026-12-20：试听播放器原是 #commentaryView 的子节点，配音卡 12-20 搬到讲史后，
+      // 讲史视图下 commentaryView 是 hidden ⇒ WebKit 拒绝播放隐藏容器内的 <audio>（点了没声音）。
+      // 把 audio 挂到 body：它是 1x1 透明元素、挂 body 不影响任何布局；DOM 移动不改变
+      // el.comAudioPreview 的引用和事件监听，解说视图试听照常工作。
+      // 状态行 comScriptStatus 不动（留在解说原位），讲史视图的反馈改由 showToast 全局提示兜底。
+      const _aprev = document.getElementById('comAudioPreview');
+      if (_aprev && _aprev.parentElement !== document.body) document.body.appendChild(_aprev);
     } catch (_eVol) { /* 搬卡失败不影响其它功能 */ }
     el.torrentView.hidden = !isTor;
     el.commentaryView.hidden = !isCom;
@@ -31463,6 +31503,19 @@ el.dwVidPlayer.hidden = true;
         var provider = '';
         try { if (typeof comVoiceForBackend === 'function') { var v = comVoiceForBackend(); if (v) voice = String(v); } } catch (_) {}
         try { if (typeof comTtsProviderForBackend === 'function') { provider = String(comTtsProviderForBackend() || ''); } } catch (_) {}
+        // 🔴 2026-12-20：讲史页的配音卡被搬进 #storyVoiceHost 后，用户换音色走的是
+        //   「配音与音量」卡里的 comVoicePick；它 change 时才回写 el.comScriptVoice。
+        //   若该回写时序没走到（例如切视图搬 DOM 期间），试听会读到旧的 comScriptVoice、
+        //   换音色不变声。这里直接再读一次 comVoicePick 兜底，谁新用谁。
+        try {
+          var _vpEl = document.getElementById('comVoicePick');
+          var _vpVoice = _vpEl ? String(_vpEl.value || '') : '';
+          if (_vpVoice && /^zh-/.test(_vpVoice)) {
+            // 选的是系统音色：配音卡值优先（它就是用户当前看到的）
+            voice = _vpVoice;
+            if (provider === 'qwen3tts') provider = 'edge';
+          }
+        } catch (_) {}
         if (provider === 'qwen3tts') {
           if (!voice) voice = 'zh-CN-XiaoxiaoNeural';
         } else if (!/^zh-/.test(voice)) {
@@ -31470,9 +31523,15 @@ el.dwVidPlayer.hidden = true;
         }
         var key = provider + '|' + voice + '|' + say;
         var shown = say.length > 34 ? say.slice(0, 34) + '…' : say;
+        // 2026-12-20：提示里带出实际音色名，换音色后一眼能确认试听有没有跟着变
+        var _voiceTag = (provider === 'qwen3tts') ? '克隆音色' : ({
+          'zh-CN-XiaoxiaoNeural': '晓晓·女', 'zh-CN-YunxiNeural': '云希·男',
+          'zh-CN-YunyangNeural': '云扬·男', 'zh-CN-YunjianNeural': '云健·男',
+          'zh-CN-YunxiaNeural': '云夏·女', 'zh-CN-XiaoyiNeural': '晓伊·女'
+        }[voice] || voice);
         var useDataUrl = function (du) {
           return storyPronPlayDataUrl(du).then(function () {
-            if (msgEl) { msgEl.textContent = '♪ 已试听：' + shown; }
+            if (msgEl) { msgEl.textContent = '♪ 已试听（' + _voiceTag + '）：' + shown; }
             finish();
           });
         };
@@ -32224,6 +32283,23 @@ el.dwVidPlayer.hidden = true;
         var d = res.d || {};
         if (!res.ok) throw new Error(d.detail || '查找失败');
         materialsBox.textContent = '';
+        // 2026-12-20 用户：「要可以收起，不然太长了」。整部剧 42 集 + 46 个候选刷屏，
+        // 把本机候选、全网候选各自做成可折叠列表，标题右侧点「展开/收起」切换。
+        function _candFold(titleEl, listEl, collapsed) {
+          if (!listEl.children.length) return;  // 空列表不给开关
+          var t = document.createElement('button');
+          t.type = 'button';
+          t.className = 'story-materials-toggle';
+          function _apply() {
+            listEl.hidden = collapsed;
+            t.textContent = collapsed ? '展开 ▼' : '收起 ▲';
+            t.title = collapsed ? '展开候选列表' : '收起候选列表';
+          }
+          t.addEventListener('click', function () { collapsed = !collapsed; _apply(); });
+          _apply();
+          titleEl.classList.add('story-materials-head');
+          titleEl.appendChild(t);
+        }
         var list = d.candidates || [];
         // 整部剧入口（2026-12-14）：用户选的多半是「某剧 全 42 集」这种目录，
         // 原来只能一集一集点、最后只参考其中一集；这里给一个「全用」按钮。
@@ -32275,6 +32351,8 @@ el.dwVidPlayer.hidden = true;
           materialsBox.appendChild(cp);
         }
         lastCandidates = list;
+        var listBox = document.createElement('div');
+        listBox.className = 'story-materials-list';
         list.forEach(function (c) {
           var b = document.createElement('button');
           b.type = 'button';
@@ -32285,8 +32363,11 @@ el.dwVidPlayer.hidden = true;
           b.addEventListener('click', function () {
             useVideo(c.path, c.title, { longform: !!c.longform, duration: c.duration });
           });
-          materialsBox.appendChild(b);
+          listBox.appendChild(b);
         });
+        materialsBox.appendChild(listBox);
+        // 整部剧已自动全用时候选只是备用 → 默认收起；否则默认展开免得以为没找到。
+        _candFold(head, listBox, !!(folder && _frm.length >= 3));
         var online = d.online || [];
         if (online.length) {
           var cleanN = online.filter(function (c) { return !c.derivative; }).length;
@@ -32308,6 +32389,8 @@ el.dwVidPlayer.hidden = true;
             + (origN ? ' · ' + origN + ' 个原始素材' : '')
             + (cleanN ? ' · ' + cleanN + ' 个干净画面' : '') + '）：';
           materialsBox.appendChild(oh);
+          var onlineBox = document.createElement('div');
+          onlineBox.className = 'story-materials-list';
           online.forEach(function (c) {
             var ob = document.createElement('div');
             ob.className = 'story-materials-item is-online'
@@ -32363,8 +32446,10 @@ el.dwVidPlayer.hidden = true;
               });
             });
             ob.appendChild(label); ob.appendChild(dl);
-            materialsBox.appendChild(ob);
+            onlineBox.appendChild(ob);
           });
+          materialsBox.appendChild(onlineBox);
+          _candFold(oh, onlineBox, true);  // 全网候选默认收起，避免又刷屏
         }
         // 「已下载到本机」最后画：它排在候选之后，且 renderDownloaded 只认
         // materialsBox 里的 downloadedBox，前面 textContent='' 已把旧节点清掉。
@@ -33525,7 +33610,9 @@ el.dwVidPlayer.hidden = true;
     // 快样：一次调用出 12 段，十几秒
     function runQuick(name) {
       var s2 = addStep('分集方案 + 撰写第 1 集文稿（快样 12 段）', '调用云端模型，约 10-20 秒…', 'active');
-      fetch('/api/story/draft', {
+      // 🔴 WKWebView 会稳定拦截讲史 POST（fetch 报 Failed to fetch），改走原生 bridge。
+      // storyFetchRetry 保持 fetch Response 形状（.ok/.json()），下方 .then 链无需改动。
+      storyFetchRetry('/api/story/draft', {
         method: 'POST',
         headers: storyHeaders(),
         body: JSON.stringify({ name: name, episode: 1, paragraphs: 12, episodes: 3 })
@@ -33562,7 +33649,8 @@ el.dwVidPlayer.hidden = true;
       var rendered = 0;
       reviewCard.hidden = false;
       reviewCard._isLife = !!life;
-      fetch('/api/story/full/start', {
+      // 🔴 同上：走原生 bridge，绕开 WKWebView 对讲史 POST 的稳定拦截。
+      storyFetchRetry('/api/story/full/start', {
         method: 'POST',
         headers: storyHeaders(),
         body: JSON.stringify(life

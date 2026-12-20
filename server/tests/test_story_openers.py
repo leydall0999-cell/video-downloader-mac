@@ -123,3 +123,57 @@ def test_opener_rule_only_on_first_chapter_and_draft():
     assert "先招呼看官" in p1 and "参考路数「" in p1
     assert "先招呼看官" not in p2
     assert "先招呼看官" in d and "参考路数「" in d
+
+
+def test_tingfeng_pool_coexists_with_shuoshu_and_rule_offers_both():
+    """2026-12-20：听风式与说书式两池并存、二选一；旧 46 条一条不减。"""
+    tf = story._TINGFENG_OPENERS
+    assert len(tf) >= 16, len(tf)
+    assert len({tag for tag, _ in tf}) == len(tf)
+    for tag, tpl in tf:
+        assert "{name}" in tpl, tag
+        assert ("……" in tpl), tag
+        assert any(k in tpl for k in ("哎", "您", "咱", "你说", "今儿", "那", "啊", "呢", "这", "嘿", "有句话")), tag
+    # 旧池不许被删
+    assert len(story._STORY_OPENERS) >= 46
+    # 7 种形式都要在
+    names = "".join(tag for tag, _ in tf)
+    for kind in ("反常识", "断言", "场景", "书接上回", "自嘲", "代号", "金句", "数字", "辟谣", "自问自答", "细节"):
+        assert kind in names, kind
+    # 抽取随机且不重复
+    a = story._pick_tingfeng_openers(3, rng=random.Random(1))
+    b = story._pick_tingfeng_openers(3, rng=random.Random(2))
+    assert len(a) == 3 and len({t for t, _ in a}) == 3
+    assert {t for t, _ in a} != {t for t, _ in b}
+    # 规则里两套都给，明确二选一
+    rule = story._opener_rule("朱元璋")
+    assert "两套开场范式二选一" in rule
+    assert rule.count("听风式路数「") == 3
+    assert rule.count("参考路数「") == 4
+    assert "零寒暄" in rule and "不许套固定签名" in rule
+
+
+def test_episode_bridge_head_and_tail_and_boundaries():
+    """2026-12-20：集间衔接——中间集两头接、首集只钩下集、末集只接上集、单集无衔接。"""
+    assert len(story._EP_TAIL_BRIDGES) >= 6 and len(story._EP_HEAD_BRIDGES) >= 6
+    for tpl in story._EP_TAIL_BRIDGES:
+        assert "{next}" in tpl
+    for tpl in story._EP_HEAD_BRIDGES:
+        assert "{prev}" in tpl
+    # 抽取随机不重复
+    a = story._pick_ep_bridge(2, "tail", rng=random.Random(1))
+    b = story._pick_ep_bridge(2, "tail", rng=random.Random(2))
+    assert len(a) == 2 and len(set(a)) == 2
+    assert a != b
+    # 中间集
+    p_mid = story._draft_prompt("朱元璋", "少年游方", "游方三年", ["云游"], 12,
+                                ep_no=2, total_eps=3, prev_title="贫苦降生", next_title="投奔义军")
+    assert "集间衔接" in p_mid and "不是第一集" in p_mid and "不是最后一集" in p_mid
+    assert "贫苦降生" in p_mid and "投奔义军" in p_mid
+    # 首集 / 末集 / 单集
+    p1 = story._draft_prompt("朱元璋", "降生", "出身", [], 12, ep_no=1, total_eps=3, next_title="少年游方")
+    assert "不是第一集" not in p1 and "不是最后一集" in p1
+    p3 = story._draft_prompt("朱元璋", "起兵", "投军", [], 12, ep_no=3, total_eps=3, prev_title="少年游方")
+    assert "不是第一集" in p3 and "不是最后一集" not in p3
+    p1only = story._draft_prompt("朱元璋", "全传", "一生", [], 12)
+    assert "集间衔接" not in p1only

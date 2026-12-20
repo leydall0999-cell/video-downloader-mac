@@ -971,6 +971,114 @@ _STORY_GREETINGS = (
 )
 
 
+# ===== 2026-12-20 22:16 用户要求：学「听风的蚕」的多种开头，发散多写一些，原有 46 条全保留不扔。
+# 听风式跟原「说书闲聊式」是两套互斥范式：
+#   说书式 = 先招呼→寒暄/支点→报题→留引子（严禁一上来报年份/进正题）；
+#   听风式 = 零寒暄、第一句就抛具体冲突/断言/疑问/场景，允许直接报年份，口语词「哎/您/咱」密集，自问自答。
+# 故独立成池、独立成规则，_opener_rule 里两套二选一（各 50%），旧池旧测试一律不动。
+# 7 种形式 × 变体 + 发散补充，共 19 条；发散时只借结构，本章现编，不许套固定签名（禁「大家好我是某某」）。
+_TINGFENG_OPENERS = (
+    # 1. 反常识疑问式
+    ("反常识·惨到极致",
+     "你说这人倒霉，能倒霉到什么份上？……（抛一个具体到扎心的惨状）"
+     "您猜这人是谁？——{name}。……（一句引子往下领）"),
+    ("反常识·旧账重翻",
+     "不是早……了吗？怎么又……？哎，这就是最奇怪的地方。"
+     "……（把反常点摆出来）今儿说的正是{name}。……（一句引子）"),
+    ("反常识·就这也能",
+     "就这？……（一个不起眼的起点/身份）也能干成大事？哎，您还真别不信。"
+     "今儿这位{name}就是这么个人。……（一句引子）"),
+    # 2. 断言式
+    ("断言·没有之一",
+     "咱今天说的这位，是……（一个领域里）最……的，没有之一。"
+     "……（一句硬核事实撑住这个断言）他叫{name}。……（一句引子）"),
+    ("断言·死路一条",
+     "可以说……（某强敌/某局面）碰上{name}，那只有死路一条啊。"
+     "……（先撂结论，再往下讲凭什么）……（一句引子）"),
+    ("断言·一手烂牌",
+     "今儿这位主儿，就是把一手烂牌打成王炸的人——{name}。"
+     "……（先说牌有多烂）……（一句引子）"),
+    # 3. 场景假设式
+    ("场景·把镜头拉回",
+     "咱把镜头拉回……（一个具体年份地点）。您想象一下："
+     "……（一个具体画面，人物正处在绝境）这就是{name}的开局。……（一句引子）"),
+    ("场景·你站在那儿",
+     "您要是站在……（那个时间那个地方），眼前……（具体处境），"
+     "您会怎么选？——当年{name}就站在这儿。……（一句引子）"),
+    # 4. 书接上回式（连载）
+    ("书接上回·抛扣子",
+     "咱书接上回。上回说到{name}……（接住上一集的悬念），"
+     "那……（抛出这集要解开的扣子）？……（一句引子）"),
+    # 5. 自嘲闲聊式
+    ("自嘲·为啥老讲苦命人",
+     "我做个说书的，天天跟各位唠这些老故事。有人问我，你为啥老讲苦命人？"
+     "哎，今儿这位{name}……（一句自嘲转正式）……（一句引子）"),
+    ("自嘲·没被封号",
+     "我这节目到现在还没被封号，这是为什么呢？难道是我水平特别高？"
+     "不是，是各位捧场。今儿咱说{name}……（一句引子）"),
+    # 6. 拟人代号式（沿用听风「大漂亮/熊猫家/本子家」的口吻，讲史换成身份/阵营代称）
+    ("代号·外号切入",
+     "咱今儿说的这位，小时候有个外号叫「……」。为啥？"
+     "……（解释了了）您瞧这名起得多随便。可就是这么个外号，后来成了{name}。……（一句引子）"),
+    ("代号·那边这位",
+     "那会儿……（对立方/阵营）那边有位主儿，专爱跟人较劲，"
+     "把{name}逼到……（具体处境）。今儿咱从头讲。……（一句引子）"),
+    # 7. 金句立人设式
+    ("金句·起点低不可怕",
+     "我常说一句话：起点低不可怕，可怕的是你认了。"
+     "今儿这位主儿——{name}，就是把……（一句概括）……（一句引子）"),
+    ("金句·别急着重（重音）",
+     "有句话我压箱底：……（一句贴合本主儿的硬话）。"
+     "这话放在{name}身上，那是再准不过。……（一句引子）"),
+    # 8. 发散补充：数字冲击 / 先辟谣 / 自问自答 /  precision细节
+    ("数字·报个数",
+     "今儿先给各位报个数：……（一个具体到扎眼的数字）。"
+     "您别小看这一个数，{name}那一辈子，就卡在这上头。……（一句引子）"),
+    ("辟谣·不是那么回事",
+     "说起{name}，很多人脑子里就是……（一句流行误解）。"
+     "嘿，这事儿还真不全是那么回事。今儿咱把话说清楚。……（一句引子）"),
+    ("自问自答·那有人说了",
+     "那有人说了：……（一个替听众问出的质疑）？"
+     "哎，您先别急，听我把{name}这段讲完，您自己判断。……（一句引子）"),
+    ("细节·坐标式",
+     "……（精确到年份/地名/数字的一句硬核事实），你看，我查得清楚吧。"
+     "这块地上站着的，就是{name}。……（一句引子）"),
+)
+
+
+# ===== 2026-12-20 22:48 用户要求：加集间衔接（三集里第2集怎么接第3集）。
+# 现状：章级已有「上一章结尾→下一章开头 + 章末留钩」，但单集生成 _draft_prompt 只知道本集，
+# 并发写集彼此不通气 → 第2集结尾和第3集开头各说各话。这里新增「集尾钩 + 集首承接」两套路数池，
+# 提示词里随机抽，接到 _draft_prompt（快样/单集）；全片 _section_prompt 的章级衔接不动。
+_EP_TAIL_BRIDGES = (
+    "可故事到这儿，才刚翻开最难的一页——{next}。下集咱接着讲。",
+    "您以为这就完了？真正要命的，是接下来那件事：{next}。",
+    "而这{name}的故事，最热闹的还在后头——{next}，且听下回。",
+    "可就在这个节骨眼上，一个人、一件事，把局面彻底掀翻了：{next}。",
+    "到这儿您可能出现一个问题：那后来呢？别急，{next}，咱下集接着唠。",
+    "话说回来，{name}这会儿的处境，还远没到头——{next}，那才是硬仗。",
+    "眼看着事情要成了，可老天爷偏偏不按剧本走——{next}，下集见分晓。",
+    "这段听着解气？先别急着乐，{next}那回事，才叫真正的惊心动魄。",
+)
+
+_EP_HEAD_BRIDGES = (
+    "上集咱说到{prev}，留了个扣子。今儿咱就把这扣子解开。",
+    "书接上回。上集讲到{prev}，那接下来呢？咱接着往下说。",
+    "上集末尾我给各位留了个悬念——{prev}。今儿这段，就从这儿接上。",
+    "您还记得上集那句「{prev}」不？今儿咱接着往下讲。",
+    "咱接着上集聊。上回说到{prev}，这回的剧情，可比上回还曲折。",
+    "上集聊到{prev}，有人就问了：那后来呢？别急，今儿就给您交代。",
+    "接着上回往下说。{prev}——这事儿没完，真正的重头戏在今儿。",
+)
+
+
+def _pick_ep_bridge(n: int = 2, which: str = "tail", rng=None):
+    """随机抽 n 条集间衔接路数；which='tail' 集尾钩 / 'head' 集首承接。"""
+    pool = _EP_TAIL_BRIDGES if which == "tail" else _EP_HEAD_BRIDGES
+    r = rng or random
+    return r.sample(list(pool), k=min(n, len(pool)))
+
+
 def _pick_story_openers(n: int = 3, rng=None):
     """随机抽 n 条开场路数（不重复）；rng 可传 random.Random 便于测试固定。"""
     r = rng or random
@@ -983,10 +1091,21 @@ def _pick_story_greetings(n: int = 2, rng=None):
     return r.sample(list(_STORY_GREETINGS), k=min(n, len(_STORY_GREETINGS)))
 
 
+def _pick_tingfeng_openers(n: int = 3, rng=None):
+    """随机抽 n 条听风式路数（不重复）。"""
+    r = rng or random
+    return r.sample(list(_TINGFENG_OPENERS), k=min(n, len(_TINGFENG_OPENERS)))
+
+
 def _opener_rule(name: str = "本主儿") -> str:
     refs = "".join(
         "     · 参考路数「%s」：%s\n" % (tag, tpl.replace("{name}", name))
         for tag, tpl in _pick_story_openers(4)
+    )
+    # 2026-12-20 22:16 追加：听风式作为第二套范式，与说书式二选一（用户要"多种开头、不固定话语"）
+    tf_refs = "".join(
+        "     · 听风式路数「%s」：%s\n" % (tag, tpl.replace("{name}", name))
+        for tag, tpl in _pick_tingfeng_openers(3)
     )
     g1, g2 = _pick_story_greetings(2)
     return (
@@ -1012,7 +1131,17 @@ def _opener_rule(name: str = "本主儿") -> str:
         "   - 禁用「您敢信吗」「你敢信吗」「谁能想到」「很少有人知道」这类烂大街开场白，"
         "也禁用「某某年，某某出生」的平铺直叙；\n"
         "   - 开场白、顺口溜、关子只能基于本集史实，不得编造。\n"
-    ) % (g1, g2, name, name, refs)
+        "   - **两套开场范式二选一（2026-12-20 新增，不许每次都是说书式）**：\n"
+        "     ① 上面那套「说书闲聊式」——先招呼→寒暄/支点→报题→留引子，四步齐全；或\n"
+        "     ② 下面这套「听风评书式」——**零寒暄，第一句就抛具体冲突/断言/疑问/场景，"
+        "可以直接报年份、报地名、直接进正题**，口语词「哎、啊、呢、咱、您」密集，"
+        "多用自问自答（「那有人说了……？」「哎，您还别不信」）；"
+        "不许套固定签名（禁「大家好，我是某某」「各位老乡们」），"
+        "也不许用「您敢信吗」「谁能想到」这类烂大街钩子。\n"
+        "     这次随机抽到下面 3 条听风式路数作参考，**挑一种最贴%s的现编，"
+        "只借路数、不许照抄原句**；两套里选一套用到底即可，不必两套都写：\n"
+        "%s"
+    ) % (g1, g2, name, name, refs, name, tf_refs)
 
 
 def _plan_prompt(name: str, episodes: int) -> str:
@@ -1028,8 +1157,30 @@ def _plan_prompt(name: str, episodes: int) -> str:
     ) % (name, episodes)
 
 
-def _draft_prompt(name: str, ep_title: str, ep_summary: str, key_points, paragraphs: int) -> str:
+def _draft_prompt(name: str, ep_title: str, ep_summary: str, key_points, paragraphs: int,
+                  ep_no: int = 1, total_eps: int = 1, prev_title: str = "", next_title: str = "") -> str:
     pts = "；".join(key_points or []) or "按故事线自然展开"
+    # 2026-12-20 22:48 集间衔接：非首集开头接上一集、非末集结尾钩下一集（快样/单集生成用）
+    bridge_rule = ""
+    if total_eps > 1:
+        head_hint = ""
+        if prev_title:
+            head_tpls = _pick_ep_bridge(2, "head")
+            head_hint = (
+                "   - **本集不是第一集**：第 1 段开头要自然接住上一集《%s》的结尾（书接上回/上集说到……），"
+                "只借下面路数的结构、不许照抄原句：\n%s"
+            ) % (prev_title, "".join("     · %s\n" % t.replace("{prev}", prev_title) for t in head_tpls))
+        tail_hint = ""
+        if next_title:
+            tail_tpls = _pick_ep_bridge(2, "tail")
+            tail_hint = (
+                "   - **本集不是最后一集**：最后一段必须留钩子把听众引向下一集《%s》，"
+                "停在一个没讲完的悬念上，不要用总结/感慨收尾；只借下面路数的结构、不许照抄原句：\n%s"
+            ) % (next_title, "".join("     · %s\n" % t.replace("{next}", next_title).replace("{name}", name) for t in tail_tpls))
+        if head_hint or tail_hint:
+            bridge_rule = (
+                "7. **集间衔接（共 %d 集，本集是第 %d 集）**：\n%s%s"
+            ) % (total_eps, ep_no, head_hint, tail_hint)
     return (
         "你是把历史讲得让人停不下来的故事博主/说书人，正在为「%s」写第 %s 集的解说词。\n"
         "本集主旨：%s\n本集必须讲到的关键事件：%s\n\n"
@@ -1041,8 +1192,8 @@ def _draft_prompt(name: str, ep_title: str, ep_summary: str, key_points, paragra
         "（形如《史记·白起王翦列传》），用「、」分隔。\n"
         "5. %s"
         "6. 其余段落照样要有包袱和钩子，这套开场白只用在第 1 段。\n"
-        "%s"
-    ) % (name, ep_title, ep_summary, pts, paragraphs, _opener_rule(name), _STORY_STYLE_RULES)
+        "%s%s"
+    ) % (name, ep_title, ep_summary, pts, paragraphs, _opener_rule(name), bridge_rule, _STORY_STYLE_RULES)
 
 
 # 模型爱在正文里塞元叙述、写作指令、字数标注，以及夹带英文单词。
@@ -2947,8 +3098,19 @@ def story_draft(payload: StoryDraftRequest) -> dict:
         cur = eps[min(episode - 1, len(eps) - 1)]
     cur = cur or {"no": episode, "title": "第 %d 集" % episode, "summary": "按正史故事线展开", "key_points": []}
 
+    # 2026-12-20 22:48 集间衔接：从 plan 里取上一集/下一集标题（并发写集彼此不通气，靠标题弱衔接）
+    prev_title = ""
+    next_title = ""
+    if len(eps) > 1:
+        for e in eps:
+            if int(e.get("no") or 0) == episode - 1:
+                prev_title = str(e.get("title") or "")
+            elif int(e.get("no") or 0) == episode + 1:
+                next_title = str(e.get("title") or "")
     draft_raw, draft_usage = _chat(
-        _draft_prompt(name, cur.get("title", ""), cur.get("summary", ""), cur.get("key_points"), paragraphs),
+        _draft_prompt(name, cur.get("title", ""), cur.get("summary", ""), cur.get("key_points"), paragraphs,
+                     ep_no=episode, total_eps=len(eps) or episodes,
+                     prev_title=prev_title, next_title=next_title),
         max_tokens=max(3000, paragraphs * 220),
         temperature=0.8,
     )

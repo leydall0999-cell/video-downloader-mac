@@ -4157,6 +4157,10 @@
     </div>
     <div class="card story-review-card" id="storyReviewCard" hidden>
       <h3 class="card-title">③ 文稿审核 <span class="story-meta" id="storyMeta"></span></h3>
+      <!-- 配音与音量卡（2026-12-20 挪到审核区常驻）：与解说模块同一张卡/同一份设置，
+           app.js switchView 在切到讲史时把整张卡挪进这里，默认展开、选完即见、可随时改。
+           音色下拉 + TTS语音克隆引擎 + 我的音色都在这张卡里，出片时同一份设置生效。 -->
+      <div id="storyVoiceHost" class="story-voice-host"></div>
       <div class="story-split-panel" id="storySplitPanel" hidden>
         <div class="story-split-head">④ 审完了？现在决定分集 <span class="story-split-hint">按章节边界切，不会把一段故事切两半</span></div>
         <div class="story-split-row">
@@ -4166,7 +4170,8 @@
         </div>
         <div class="story-split-result" id="storySplitResult" hidden></div>
       </div>
-      <div class="story-pron" id="storyPron">
+      <!-- 2026-12-20：顶部汇总卡隐藏（每段后面已内嵌试听+改读音，功能不丢；DOM 保留避免 JS 空引用） -->
+      <div class="story-pron" id="storyPron" hidden>
         <div class="story-pron-head">
           <button type="button" class="story-pron-toggle" id="storyPronToggle" aria-expanded="false">
             🔤 配音读音校对 <span class="story-pron-count" id="storyPronCount"></span>
@@ -4197,9 +4202,8 @@
         <button class="btn" data-story-act="openbox" title="把改好的全文整篇贴进一个总框，App 自动按章节、分段整理归位并写回文件">📥 粘回改好的全文</button>
       </div>
       <div class="story-render-panel" id="storyRenderPanel" hidden>
-        <!-- 配音与音量（2026-12-18 搬到讲史）：与解说模块是同一张卡/同一份设置，
-             由 app.js switchView 在切到讲史时把这整张卡挪进来。 -->
-        <div id="storyVoiceHost" class="story-voice-host"></div>
+        <!-- 配音与音量卡宿主已挪到审核区顶部（2026-12-20 用户：「配音角色调出来一直显示，不要选完就隐藏」）。
+             这里不再放宿主；卡由 app.js switchView 挪进 #storyVoiceHost（审核区），出片时同一份设置照常生效。 -->
         <div class="story-render-row">
           <span class="story-render-label">素材：</span>
           <span class="story-render-path" id="storyRenderPath">未选择</span>
