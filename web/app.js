@@ -31545,10 +31545,9 @@ el.dwVidPlayer.hidden = true;
         fd.append('voice', voice);
         fd.append('text', say);
         if (provider) fd.append('provider', provider);
-        var headers = {};
-        var tk = _storyPronToken();
-        if (tk) headers['Authorization'] = 'Bearer ' + tk;
-        return fetch('/api/commentary/voice-preview', { method: 'POST', body: fd, headers: headers })
+        // 🔴 2026-12-20：统一用 authBearerHeaders()——守卫只认它/storyHeaders()，
+        // 手写 headers 变量虽带 Bearer（token 同源），但会触发构建自验证误判为裸 fetch。
+        return fetch('/api/commentary/voice-preview', { method: 'POST', body: fd, headers: authBearerHeaders() })
           .then(function (resp) {
             if (!resp.ok) {
               return resp.json().catch(function () { return {}; }).then(function (d) {
