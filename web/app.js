@@ -13357,6 +13357,380 @@ el.dwVidPlayer.hidden = true;
     return out;
   };
 
+  // ===== 解说读音校对（2026-12-21，参考讲史做法）=====
+  // 解说出片与讲史共用同一份 ~/.video-downloader/tts_pronunciation.json
+  // （edit_ffmpeg.py 对旁白调 _apply_pron），所以在这里改读音＝改成片发音。
+  // 与讲史读音块分属不同 IIFE，作用域不共享，故本块自包含：词典读写走
+  // /api/story/pron/{list,save}（原生 bridge 优先，绕开 WKWebView POST 拦截），
+  // 试听走 /api/commentary/voice-preview（用解说自己的音色/引擎，含克隆）。
+  let _comPronItems = [];
+  let _comPronLoaded = false;
+  let _comPronLoadPromise = null;
+  let _comPronAudio = null;
+  const _comPronCache = {};
+
+  const _comPronToken = () => {
+    try { return localStorage.getItem('vdl_auth_token') || sessionStorage.getItem('vdl_auth_token') || ''; }
+    catch (_) { return ''; }
+  };
+  // POST 一个 JSON body，优先原生 bridge（story_post 是通用转发，讲史已验证可绕开拦截）。
+  const _comPronPost = (url, obj) => {
+    const body = JSON.stringify(obj || {});
+    const api = window.pywebview && window.pywebview.api;
+    if (api && typeof api.story_post === 'function') {
+      try {
+        return api.story_post(url, body, _comPronToken()).then((res) => {
+          if (res && typeof res.status === 'number' && res.status > 0) {
+            return { ok: !!res.ok, data: res.body || {} };
+          }
+          return _comPronPostFetch(url, body);
+        }).catch(() => _comPronPostFetch(url, body));
+      } catch (_) { /* bridge 同步抛错 → 回退 */ }
+    }
+    return _comPronPostFetch(url, body);
+  };
+  const _comPronPostFetch = (url, body) => fetch(url, {
+    method: 'POST', body,
+    headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + _comPronToken() },
+  }).then((r) => r.json().then((d) => ({ ok: r.ok, data: d })));
+
+  const comPronEnsureLoaded = () => {
+    if (_comPronLoaded) return Promise.resolve();
+    if (_comPronLoadPromise) return _comPronLoadPromise;
+    _comPronLoadPromise = _comPronPost('/api/story/pron/list', {}).then((res) => {
+      if (res.ok && res.data && res.data.ok) {
+        _comPronItems = (res.data.items || []).slice();
+        _comPronLoaded = true;
+        comPronRefreshAll();
+      }
+    }).catch(() => {}).then(() => { _comPronLoadPromise = null; });
+    return _comPronLoadPromise;
+  };
+
+  // 与服务端 edit_ffmpeg::_apply_pron 一致：长词优先替换，听到的＝出片音。
+  const comPronApplyText = (text) => {
+    let s = String(text == null ? '' : text);
+    const pairs = [];
+    for (const it of _comPronItems) {
+      if (!it || !it.key || !it.enabled) continue;
+      const v = it.value || it.key;
+      if (v && v !== it.key) pairs.push([it.key, v]);
+    }
+    pairs.sort((a, b) => b[0].length - a[0].length);
+    for (const [k, v] of pairs) {
+      if (s.indexOf(k) !== -1) s = s.split(k).join(v);
+    }
+    return s;
+  };
+
+  const comPronPlayDataUrl = (dataUrl) => new Promise((resolve, reject) => {
+    if (!_comPronAudio) {
+      _comPronAudio = new Audio();
+      _comPronAudio.preload = 'auto';
+      _comPronAudio.setAttribute('playsinline', '');
+      _comPronAudio.style.display = 'none';
+      document.body.appendChild(_comPronAudio);
+    }
+    try { _comPronAudio.pause(); } catch (_) {}
+    _comPronAudio.src = dataUrl;
+    let pr;
+    try { pr = _comPronAudio.play(); } catch (e) { reject(e || new Error('播放失败')); return; }
+    // WKWebView 里 play() 在异步链里可能永不落定 → 3s 超时按成功处理，不拖住 UI。
+    let settled = false;
+    const timer = setTimeout(() => { if (settled) return; settled = true; resolve(true); }, 3000);
+    if (pr && typeof pr.then === 'function') {
+      pr.then(() => { if (settled) return; settled = true; clearTimeout(timer); resolve(false); },
+        (e) => { if (settled) return; settled = true; clearTimeout(timer); reject(e || new Error('播放失败')); });
+    } else { clearTimeout(timer); settled = true; resolve(false); }
+  });
+  const comPronBlobToDataUrl = (blob) => new Promise((resolve, reject) => {
+    const fr = new FileReader();
+    fr.onload = () => resolve(String(fr.result || ''));
+    fr.onerror = () => reject(new Error('音频读取失败'));
+    fr.readAsDataURL(blob);
+  });
+
+  /** 试听一句/一词。spokenOverride 传入时直接念它（试听某个词的同音读法）。 */
+  const comPronPreview = (text, btn, spokenOverride, msgEl) => {
+    const raw = String(text == null ? '' : text).trim();
+    if (!raw) return Promise.resolve();
+    const oldLabel = btn ? btn.textContent : '';
+    const oldDisabled = btn ? !!btn.disabled : false;
+    if (msgEl) { msgEl.textContent = ''; msgEl.className = 'com-pron-lmsg'; }
+    if (btn) { btn.disabled = true; btn.textContent = '⏳生成中…'; }
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(watchdog);
+      if (btn) { btn.disabled = oldDisabled; btn.textContent = oldLabel; }
+    };
+    const watchdog = setTimeout(() => {
+      if (finished) return;
+      if (msgEl) msgEl.textContent = '⏱ 试听耗时较长，按钮已恢复；出声后再听一次即可';
+      finish();
+    }, 10000);
+    return comPronEnsureLoaded().then(() => {
+      const say = (spokenOverride != null && spokenOverride !== '') ? String(spokenOverride) : comPronApplyText(raw);
+      if (!say) { finish(); return; }
+      const voice = comVoiceForBackend() || 'zh-CN-XiaoxiaoNeural';
+      const provider = comTtsProviderForBackend() || '';
+      const key = provider + '|' + voice + '|' + say;
+      const shown = say.length > 34 ? say.slice(0, 34) + '…' : say;
+      const voiceTag = provider === 'qwen3tts' ? '克隆音色' : ({
+        'zh-CN-XiaoxiaoNeural': '晓晓·女', 'zh-CN-YunxiNeural': '云希·男',
+        'zh-CN-YunyangNeural': '云扬·男', 'zh-CN-YunjianNeural': '云健·男',
+        'zh-CN-YunxiaNeural': '云夏·女', 'zh-CN-XiaoyiNeural': '晓伊·女',
+      }[voice] || voice);
+      const useDataUrl = (du) => comPronPlayDataUrl(du).then((timedOut) => {
+        if (msgEl) {
+          msgEl.textContent = timedOut
+            ? '♪ 音频已生成（' + voiceTag + '）：' + shown + ' · 若没出声，点此行音频再听一次'
+            : '♪ 已试听（' + voiceTag + '）：' + shown;
+        }
+        finish();
+      });
+      if (_comPronCache[key]) {
+        return useDataUrl(_comPronCache[key]).catch((e) => {
+          finish();
+          if (msgEl) { msgEl.className = 'com-pron-lmsg is-err'; msgEl.textContent = '❌ 播放失败：' + ((e && e.message) || e); }
+        });
+      }
+      const fd = new FormData();
+      fd.append('voice', voice);
+      fd.append('text', say);
+      if (provider) fd.append('provider', provider);
+      return fetch('/api/commentary/voice-preview', {
+        method: 'POST', body: fd, headers: authBearerHeaders(),
+      }).then((resp) => {
+        if (!resp.ok) {
+          return resp.json().catch(() => ({})).then((d) => {
+            throw new Error((d && (d.detail || d.error)) || ('HTTP ' + resp.status));
+          });
+        }
+        return resp.blob();
+      }).then(comPronBlobToDataUrl).then((du) => {
+        _comPronCache[key] = du;
+        return useDataUrl(du);
+      }).catch((e) => {
+        finish();
+        if (msgEl) { msgEl.className = 'com-pron-lmsg is-err'; msgEl.textContent = '❌ 试听失败：' + ((e && e.message) || e); }
+      });
+    }).catch((e) => {
+      finish();
+      if (msgEl) { msgEl.className = 'com-pron-lmsg is-err'; msgEl.textContent = '❌ 试听失败：' + ((e && e.message) || e); }
+    });
+  };
+
+  const comPronFindItem = (key) => {
+    for (let i = 0; i < _comPronItems.length; i++) {
+      if ((_comPronItems[i].key || '') === key) return { item: _comPronItems[i], idx: i };
+    }
+    return null;
+  };
+  const comPronChipText = (it) => {
+    const v = it.value || it.key;
+    return it.enabled && v !== it.key ? (it.key + '→' + v) : (it.key + '（原音）');
+  };
+
+  /** 填一段卡片命中词条 chips（读 textarea 值，取最长、不重叠）。 */
+  const comPronFillRow = (row) => {
+    if (!row) return;
+    const ta = row.querySelector('.com-seg-text');
+    const box = row.querySelector('.com-pron-chips');
+    if (!ta || !box) return;
+    const text = ta.value || '';
+    box.innerHTML = '';
+    const cand = [];
+    for (const it of _comPronItems) {
+      if (!it || !it.key) continue;
+      const pos = text.indexOf(it.key);
+      if (pos === -1) continue;
+      cand.push({ it, s: pos, e: pos + it.key.length });
+    }
+    cand.sort((a, b) => (a.s - b.s) || ((b.e - b.s) - (a.e - a.s)));
+    const spans = [];
+    const hits = [];
+    for (const x of cand) {
+      if (spans.some((sp) => !(x.e <= sp.s || x.s >= sp.e))) continue;
+      spans.push({ s: x.s, e: x.e });
+      hits.push(x.it);
+    }
+    const maxShow = 10;
+    hits.slice(0, maxShow).forEach((it) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      const v = it.value || it.key;
+      chip.className = 'com-pron-chip' + ((!it.enabled || v === it.key) ? ' is-off' : '');
+      chip.title = '点击修改读音 / 试听（字幕仍显示原文）';
+      chip.textContent = comPronChipText(it);
+      chip.setAttribute('data-page-node-id', 'comPronChip');
+      chip.addEventListener('click', () => comPronOpenEditor(row, it));
+      box.appendChild(chip);
+    });
+    if (hits.length > maxShow) {
+      const more = document.createElement('span');
+      more.className = 'com-pron-more';
+      more.textContent = '等 ' + hits.length + ' 项';
+      box.appendChild(more);
+    }
+  };
+  const comPronRefreshAll = () => {
+    const rows = el.comScriptSegments ? el.comScriptSegments.querySelectorAll('.com-seg-row') : [];
+    for (const row of rows) comPronFillRow(row);
+  };
+
+  const comPronOpenEditor = (row, item, prefillKey) => {
+    const box = row.querySelector('.com-pron-edit');
+    if (!box) return;
+    const origKey = item ? (item.key || '') : '';
+    if (!box.hidden && box.dataset.origKey === origKey && origKey) { box.hidden = true; return; }
+    box.hidden = false;
+    box.dataset.origKey = origKey;
+    box.innerHTML = '';
+    const line = document.createElement('div');
+    line.className = 'com-pron-edit-row';
+    const keyIn = document.createElement('input');
+    keyIn.type = 'text';
+    keyIn.className = 'adv-input com-pron-in spe-key';
+    keyIn.placeholder = '原文（字幕显示的字）';
+    keyIn.value = origKey || prefillKey || '';
+    const arrow = document.createElement('span');
+    arrow.className = 'spe-arrow';
+    arrow.textContent = '→ 读作';
+    const valIn = document.createElement('input');
+    valIn.type = 'text';
+    valIn.className = 'adv-input com-pron-in spe-val';
+    valIn.placeholder = '同音字（留空=按原字读）';
+    valIn.value = item && item.enabled && item.value && item.value !== item.key ? item.value : '';
+    const listenWord = document.createElement('button');
+    listenWord.type = 'button';
+    listenWord.className = 'btn btn-sm';
+    listenWord.textContent = '▶ 试听词';
+    listenWord.setAttribute('data-page-node-id', 'comPronListenWord');
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'button';
+    saveBtn.className = 'btn btn-sm btn-primary';
+    saveBtn.textContent = '保存';
+    saveBtn.setAttribute('data-page-node-id', 'comPronSave');
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn-sm btn-ghost';
+    cancelBtn.textContent = '取消';
+    const msg = document.createElement('span');
+    msg.className = 'com-pron-lmsg';
+    line.appendChild(keyIn); line.appendChild(arrow); line.appendChild(valIn);
+    line.appendChild(listenWord); line.appendChild(saveBtn); line.appendChild(cancelBtn); line.appendChild(msg);
+    const hint = document.createElement('div');
+    hint.className = 'com-pron-edit-hint';
+    hint.textContent = '只改配音读法（换成读音相同的字），字幕/解说词始终显示原文；保存后下次出片生效。';
+    box.appendChild(line); box.appendChild(hint);
+    listenWord.addEventListener('click', () => {
+      const say = (valIn.value || '').trim() || (keyIn.value || '').trim();
+      if (!say) { msg.className = 'com-pron-lmsg is-err'; msg.textContent = '请先填原文或读作'; return; }
+      comPronPreview(say, listenWord, say, msg);
+    });
+    cancelBtn.addEventListener('click', () => { box.hidden = true; box.innerHTML = ''; });
+    saveBtn.addEventListener('click', () => comPronSaveInline(row, box, origKey, keyIn.value, valIn.value, msg, saveBtn));
+    const onEnter = (e) => { if (e && e.key === 'Enter') { e.preventDefault(); saveBtn.click(); } };
+    keyIn.addEventListener('keydown', onEnter);
+    valIn.addEventListener('keydown', onEnter);
+    try { (origKey ? valIn : keyIn).focus(); } catch (_) {}
+  };
+
+  const comPronSaveInline = (row, box, origKey, rawKey, rawVal, msg, btn) => {
+    const newKey = String(rawKey || '').trim();
+    let newVal = String(rawVal || '').trim();
+    const err = (t) => { if (msg) { msg.className = 'com-pron-lmsg is-err'; msg.textContent = '❌ ' + t; } };
+    if (!newKey) return err('请填原文。');
+    if (newKey.length > 40 || newVal.length > 40) return err('原文/读作最多 40 字。');
+    if (newVal && newVal.length !== newKey.length) return err('同音替换需与原文等长（如 重八→崇八）。');
+    if (newKey === newVal) newVal = '';
+    const found = comPronFindItem(origKey);
+    if (!origKey || newKey !== origKey) {
+      const clash = comPronFindItem(newKey);
+      if (clash && (!found || clash.item !== found.item)) return err('词典里已有「' + newKey + '」这条读音。');
+    }
+    const ta = row.querySelector('.com-seg-text');
+    const ptext = ((ta && ta.value) || '').trim();
+    if (found) {
+      if (newKey !== origKey) _comPronItems.splice(found.idx, 1);
+      found.item.key = newKey;
+      found.item.value = newVal || newKey;
+      found.item.enabled = !!newVal && newVal !== newKey;
+      found.item.quote = ptext.slice(0, 200);
+    } else {
+      _comPronItems.unshift({
+        key: newKey, value: newVal || newKey, enabled: !!newVal, source: 'manual',
+        quote: ptext.slice(0, 200), reason: '',
+      });
+    }
+    if (msg) { msg.className = 'com-pron-lmsg'; msg.textContent = '保存中…'; }
+    if (btn) btn.disabled = true;
+    const items = _comPronItems.filter((x) => (x.key || '').trim()).map((x) => ({
+      key: x.key.trim(), value: (x.value || x.key).trim(), enabled: !!x.enabled,
+      quote: (x.quote || '').trim(), reason: (x.reason || '').trim(),
+    }));
+    return _comPronPost('/api/story/pron/save', { items }).then((res) => {
+      if (btn) btn.disabled = false;
+      if (res.ok && res.data && res.data.ok) {
+        Object.keys(_comPronCache).forEach((k) => delete _comPronCache[k]);
+        if (msg) msg.textContent = '✅ 已保存，下次出片生效';
+        box.hidden = true;
+        box.innerHTML = '';
+        comPronRefreshAll();
+      } else {
+        err('保存失败：' + ((res.data && (res.data.detail || res.data.error)) || '未知错误'));
+      }
+    }).catch((e) => {
+      if (btn) btn.disabled = false;
+      err('保存失败：' + ((e && e.message) || e));
+    });
+  };
+
+  /** 给一张解说卡片挂读音条（正文 textarea 之后）。广告段不挂。 */
+  const comPronAttachStrip = (row, ta) => {
+    if (!row || !ta) return;
+    const strip = document.createElement('div');
+    strip.className = 'com-pron-strip';
+    const listenBtn = document.createElement('button');
+    listenBtn.type = 'button';
+    listenBtn.className = 'com-pron-listen';
+    listenBtn.textContent = '▶ 试听这句';
+    listenBtn.title = '用当前音色 TTS 试听这句（按已保存/正在修改的读音映射替换后朗读）';
+    listenBtn.setAttribute('data-page-node-id', 'comPronListen');
+    const lmsg = document.createElement('span');
+    lmsg.className = 'com-pron-lmsg';
+    listenBtn.addEventListener('click', () => comPronPreview(ta.value || '', listenBtn, null, lmsg));
+    const chips = document.createElement('span');
+    chips.className = 'com-pron-chips';
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'com-pron-addinline';
+    addBtn.textContent = '＋读音';
+    addBtn.title = '给本句某个词添加/修改读音（只能换成同音字，字幕仍显示原文）';
+    addBtn.setAttribute('data-page-node-id', 'comPronAdd');
+    addBtn.addEventListener('click', () => {
+      let sel = '';
+      try {
+        const s = ta.selectionStart, e = ta.selectionEnd;
+        if (typeof s === 'number' && typeof e === 'number' && e > s) sel = (ta.value || '').slice(s, e).trim();
+      } catch (_) {}
+      if (sel.length > 12) sel = '';
+      comPronOpenEditor(row, null, sel);
+    });
+    strip.appendChild(listenBtn);
+    strip.appendChild(chips);
+    strip.appendChild(addBtn);
+    strip.appendChild(lmsg);
+    const editBox = document.createElement('div');
+    editBox.className = 'com-pron-edit';
+    editBox.hidden = true;
+    ta.insertAdjacentElement('afterend', strip);
+    strip.insertAdjacentElement('afterend', editBox);
+    comPronFillRow(row);
+  };
+
   /** 生成一张审核卡片（普通解说段 / 广告口播段共用）。
    *  idx = 该段在 script.json segments 里的**原始索引**（保存时按它对号回填，见 saveScript）；
    *        尚未落盘的新广告段传 -1。
@@ -13391,6 +13765,8 @@ el.dwVidPlayer.hidden = true;
       <button type="button" class="com-seg-del" title="删除这一段（点「保存修改」后生效，渲染时不再出现）" data-page-node-id="comSegDelNormalBtn">🗑</button>
     </div>
     <textarea class="adv-input com-seg-text" data-idx="${idx}" data-dur="${dur.toFixed(2)}" data-start="${Math.max(0, Number(seg.start) || 0).toFixed(2)}" data-end="${Math.max(0, Number(seg.end) || 0).toFixed(2)}" rows="3">${escHtml(seg.narration || '')}</textarea>`;
+    // 读音校对条（仅普通解说段；广告段上面已 return）。词典异步加载，加载完再统一填 chips。
+    try { comPronAttachStrip(row, row.querySelector('.com-seg-text')); } catch (_e) { /* 读音条失败不影响审核面板 */ }
     return row;
   };
 
@@ -13624,6 +14000,10 @@ el.dwVidPlayer.hidden = true;
         const row = t.closest('.com-seg-row');
         if (row && row._adDraft) row._adDraft.narration = t.value;
         refreshSegCount(t);
+        // 文案改了 → 本段命中的读音词条可能变了（防抖，词典已在内存，零请求）
+        if (row) {
+          try { clearTimeout(row._comPronTimer); row._comPronTimer = setTimeout(() => comPronFillRow(row), 400); } catch (_e) {}
+        }
       };
       // 广告段改时间：失焦 / 回车才提交（change 冒泡到这里）
       el.comScriptSegments.onchange = (ev) => {
@@ -13671,6 +14051,8 @@ el.dwVidPlayer.hidden = true;
       const _calibBtn = $('comSegCalib');
       if (_calibBtn) _calibBtn.onclick = () => comAutoCalibrate();
       refreshAllSegCounts();
+      // 读音词典：脚本载入后静默读一次，更新各段命中的读音词条 chips（卡片默认折叠，不打扰）。
+      try { comPronEnsureLoaded(); } catch (_e) { /* 读音词典失败不影响审核面板 */ }
 
       el.comScriptStatus.hidden = true;
       el.comScriptSave.disabled = false;
