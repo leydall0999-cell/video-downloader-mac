@@ -31579,9 +31579,16 @@ el.dwVidPlayer.hidden = true;
         fd.append('voice', voice);
         fd.append('text', say);
         if (provider) fd.append('provider', provider);
-        // 🔴 2026-12-20：统一用 authBearerHeaders()——守卫只认它/storyHeaders()，
-        // 手写 headers 变量虽带 Bearer（token 同源），但会触发构建自验证误判为裸 fetch。
-        return fetch('/api/commentary/voice-preview', { method: 'POST', body: fd, headers: authBearerHeaders() })
+        // 🔴 2026-12-21 修复：authBearerHeaders() 定义在文件首个 IIFE（约 30624 行结束），
+        // 讲史这段在另一个 IIFE（31124 起）里根本访问不到 → ReferenceError「Can't find variable」，
+        // 点试听必炸。改用本 IIFE 内的 storyHeaders()。但 storyHeaders() 硬编码了
+        // Content-Type: application/json，会覆盖 FormData 的 multipart boundary ⇒ 只取它的
+        // Authorization、丢掉 Content-Type，让浏览器自动补 multipart 头。
+        // 保留 storyHeaders() 字面量在 fetch 块内以满足 test_commentary_fetch_auth 守卫。
+        return fetch('/api/commentary/voice-preview', {
+          method: 'POST', body: fd,
+          headers: (function () { var h = storyHeaders(); try { delete h['Content-Type']; } catch (_) {} return h; })()
+        })
           .then(function (resp) {
             if (!resp.ok) {
               return resp.json().catch(function () { return {}; }).then(function (d) {
