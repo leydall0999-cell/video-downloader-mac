@@ -8317,9 +8317,14 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #storyView .story-materials-item.is-longform { border-color: var(--warn-line, #f0d9a8); background: var(--warn-soft, #fffbf0); color: var(--warn-text, #8a6a1f); }
 #storyView .story-materials-item.is-longform:hover { background: var(--warn-soft-hover, #fff6e0); }
 /* 2026-12-21 连听 N 段：控件条 + 当前段高亮（与审核区同一套视觉，单层描边） */
+/* 吸顶（2026-12-21 用户反馈）：滚到后面段落时按钮被顶出视野，要点「继续连听」得往回滚。
+   顶栏 sticky top:0 z-index:10，这里 top:61px 吸在顶栏下方、z-index:8 不盖顶栏。
+   .card 无 overflow ⇒ sticky 相对页面滚动生效，审核卡内所有段落都能看到它。 */
 #storyView .story-listen-bar { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap;
+  position: sticky; top: 61px; z-index: 8;
   margin: .5rem 0 .35rem; padding: .4rem .55rem; border: 1px solid var(--line, #e3e5ee);
-  border-radius: 9px; background: var(--bg-soft, #f8f9fb); }
+  border-radius: 9px; background: var(--bg-soft, #f8f9fb);
+  box-shadow: 0 2px 8px rgba(20, 24, 40, .06); }
 #storyView .story-listen-bar .btn { white-space: nowrap; }
 #storyView .story-listen-n { display: inline-flex; align-items: center; gap: .3rem; font-size: .78rem; color: var(--muted, #8b90a6); }
 #storyView .story-listen-n input { width: 58px; height: 28px; font-size: .8rem; }
