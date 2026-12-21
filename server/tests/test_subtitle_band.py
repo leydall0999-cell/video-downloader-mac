@@ -231,6 +231,40 @@ def test_per_frame_tracks_each_scene():
     assert abs(pf[0]["band_y_ratio"] - pf[1]["band_y_ratio"]) * h > 30, pf[:2]
 
 
+def test_bottom_anchor_drops_outlier_band():
+    """底边锚定门：一簇稳定字幕带里混入一个底边偏离 >4% 的亮块帧，应被剔除。
+
+    复刻 21 集现场：8 帧里 7 帧底边 ~0.89~0.93，1 帧台阶误报底边 0.96。
+    高度离群门抓不住它（它是矮带），只有底边锚定能剔。净化后仍留 ≥3 帧且过半 ⇒ 生效。
+    """
+    SB = subtitle_band
+    # 复刻 21 集现场（帧 11 台阶误报）：真字幕中心 ~0.877、底边 ~0.90；
+    # 误报帧中心 0.944（偏差 0.067 < 宽容差 0.081 ⇒ 通过位置投票）、
+    # 高度 0.030 < 中位高 0.041×1.5 ⇒ 通过高度门，唯独底边 0.959 偏离中位 0.90 达 0.059>0.04。
+    # 前置足够多的「中心略有波动」帧把 MAD 撑大 ⇒ tol 放宽，让误报帧通过位置投票。
+    bands = [
+        (0.86, 0.90), (0.86, 0.90), (0.86, 0.90),
+        (0.87, 0.91), (0.87, 0.91), (0.87, 0.91),
+        (0.85, 0.89), (0.92, 0.96),   # 末帧台阶误报
+    ]
+    stats = {}
+    keep, _, _, _ = SB._keep_by_position(bands, stats=stats)
+    assert stats.get("pre_anchor_count", 0) >= 4, "锚定门前应保留误报帧（位置投票/高度门放过）"
+    assert 7 not in keep, "底边偏离 >0.04 的亮块帧应被锚定门剔除"
+    assert len(keep) >= 3, "净化后仍应保留 ≥3 帧真字幕"
+    assert stats["pre_anchor_count"] > len(keep), "锚定门确实剔了帧"
+
+
+def test_bottom_anchor_keeps_legit_two_cluster():
+    """保护：合法双版式字幕（底边差 >4% 且接近各半）不该被锚定门整簇误杀。"""
+    SB = subtitle_band
+    # 4 帧底边 0.90、4 帧底边 0.96（两种合法版式各半）——底边偏离中位数 >0.03，
+    # 但剔除任一簇都会让剩余 <一半 ⇒ 锚定门应放行，保留全部 8 帧。
+    bands = [(0.86, 0.90)] * 4 + [(0.92, 0.96)] * 4
+    keep, _, _, _ = SB._keep_by_position(bands)
+    assert len(keep) == 8, "双版式各半时不该被锚定门误杀（保护：剩余须过半）"
+
+
 def test_mark_matches_pipeline():
     # 关键常量与管线同源：改任一处都要同步，否则预览与成片位置会漂移
     src = open(os.path.join(_SERVER_DIR, "subtitle_band.py"), encoding="utf-8").read()
@@ -249,6 +283,13 @@ def test_mark_matches_pipeline():
     assert "_POS_TOL_FLOOR = 0.06" in src, "帧间位置投票容差下限 0.06，供管线对照同步"
     assert "0.0125" in src, "游程平均宽上限 = 1.25% 画宽，供管线对照同步"
     assert "_keep_by_position" in src, "帧间位置投票必须显式成函数，管线那边同名同源"
+    # 🔴 2026-12-21 底边锚定门：App 与管线两侧必须同值同源（容差退化根治）
+    assert "_BOTTOM_ANCHOR_TOL = 0.04" in src, "底边锚定容差 0.04 必须显式写死，供管线对照同步"
+    _pipe = "/Users/suixindelang/WorkBuddy/问问题/commentary-pipeline/scripts/edit_ffmpeg.py"
+    if os.path.exists(_pipe):
+        psrc = open(_pipe, encoding="utf-8").read()
+        assert "_BOTTOM_ANCHOR_TOL = 0.04" in psrc, "管线侧底边锚定容差必须与 App 同值 0.04"
+        assert '"feather_version": 33' in psrc, "feather_version 必须递增到 33 作废旧缓存"
 
 
 def _mk_frame_with_block(w=480, h=270, block_top=None, text_top=None):
@@ -343,6 +384,8 @@ _TESTS = [
     test_per_frame_empty_when_not_found,
     test_per_frame_tracks_each_scene,
     test_band_rows_rejects_bottom_pollution,
+    test_bottom_anchor_drops_outlier_band,
+    test_bottom_anchor_keeps_legit_two_cluster,
 ]
 
 if __name__ == "__main__":

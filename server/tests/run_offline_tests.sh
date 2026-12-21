@@ -1515,6 +1515,7 @@ run_pytest_root test_resume_adoption.py
 run_pytest_root test_scan_and_int8_guards.py
 run_pytest_root test_story_filter_retry.py
 run_pytest_root test_story_life_flow.py
+run_pytest_root test_story_outline_chapter_guard.py
 run_pytest_root test_story_llm_fallback.py
 run_pytest_root test_story_polish_batch.py
 run_pytest_root test_story_series_flow.py

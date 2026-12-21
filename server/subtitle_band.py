@@ -480,13 +480,24 @@ _N_RUNS_STRONG = 12
 #   不会误伤已知的合法漂移。只有「一个主峰 + 个别散点」才真正动手。
 _POS_TOL_FLOOR = 0.06
 
+# 🔴 2026-12-21 底边锚定门（容差退化根治，与管线 edit_ffmpeg.py 同源同值）：
+#   硬字幕底边全片固定（ASS MarginV）；台灯罩/浅色台阶等亮块误报虽「矮带+位置偏」，
+#   但双峰分布时 3×MAD 容差自动放宽到 ~0.094，这些误报的中心偏差落在放宽后的容差内
+#   而侥幸存活、混进 p90 底边把带撑高（实测 21 集 8.96%→12.2%）。
+#   底边锚定是物理事实：帧底边偏离「中位底边」> 此值 ⇒ 判亮块误报剔除。
+#   保护：命中帧很少（<4）或剔除后会跌破门槛时不生效，避免误杀真字幕。
+_BOTTOM_ANCHOR_TOL = 0.04
+
 
 def _band_center(b) -> float:
     return (b[0] + b[1]) / 2.0
 
 
-def _keep_by_position(bands, floor_tol: float = _POS_TOL_FLOOR):
+def _keep_by_position(bands, floor_tol: float = _POS_TOL_FLOOR, stats: dict = None):
     """按帧间位置投票挑出「同一处」的命中帧，返回 (keep_indices, med, mad, tol)。
+
+    `stats`（可选）会写入 `pre_anchor_count` = 底边锚定门净化前的帧数，供调用方
+    做「命中门槛」判定时使用——锚定门是簇内净化，不该让一次成功的探测转成 found=False。
 
     🔴 2026-12-10：与管线 edit_ffmpeg.py 同源 —— 位置投票之外再加「高度离群」剔除。
     亮块误报中心仍在字幕附近，位置投票剔不掉，但带高 > 中位 1.5 倍 ⇒ 判误报剔除，
@@ -507,6 +518,23 @@ def _keep_by_position(bands, floor_tol: float = _POS_TOL_FLOOR):
             _keep2 = [i for i in keep if (bands[i][1] - bands[i][0]) <= _mh * 1.5]
             if 0 < len(_keep2) < len(keep):
                 keep = _keep2
+    # 🔴 2026-12-21 底边锚定门（与管线侧同规则）：硬字幕底边全片固定，
+    # 帧底边偏离中位底边 > _BOTTOM_ANCHOR_TOL 的判亮块误报剔除。这一步在高度离群
+    # 之后——「矮带+位置偏」的误报（台灯罩/浅色台阶）高度不超过中位 1.5 倍，前面
+    # 两道门都漏掉，只有底边锚定能抓住。保护：剔除后至少留 60% 命中帧才生效，
+    # 防止合法的双版式字幕（底边差 >4%）被整簇误杀。
+    if stats is not None:
+        stats["pre_anchor_count"] = len(keep)
+    if len(keep) >= 4:
+        _m_bot = _median([bands[i][1] for i in keep])
+        _keep3 = [i for i in keep if abs(bands[i][1] - _m_bot) <= _BOTTOM_ANCHOR_TOL]
+        # 保护：净化后至少留 3 帧、且不低于原簇的一半（防止把「底边本就分两簇」的
+        # 合法双版式字幕整簇误杀）。注意这里刻意**不做**全局 30% 门槛判断——
+        # 位置投票+高度离群已确认这是可信字幕簇，锚定门只是去掉簇内个别底边离群点，
+        # 若因此把帧数剔到跌破调用方门槛、触发 found=False，反而比「带略高」更糟。
+        # 调用方改用 pre_anchor_count 判门槛，见 detect_band_ratio。
+        if len(_keep3) >= 3 and len(_keep3) * 2 >= len(keep) and len(_keep3) < len(keep):
+            keep = _keep3
     return keep, med, mad, tol
 
 
@@ -616,7 +644,11 @@ def detect_band_ratio(images) -> dict:
     # 动因：单帧判据再严，也总有某个镜头（大片高光/片头片尾字幕墙）能凑出一段
     # 「像文字」的带；而真字幕在**全片**的位置稳定，误报位置随机 —— 用帧间一致性
     # 把它们分开，比继续给单帧加判据更可靠（单帧判据越加越容易误杀真字幕）。
-    keep, _pmed, _pmad, _ptol = _keep_by_position(bands)
+    _kp_stats = {}
+    keep, _pmed, _pmad, _ptol = _keep_by_position(bands, stats=_kp_stats)
+    # 🔴 2026-12-21：命中门槛用「底边锚定门净化前」的帧数判定。锚定门是簇内去离群点，
+    # 净化后 count 略降不该让一次成功的探测转成 found=False（退回默认带比带略高更糟）。
+    _gate_count = _kp_stats.get("pre_anchor_count", len(keep))
     if len(keep) < len(bands):
         dropped = [band_idx[i] for i in range(len(bands)) if i not in set(keep)]
         for k in dropped:
@@ -625,10 +657,11 @@ def detect_band_ratio(images) -> dict:
         cols_list = [cols_list[i] for i in keep]
         print(f"[探测] 帧间位置投票剔除 {len(dropped)} 帧离群带"
               f"（中位中心 {_pmed:.3f}，容差 {_ptol:.3f}）：帧 {dropped}")
-    if len(bands) < max(2, -(-total * 3 // 10)):
+    if _gate_count < max(2, -(-total * 3 // 10)):
         # 剔除后剩下的帧连门槛都不到 ⇒ 这些「命中」不是同一个稳定元素
         # （典型：片头片尾的演职员表 + 各种亮块各说各话）。此时给位置＝赌博，
         # fail-open 让用户手动指定更安全（绝不因探测去糊一片画面）。
+        # 用 _gate_count（锚定门前）判定：锚定门净化掉的零星底边离群点不算证据不足。
         return {"found": False, "band_y_ratio": 0.0, "band_h_ratio": 0.0,
                 "band_x_ratio": 0.0, "band_w_ratio": 0.0,
                 "hits": len(bands), "total": total, "per_frame": [],

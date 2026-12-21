@@ -474,14 +474,24 @@ def _is_filter_error(code, body: str) -> bool:
             or "敏感内容" in body or "不安全" in body)
 
 
-def _chat(prompt: str, max_tokens: int = 3000, temperature: float = 0.7, timeout: int = 240):
+def _chat(prompt: str, max_tokens: int = 3000, temperature: float = 0.7, timeout: int = 240,
+          profile_start: int = 0):
     """单次对话调用。返回 (正文, usage)。
 
     内容安全拦截（HTTP 400 / code 1301）自动重试 2 次：逐次降温度 + 追加中性措辞要求。
     2026-12-14 实测：智谱 GLM 偶发把讲史章节判为敏感（role=assistant，输出侧拦截），
     同一提示重试即过；不重试则整本 24 章因一章失败全部作废。
+
+    🔴 2026-12-21 `profile_start`：从主备链第 N 家开始尝试（0=主位，1=首选备用）。
+    仅用于「大纲章数不足」的内容层回落——那种情况主模型 HTTP 是成功的（finish=stop），
+    _chat 现有的「HTTP 失败才切备用」不会触发，需由调用方显式指定从备用重来。
+    默认 0 ⇒ 既有调用/测试行为完全不变。
     """
     profiles = _apply_daily_cap(_llm_profiles())
+    if profile_start and profile_start > 0:
+        profiles = profiles[profile_start:]
+        if not profiles:
+            raise app.HTTPException(status_code=502, detail="大纲章数不足且没有可用的备用模型")
     last_err = None
     data = None
     for pi, prof in enumerate(profiles):
@@ -3296,6 +3306,21 @@ def _section_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, all_t
     ) % (name, ep_no, ep_title, ep_summary, order, k, total, sec.get("title", ""), pts, tail, per_sec, style_block)
 
 
+def _outline_min_sections(want: int) -> int:
+    """大纲章数下限（章数守卫共用，便于离线单测）。
+
+    🔴 2026-12-21：目标 60% 为下限，给「模型略少给一两章」留余量；只拦腰斩到零头。
+    """
+    return max(2, int(max(1, int(want)) * 0.6))
+
+
+def _pick_better_outline(cur_secs, cand_secs):
+    """章数守卫重试后选「章数更多」的一版；候选无效/不更多则沿用当前版。纯函数便于单测。"""
+    cur = cur_secs if isinstance(cur_secs, list) else []
+    cand = cand_secs if isinstance(cand_secs, list) else []
+    return cand if len(cand) > len(cur) else cur
+
+
 def _sources_prompt(name: str, ep_title: str) -> str:
     return (
         "「%s」第《%s》集的解说稿刚写完。请列出该稿依据的主要史料 5-8 条，"
@@ -3356,6 +3381,42 @@ def _run_full(job_id: str) -> None:
                     "章节大纲解析失败（两次都失败，第一次%s）。模型原始输出开头：%s"
                     % (why, (out_raw2 or out_raw)[:160])
                 )
+        # 🔴 2026-12-21 章数守卫：主位深度推理模型（如 spark-x2.6）在「完整一生」大纲
+        # 只给 4~5 章就主动 stop（JSON 合法、token 够用，只是章数不够），旧代码只校验
+        # 「非空」⇒ 照单全收 ⇒ 24 章变 5 章/92 段，写到 25 岁就留钩子收尾。
+        # 对策：章数 < 目标 60% 判不足 → 加大预算重试一次 → 仍不足则从备用模型重来。
+        # 下限 0.6 是给「模型略少给一两章」留余量（豆包时代实测 24/25 章都算达标），
+        # 只拦「腰斩到零头」这种明确异常，不误伤正常波动。
+        _want_sec = max(1, int(job.get("sections") or 24))
+        _min_sec = _outline_min_sections(_want_sec)
+        _hard_hint = ("\n\n【硬性要求】必须输出恰好 %d 个章节（no=1..%d），"
+                      "覆盖人物完整一生，从出生到终老；禁止只写前几章就收尾。"
+                      % (_want_sec, _want_sec))
+        if len(secs) < _min_sec:
+            _log.warning("story 大纲章数不足：模型只给 %d 章（目标 %d，下限 %d），加大预算重试",
+                         len(secs), _want_sec, _min_sec)
+            job["current"] = "章节大纲章数不足（%d/%d），加大预算重试…" % (len(secs), _want_sec)
+            _cr_raw, _cr_usage = _chat(
+                out_prompt + _hard_hint, max_tokens=8000, temperature=0.3,
+            )
+            _cr_secs = (_extract_json(_cr_raw) or {}).get("sections") or []
+            secs = _pick_better_outline(secs, _cr_secs)
+            if len(secs) < _min_sec:
+                # 仍不足：主模型行为性少给章（HTTP 成功），切备用模型重来。
+                _log.warning("story 大纲章数仍不足（%d 章），切备用模型重试", len(secs))
+                job["current"] = "章节大纲章数不足，切备用模型重试…"
+                try:
+                    _cr_raw2, _cr_usage2 = _chat(
+                        out_prompt + _hard_hint, max_tokens=8000, temperature=0.3,
+                        profile_start=1,
+                    )
+                    _cr_secs2 = (_extract_json(_cr_raw2) or {}).get("sections") or []
+                    secs = _pick_better_outline(secs, _cr_secs2)
+                except Exception as _fb_exc:  # noqa: BLE001 —— 备用失败不阻断，用已拿到的最好版本
+                    _log.warning("story 大纲备用模型重试失败（忽略，沿用现有章数）：%s", str(_fb_exc)[:160])
+            if len(secs) < _min_sec:
+                _log.warning("story 大纲章数守卫：两轮重试后仍只有 %d 章（下限 %d），"
+                             "按现状继续（避免整本作废）", len(secs), _min_sec)
         secs = sorted(secs, key=lambda s: int(s.get("no") or 0))
         job["total"] = len(secs)
         job["section_titles"] = [s.get("title", "") for s in secs]
