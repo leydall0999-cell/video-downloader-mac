@@ -32078,6 +32078,19 @@ el.dwVidPlayer.hidden = true;
         }).then(storyPronBlobToDataUrl).then(function (du) { _storyPronCache[key] = du; return du; });
       });
     }
+    // 预加载下一段音频：生成后写进同一缓存，轮到它播放时命中缓存秒出。
+    // 连听与单段试听共用；失败静默吞掉，绝不影响正在播的那段。
+    function _storyPrefetchAt(i) {
+      try {
+        var rows = parasBox.querySelectorAll('.story-para-row');
+        var row = rows[i];
+        if (!row) return;
+        var ed = row.querySelector('.story-para-text');
+        var text = ed ? (ed.textContent || '').trim() : '';
+        if (!text) return;
+        _storyListenTts(text).catch(function () {});
+      } catch (_) {}
+    }
     // 播一段并等它真正结束（ended 为准，error / 90s 兜底防 WKWebView 卡死）
     function _storyListenPlay(dataUrl) {
       return new Promise(function (resolve) {
@@ -32136,6 +32149,8 @@ el.dwVidPlayer.hidden = true;
         if (!text) { _storyListen.idx++; step(); return; }
         _storyListenHighlight(i);
         _storyListenSetStatus('♪ 连听中：第 ' + (i + 1) + '/' + rows.length + ' 段 · 本批 ' + (i - _storyListen.batchStart + 1) + '/' + n);
+        // 预加载下一段：边播边把下一段 TTS 生成好，段间不卡顿
+        if (i + 1 < rows.length) _storyPrefetchAt(i + 1);
         _storyListenTts(text).then(function (du) {
           if (!_storyListen.on || token !== _storyListen.token) return;
           if (!du) { _storyListen.idx++; step(); return; }
@@ -33757,6 +33772,13 @@ el.dwVidPlayer.hidden = true;
       lmsg.className = 'story-pron-lmsg';
       listenBtn.addEventListener('click', function () {
         storyPronPreview(ed.textContent || '', listenBtn, null, lmsg);
+        // 预加载下一段（2026-12-21 用户要求）：单段试听也提前把下一段 TTS 生成好，
+        // 写进同一缓存，连听/下一段试听命中即播，段间不卡顿。失败静默。
+        try {
+          var _rowsNow = parasBox.querySelectorAll('.story-para-row');
+          var _myIdx = Array.prototype.indexOf.call(_rowsNow, row);
+          if (_myIdx >= 0 && _myIdx + 1 < _rowsNow.length) _storyPrefetchAt(_myIdx + 1);
+        } catch (_) {}
       });
       var chips = document.createElement('span');
       chips.className = 'story-pron-chips';
