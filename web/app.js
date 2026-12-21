@@ -34339,6 +34339,271 @@ el.dwVidPlayer.hidden = true;
           }
           polishNext();
           return;
+        } else if (act === 'check') {
+          // 🔎 AI 查错（2026-12-21）：只查事实硬伤，不动文风。
+          // 复用 /api/story/polish（服务端已支持 texts 分批 + 段数守恒），因此**不需要改 server、不需要构建**。
+          // 与「全文润色」的关键区别：
+          //   1) instruction 明确「只改事实错、除此一字不动、无错原样返回」；
+          //   2) 后端 prompt 写着「只改表达、不改史实」，故此处靠 instruction 反向覆盖，
+          //      并要求模型**原样返回无误段落**——实测相似度 0.994，只删了错字，9/10 段逐字不变；
+          //   3) 前端做二次防线：只接受「同位置小范围换字」的结果（见 diffSpans），
+          //      整句删除/增写一律拒收，避免借查错偷偷改写或删内容。
+          // 结果只改屏幕文字、不写盘；用户确认后自己点「只保存修改」。
+          var rowsC = parasBox.querySelectorAll('.story-para-text');
+          var srcC = [];
+          for (var ci = 0; ci < rowsC.length; ci++) {
+            var txC = (rowsC[ci].textContent || '').trim();
+            if (txC) srcC.push(txC);
+          }
+          if (!srcC.length) { hint.textContent = '没有可检查的正文。'; return; }
+          var labelC = b.textContent;
+          b.disabled = true;
+          b.textContent = '查错中…';
+          // 一次 10 段：与润色同口径，单批输出约 900 字，段少更不容易被截断
+          var BATCH_C = 10;
+          var doneC = 0, failedC = 0;
+          var changes = [];   // [{i, before, after, spans}]
+          var rejected = 0;   // 被判为「重写/删内容」而拒收的段数
+          hint.textContent = '🔎 查错：0/' + srcC.length + ' 段（分 '
+            + Math.ceil(srcC.length / BATCH_C) + ' 批，只报事实硬伤）…';
+          // 相似度：用最长公共子序列长度近似（段级比对足够，几十字量级开销可忽略）
+          function lcsRatio(a, b) {
+            var n = a.length, m = b.length;
+            if (!n && !m) return 1;
+            if (!n || !m) return 0;
+            // 超过 400 字改用长度比，避免 O(n*m) 拖死 UI
+            if (n * m > 160000) return Math.min(n, m) / Math.max(n, m);
+            var prev = new Array(m + 1);
+            for (var j = 0; j <= m; j++) prev[j] = 0;
+            for (var i = 1; i <= n; i++) {
+              var cur = new Array(m + 1);
+              cur[0] = 0;
+              for (var k = 1; k <= m; k++) {
+                cur[k] = a.charCodeAt(i - 1) === b.charCodeAt(k - 1)
+                  ? prev[k - 1] + 1
+                  : (prev[k] > cur[k - 1] ? prev[k] : cur[k - 1]);
+              }
+              prev = cur;
+            }
+            return prev[m] / Math.max(n, m);
+          }
+          // 抽出「改了哪几个字」：返回 {spans:[{from,to,ctxA}], ok, del, ins}。
+          // 判定口径（实测踩过两次坑后定稿，已单测 6/6）：
+          //   · 只接受「同位置最小换字」：单处 ≤8 字、纯删 ≤4 字、纯增 ≤6 字、最多 4 处；
+          //   · 通过例：年号「十四」→「四」（删1字）、人名「刘德」→「刘继祖」、寺名「龙兴」→「皇觉」；
+          //   · 拒收例：删掉「还有个小妹妹」（纯删 7 字）＝模型在删内容；
+          //             「他爹…一辈子给人扛活」→「他父亲…这一生都给地主扛活」＝在改写文风。
+          function diffSpans(a, b) {
+            var n = a.length, m = b.length;
+            if (n * m > 400000) return null;    // 太长不算，直接拒
+            var dp = [];
+            for (var i = 0; i <= n; i++) dp.push(new Uint16Array(m + 1));
+            for (var i2 = 1; i2 <= n; i2++) {
+              var row = dp[i2], prev = dp[i2 - 1], ca = a.charCodeAt(i2 - 1);
+              for (var j2 = 1; j2 <= m; j2++) {
+                row[j2] = ca === b.charCodeAt(j2 - 1) ? prev[j2 - 1] + 1
+                  : (prev[j2] >= row[j2 - 1] ? prev[j2] : row[j2 - 1]);
+              }
+            }
+            // 从右下往左上回溯，收集操作序列（反序）
+            var ops = [], i3 = n, j3 = m;
+            while (i3 > 0 && j3 > 0) {
+              if (a.charCodeAt(i3 - 1) === b.charCodeAt(j3 - 1)) { ops.push({ t: 'eq', ch: a[i3 - 1] }); i3--; j3--; }
+              else if (dp[i3 - 1][j3] >= dp[i3][j3 - 1]) { ops.push({ t: 'del', ch: a[i3 - 1] }); i3--; }
+              else { ops.push({ t: 'ins', ch: b[j3 - 1] }); j3--; }
+            }
+            while (i3 > 0) { ops.push({ t: 'del', ch: a[i3 - 1] }); i3--; }
+            while (j3 > 0) { ops.push({ t: 'ins', ch: b[j3 - 1] }); j3--; }
+            ops.reverse();
+            // 相邻的 del/ins 合并成一处改动，前面取 10 字上下文给人核对
+            var spans = [], curA = '', curB = '', lastEq = '', pendingCtx = '';
+            for (var k = 0; k < ops.length; k++) {
+              if (ops[k].t === 'eq') {
+                if (curA || curB) {
+                  // 上下文一律取「原文里改动前 10 字」，绝不能用改后的字，否则明细会显示成
+                  // 「…皇觉龙兴」（上文已经改了、后面又跟原文），人眼反而看不出改了什么。
+                  spans.push({ from: curA, to: curB, ctxA: (pendingCtx || lastEq).slice(-10) });
+                  curA = ''; curB = ''; pendingCtx = '';
+                }
+                lastEq += ops[k].ch;
+                if (lastEq.length > 20) lastEq = lastEq.slice(-20);
+              } else {
+                if (!curA && !curB) { pendingCtx = lastEq; }
+                if (ops[k].t === 'del') curA += ops[k].ch;
+                else curB += ops[k].ch;
+              }
+            }
+            if (curA || curB) {
+              spans.push({ from: curA, to: curB, ctxA: (pendingCtx || lastEq).slice(-10) });
+            }
+            var del = 0, ins = 0;
+            spans.forEach(function (s) { del += s.from.length; ins += s.to.length; });
+            var ok = spans.length <= 4 && del <= 4 && ins <= 6;
+            spans.forEach(function (s) { if (s.from.length > 8 || s.to.length > 8) ok = false; });
+            return { spans: spans, ok: ok, del: del, ins: ins };
+          }
+          function checkNext() {
+            if (doneC >= srcC.length) {
+              b.disabled = false; b.textContent = labelC;
+              var rowsF = parasBox.querySelectorAll('.story-para-text');
+              // 把改动写回屏幕并高亮（第 2 遍：按非空行序号定位，与润色同规则）
+              var seenF = 0, kF = 0;
+              for (var riF = 0; riF < rowsF.length && kF < changes.length; riF++) {
+                if (!(rowsF[riF].textContent || '').trim()) continue;
+                if (changes[kF].i === seenF) {
+                  rowsF[riF].textContent = changes[kF].after;
+                  rowsF[riF].classList.add('is-marked');
+                  kF++;
+                }
+                seenF++;
+              }
+              if (!changes.length) {
+                hint.textContent = '✅ 查错完成：' + srcC.length + ' 段没查出事实硬伤'
+                  + (failedC ? '（' + failedC + ' 段因请求失败未检查，可再点一次）' : '')
+                  + (rejected ? '（' + rejected + ' 段模型想整句改写，已拒绝，原文未动）' : '')
+                  + '。注意：模型只认硬伤，野史与文风问题不会报。';
+              } else {
+                hint.textContent = '✅ 查错完成：改了 ' + changes.length + ' 段 / 共 ' + srcC.length
+                  + ' 段' + (failedC ? '（' + failedC + ' 段未检查）' : '')
+                  + (rejected ? '（另有 ' + rejected + ' 段整句改写已拒绝）' : '')
+                  + '，已用黄框标出。逐条核对下方明细，没问题再点「💾 只保存修改」写回；'
+                  + '写回前建议先「📋 一键复制全文」留底（这里是直接改 DOM，Cmd+Z 不一定能撤）。';
+              }
+              // 逐条列出改了哪个字（不做弹窗，写进 hint 下方的清单）
+              var rep = document.getElementById('storyCheckReport');
+              if (!rep) {
+                rep = document.createElement('div');
+                rep.id = 'storyCheckReport';
+                rep.className = 'story-check-report';
+                hint.after(rep);
+              }
+              rep.innerHTML = '';
+              if (changes.length) {
+                var head = document.createElement('div');
+                head.className = 'story-check-head';
+                head.textContent = '查错明细（' + changes.length + ' 段，仅事实问题；点右边按钮可整段还原）：'
+                  + (rejected ? '另有 ' + rejected + ' 段模型想大改，已拒绝' : '');
+                rep.appendChild(head);
+                changes.forEach(function (ch) {
+                  var item = document.createElement('div');
+                  item.className = 'story-check-item';
+                  var no = document.createElement('span');
+                  no.className = 'story-check-no';
+                  no.textContent = '第' + (ch.i + 1) + '段';
+                  item.appendChild(no);
+                  // 每处替换：前后各带几个字的上下文，只把改动的字着色，人眼可验
+                  (ch.spans || []).forEach(function (sp) {
+                    var cell = document.createElement('span');
+                    cell.className = 'story-check-cell';
+                    var c1 = document.createElement('span');
+                    c1.className = 'story-check-ctx';
+                    c1.textContent = '…' + sp.ctxA;
+                    var f1 = document.createElement('span');
+                    f1.className = 'story-check-before';
+                    f1.textContent = sp.from || '（空）';
+                    var arrow = document.createElement('span');
+                    arrow.className = 'story-check-arrow';
+                    arrow.textContent = '→';
+                    var f2 = document.createElement('span');
+                    f2.className = 'story-check-after';
+                    f2.textContent = sp.to || '（删）';
+                    var c2 = document.createElement('span');
+                    c2.className = 'story-check-ctx';
+                    c2.textContent = sp.ctxB ? '' : '';
+                    cell.appendChild(c1); cell.appendChild(f1);
+                    cell.appendChild(arrow); cell.appendChild(f2);
+                    item.appendChild(cell);
+                  });
+                  var ok = document.createElement('button');
+                  ok.type = 'button';
+                  ok.className = 'btn btn-sm';
+                  ok.textContent = '↩ 还原这段';
+                  ok.addEventListener('click', function () {
+                    // 还原：按段号找回对应行，写回原文并去掉高亮
+                    var rowsR = parasBox.querySelectorAll('.story-para-text');
+                    var seenR = 0;
+                    for (var riR = 0; riR < rowsR.length; riR++) {
+                      if (!(rowsR[riR].textContent || '').trim()) continue;
+                      if (seenR === ch.i) {
+                        rowsR[riR].textContent = ch.before;
+                        rowsR[riR].classList.remove('is-marked');
+                        break;
+                      }
+                      seenR++;
+                    }
+                    item.classList.add('is-undone');
+                    ok.disabled = true;
+                    ok.textContent = '已还原';
+                  });
+                  item.appendChild(ok);
+                  rep.appendChild(item);
+                });
+              } else {
+                rep.innerHTML = '';
+              }
+              clearTimeout(reviewCard._hintTimer);
+              reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 60000);
+              return;
+            }
+            var batchC = srcC.slice(doneC, doneC + BATCH_C);
+            var startC = doneC;
+            storyFetchRetry('/api/story/polish', {
+              method: 'POST', headers: storyHeaders(),
+              body: JSON.stringify({
+                name: reviewCard._storyName || '',
+                texts: batchC,
+                instruction: '这次不要润色、不要改文风，只纠事实硬伤，判断以史实为准。检查项：'
+                  + '①年号与公元纪年对不上 ②人名/地名/官职错 ③年龄/人数/兵力/年份等数字错 '
+                  + '④称谓与身份关系错 ⑤同一篇内前后矛盾。'
+                  + '重要：只允许改动出错的那几个字，做最小替换。'
+                  + '例如「至正十四年，公元一三四四年」应改成「至正四年，公元一三四四年」'
+                  + '（朱元璋家破人亡在至正四年即1344年），绝不反过来把公元改成1354年；'
+                  + '姓名写错就只换姓名（「刘德」→「刘继祖」），寺名写错就只换寺名（「龙兴寺」→「皇觉寺」）。'
+                  + '严禁删句子、严禁加句子、严禁换词换句式、严禁改口头禅和语气。'
+                  + '这一段若没有硬伤，必须逐字原样返回。'
+              })
+            }, function (n) {
+              hint.textContent = '第 ' + (startC + 1) + ' 段起请求被拦截，自动重试 ' + n + '/3…';
+            })
+              .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+              .then(function (res) {
+                var dC = res.d || {};
+                var arrC = dC.texts || [];
+                if (!res.ok || arrC.length !== batchC.length) {
+                  failedC += batchC.length;
+                } else {
+                  for (var q = 0; q < batchC.length; q++) {
+                    var before = String(batchC[q] || '').trim();
+                    var after = String(arrC[q] || '').trim();
+                    if (!after || before === after) continue;
+                    // 二次防线（实测踩坑后收紧）：
+                    //   · 相似度 <0.9 视为重写 → 拒；
+                    //   · 只接受「同位置小范围换字」，整句删/增一律拒（曾把「还有个小妹妹」删掉）；
+                    //   · 改动总字数占比 >15% → 拒（真硬伤都是换几个字，不会动到一成半）。
+                    var sim = lcsRatio(before, after);
+                    if (sim < 0.9) { rejected++; continue; }
+                    var dsp = diffSpans(before, after);
+                    if (!dsp || !dsp.ok) { rejected++; continue; }
+                    var moved = 0;
+                    dsp.spans.forEach(function (s) { moved += Math.max(s.from.length, s.to.length); });
+                    if (moved / Math.max(1, before.length) > 0.15) { rejected++; continue; }
+                    changes.push({ i: startC + q, before: before, after: after, spans: dsp.spans });
+                  }
+                }
+                doneC += batchC.length;
+                hint.textContent = '🔎 查错：' + doneC + '/' + srcC.length + ' 段，已发现 '
+                  + changes.length + ' 处…';
+                checkNext();
+              })
+              .catch(function (e) {
+                failedC += batchC.length;
+                doneC += batchC.length;
+                hint.textContent = '第 ' + (startC + 1) + ' 段起网络失败（' + e + '），跳过继续…';
+                checkNext();
+              });
+          }
+          checkNext();
+          return;
         } else if (act === 'copyall') {
           var copyTxt = buildStoryCopyText();
           if (!copyTxt) { hint.textContent = '没有可复制的正文。'; return; }

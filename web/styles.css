@@ -8290,6 +8290,25 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
   color: var(--text); outline: none; border-radius: 5px; padding: .1rem .3rem; }
 #storyView .story-para-text:focus { background: var(--brand-soft, rgba(79,70,229,.06)); box-shadow: inset 0 0 0 1px var(--brand, #4F46E5); }
 #storyView .story-para-text.is-marked { background: rgba(245,158,11,.10); box-shadow: inset 0 0 0 1px #f59e0b; }
+/* 2026-12-21 AI 查错明细：只列事实问题，逐条可还原。零遮挡、单层描边，与审核区同一套视觉。 */
+#storyView .story-check-report { margin: .35rem 0 .8rem; border: 1px solid var(--line, #e5e7eb);
+  border-radius: 8px; background: var(--bg-soft, #f8f9fb); padding: .55rem .7rem; }
+#storyView .story-check-report:empty { display: none; }
+#storyView .story-check-head { font-size: .82rem; font-weight: 600; color: var(--text); margin-bottom: .4rem; }
+#storyView .story-check-item { display: flex; gap: .45rem; align-items: baseline; flex-wrap: wrap;
+  padding: .34rem 0; border-top: 1px dashed var(--line, #e5e7eb); font-size: .8rem; line-height: 1.65; }
+#storyView .story-check-item:first-of-type { border-top: none; }
+#storyView .story-check-item.is-undone { opacity: .45; }
+#storyView .story-check-no { flex: 0 0 auto; font-weight: 600; color: #b45309; }
+/* 一处改动 = 「上文… 原字 → 新字」，只给改动的字上色，人眼即可验证是不是最小改动 */
+#storyView .story-check-cell { display: inline-flex; align-items: baseline; gap: .2rem;
+  flex: 1 1 auto; min-width: 0; background: rgba(255,255,255,.7); border: 1px solid var(--line, #e5e7eb);
+  border-radius: 6px; padding: .1rem .4rem; margin: .1rem .25rem .1rem 0; }
+#storyView .story-check-ctx { color: var(--text-mute, #8b90a6); font-size: .76rem;
+  max-width: 9em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#storyView .story-check-before { color: #b91c1c; text-decoration: line-through;
+  text-decoration-color: rgba(185,28,28,.5); font-weight: 600; }
+#storyView .story-check-after { color: #15803d; font-weight: 600; }
 #storyView .story-opt-btn { flex: 0 0 auto; min-height: 26px; height: 26px; padding: 0 .55rem;
   font-size: .76rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-soft, #eef0f4);
   color: var(--text-mute); cursor: pointer; }
