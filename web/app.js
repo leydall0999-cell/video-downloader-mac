@@ -32118,12 +32118,31 @@ el.dwVidPlayer.hidden = true;
         } catch (_) { finish(); }
       });
     }
+    // 就地「继续听」按钮：暂停时只在停下的那段显示，点它从那段续听（2026-12-21 用户要求）
+    function _storyListenClearResume() {
+      var rows = parasBox.querySelectorAll('.story-para-row');
+      for (var k = 0; k < rows.length; k++) {
+        var b = rows[k].querySelector('.story-listen-resume');
+        if (b) b.hidden = true;
+      }
+    }
+    function _storyListenShowResume(at) {
+      _storyListenClearResume();
+      var rows = parasBox.querySelectorAll('.story-para-row');
+      if (rows[at]) {
+        var b = rows[at].querySelector('.story-listen-resume');
+        if (b) b.hidden = false;
+      }
+      return at;
+    }
     function _storyListenPause(auto) {
       if (!_storyListen.on) return;
       _storyListen.on = false; _storyListen.paused = true; _storyListen.token++;
       if (_storyListenAudio) { try { _storyListenAudio.pause(); } catch (_) {} }
-      _storyListenSetStatus(auto ? '已暂停（检测到其他操作）· 点「继续连听」接着听' : '已暂停 · 点「继续连听」接着听');
+      _storyListen.resumeAt = _storyListen.idx;   // 停在正在听的那段
+      _storyListenSetStatus(auto ? '已暂停（检测到其他操作）· 点本段「▶ 从这里继续听」或顶部继续' : '已暂停 · 点本段「▶ 从这里继续听」或顶部继续');
       _storyListenSyncBtn();
+      _storyListenShowResume(_storyListen.resumeAt);
     }
     function _storyListenTick() {
       if (!_storyListen.on) return;
@@ -32138,8 +32157,11 @@ el.dwVidPlayer.hidden = true;
         if (_storyListen.idx >= end) {
           _storyListen.on = false; _storyListen.token++;
           var from = _storyListen.batchStart + 1, to = _storyListen.idx;
-          _storyListenSetStatus('⏸ 本批 ' + n + ' 段听完（第 ' + from + '–' + to + ' 段）· 点「继续连听」接着往下');
+          _storyListenSetStatus('⏸ 本批 ' + n + ' 段听完（第 ' + from + '–' + to + ' 段）· 点第 ' + to + ' 段的「▶ 从这里继续听」接着往下');
           _storyListenSyncBtn();
+          // 批末：显示在最后听完的那段（idx-1），点它从下一段接着听
+          _storyListen.resumeAt = Math.max(0, _storyListen.idx - 1);
+          _storyListenShowResume(_storyListen.resumeAt);
           return;
         }
         var i = _storyListen.idx;
@@ -32166,16 +32188,26 @@ el.dwVidPlayer.hidden = true;
       };
       step();
     }
-    if (listenGo) listenGo.addEventListener('click', function () {
-      if (_storyListen.on) { _storyListenPause(false); return; }
-      if (!_storyListen.started) { _storyListen.idx = _storyListenCurrentIdx(); _storyListen.started = true; }
+    // 从指定段起启动/续听（顶部按钮与段内就地按钮共用）
+    function _storyListenStartAt(i) {
       var rows = parasBox.querySelectorAll('.story-para-row');
-      if (_storyListen.idx >= rows.length) _storyListen.idx = 0;
+      if (!rows.length) return;
+      _storyListen.idx = (i >= 0 && i < rows.length) ? i : 0;
+      _storyListen.started = true;
       _storyListen.batch = Math.max(1, Math.min(50, parseInt(listenN && listenN.value, 10) || 5));
       _storyListen.batchStart = _storyListen.idx;
       _storyListen.on = true; _storyListen.paused = false; _storyListen.token++;
+      _storyListenClearResume();
       _storyListenSyncBtn();
       _storyListenTick();
+    }
+    if (listenGo) listenGo.addEventListener('click', function () {
+      if (_storyListen.on) { _storyListenPause(false); return; }
+      // 有就地按钮记录的停下位置就接着它走；否则首次从当前可见段起
+      var at = (_storyListen.paused && _storyListen.resumeAt != null)
+        ? _storyListen.resumeAt
+        : (_storyListen.started ? _storyListen.idx : _storyListenCurrentIdx());
+      _storyListenStartAt(at);
     });
     if (listenN) listenN.addEventListener('change', function () {
       if (!_storyListen.on && !_storyListen.paused) {
@@ -33799,7 +33831,21 @@ el.dwVidPlayer.hidden = true;
         if (sel.length > 12) sel = '';
         storyPronOpenEditor(row, null, sel);
       });
+      // 连听暂停时在本段就地出现的「从这里继续听」按钮（2026-12-21 用户要求：
+      // 停在哪段就在哪段出现按钮，不用滚回顶部）。默认隐藏，只有连听停在本段时才显示。
+      var resumeBtn = document.createElement('button');
+      resumeBtn.type = 'button';
+      resumeBtn.className = 'story-listen-resume';
+      resumeBtn.textContent = '▶ 从这里继续听';
+      resumeBtn.title = '从这一段接着往下连听（停在哪段就点哪段）';
+      resumeBtn.hidden = true;
+      resumeBtn.addEventListener('click', function () {
+        var _rowsNow = parasBox.querySelectorAll('.story-para-row');
+        var _myIdx = Array.prototype.indexOf.call(_rowsNow, row);
+        if (typeof _storyListenStartAt === 'function') _storyListenStartAt(_myIdx >= 0 ? _myIdx : 0);
+      });
       strip.appendChild(listenBtn);
+      strip.appendChild(resumeBtn);
       strip.appendChild(chips);
       strip.appendChild(addBtn);
       strip.appendChild(lmsg);

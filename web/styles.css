@@ -8480,6 +8480,12 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #storyView .story-pron-more { font-size: .7rem; color: var(--muted, #8b90a6); }
 #storyView .story-pron-lmsg { font-size: .72rem; color: var(--brand, #4F46E5); line-height: 1.5; }
 #storyView .story-pron-lmsg.is-err { color: #dc2626; }
+/* 连听暂停时停在哪段就在哪段出现的「继续听」按钮（实心主色，一眼可见） */
+#storyView .story-listen-resume { border: 1px solid var(--brand, #4F46E5); background: var(--brand, #4F46E5);
+  color: #fff; font-size: .72rem; line-height: 1.5; padding: 2px 10px; border-radius: 999px;
+  cursor: pointer; white-space: nowrap; font-weight: 600; }
+#storyView .story-listen-resume:hover { filter: brightness(1.08); }
+#storyView .story-listen-resume[hidden] { display: none; }
 #storyView .story-pron-edit { margin-top: .35rem; padding: .4rem .5rem; border-radius: 8px;
   border: 1px dashed var(--brand, #4F46E5); background: var(--brand-soft, rgba(79,70,229,.05)); }
 #storyView .story-pron-edit-row { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
