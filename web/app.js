@@ -31472,9 +31472,25 @@ el.dwVidPlayer.hidden = true;
         }
         try { _storyPronAudio.pause(); } catch (_) {}
         _storyPronAudio.src = dataUrl;
-        var pr = _storyPronAudio.play();
-        if (pr && typeof pr.then === 'function') pr.then(function () { resolve(); }, function (e) { reject(e || new Error('播放失败')); });
-        else resolve();
+        var pr;
+        try { pr = _storyPronAudio.play(); } catch (e) { reject(e || new Error('播放失败')); return; }
+        // 🔴 2026-12-21：WKWebView 里 audio.play() 在脱离点击手势的异步链里可能
+        //   永远 pending（不 resolve 也不 reject），曾导致讲史段后试听按钮永久卡在
+        //   「⏳生成中…」。加 3s 超时兜底：音频 src 已就位，超时按成功处理让按钮
+        //   恢复，播不播得响由 msgEl 提示，绝不让它拖住 UI 状态。
+        var settled = false;
+        var timer = setTimeout(function () {
+          if (settled) return;
+          settled = true;
+          resolve(true);   // true = 超时兜底，调用方据此提示「可点音频手动听」
+        }, 3000);
+        if (pr && typeof pr.then === 'function') {
+          pr.then(function () {
+            if (settled) return; settled = true; clearTimeout(timer); resolve(false);
+          }, function (e) {
+            if (settled) return; settled = true; clearTimeout(timer); reject(e || new Error('播放失败'));
+          });
+        } else { clearTimeout(timer); settled = true; resolve(false); }
       });
     }
 
@@ -31495,7 +31511,21 @@ el.dwVidPlayer.hidden = true;
       var oldDisabled = btn ? !!btn.disabled : false;
       if (msgEl) { msgEl.textContent = ''; msgEl.className = 'story-pron-lmsg'; }
       if (btn) { btn.disabled = true; btn.textContent = '⏳生成中…'; }
-      var finish = function () { if (btn) { btn.disabled = oldDisabled; btn.textContent = oldLabel; } };
+      // 🔴 2026-12-21：终极保底 watchdog —— 无论 Promise 链在哪一环 pending，
+      //   10s 后强制恢复按钮（finish 幂等）。后端 TTS 超时 45s，这里只兜「前端卡住」，
+      //   真在生成的慢请求由各自 catch 在失败时恢复；watchdog 只防永不落定的 WKWebView 坑。
+      var _finished = false;
+      var finish = function () {
+        if (_finished) return;
+        _finished = true;
+        clearTimeout(_watchdog);
+        if (btn) { btn.disabled = oldDisabled; btn.textContent = oldLabel; }
+      };
+      var _watchdog = setTimeout(function () {
+        if (_finished) return;
+        if (msgEl) { msgEl.textContent = '⏱ 试听耗时较长，按钮已恢复；出声后再听一次即可'; }
+        finish();
+      }, 10000);
       return _pronEnsureLoaded().then(function () {
         var say = (spokenOverride != null && spokenOverride !== '') ? String(spokenOverride) : pronApplyText(raw);
         if (!say) { finish(); return; }
@@ -31530,8 +31560,12 @@ el.dwVidPlayer.hidden = true;
           'zh-CN-YunxiaNeural': '云夏·女', 'zh-CN-XiaoyiNeural': '晓伊·女'
         }[voice] || voice);
         var useDataUrl = function (du) {
-          return storyPronPlayDataUrl(du).then(function () {
-            if (msgEl) { msgEl.textContent = '♪ 已试听（' + _voiceTag + '）：' + shown; }
+          return storyPronPlayDataUrl(du).then(function (timedOut) {
+            if (msgEl) {
+              msgEl.textContent = timedOut
+                ? '♪ 音频已生成（' + _voiceTag + '）：' + shown + ' · 若没出声，点此行音频再听一次'
+                : '♪ 已试听（' + _voiceTag + '）：' + shown;
+            }
             finish();
           });
         };
@@ -31562,6 +31596,11 @@ el.dwVidPlayer.hidden = true;
             finish();
             if (msgEl) { msgEl.className = 'story-pron-lmsg is-err'; msgEl.textContent = '❌ 试听失败：' + ((e && e.message) || e); }
           });
+      }).catch(function (e) {
+        // 🔴 2026-12-21：外层兜底——_pronEnsureLoaded / 音色读取等前置环节抛错时
+        //   也必须恢复按钮（此前整条链无 catch，异常会永久停在「生成中…」）。
+        finish();
+        if (msgEl) { msgEl.className = 'story-pron-lmsg is-err'; msgEl.textContent = '❌ 试听失败：' + ((e && e.message) || e); }
       });
     }
 
