@@ -8309,6 +8309,13 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #storyView .story-check-before { color: #b91c1c; text-decoration: line-through;
   text-decoration-color: rgba(185,28,28,.5); font-weight: 600; }
 #storyView .story-check-after { color: #15803d; font-weight: 600; }
+/* 两轮复核：把「两轮一致」与「仅一轮报出」在视觉上分开，避免同样可信 */
+#storyView .story-check-tag { flex: 0 0 auto; font-size: .7rem; line-height: 1.5; padding: 0 .35rem;
+  border-radius: 4px; background: #fef3c7; color: #92400e; border: 1px solid #fde68a; }
+#storyView .story-check-tag.is-agree { background: #dcfce7; color: #166534; border-color: #bbf7d0; }
+#storyView .story-check-item.is-pending { background: rgba(245,158,11,.05); border-radius: 6px; }
+#storyView .story-check-item.is-pending .story-check-after { color: #a16207; }
+#storyView .story-check-item.is-applied { background: rgba(22,101,52,.06); border-radius: 6px; }
 #storyView .story-opt-btn { flex: 0 0 auto; min-height: 26px; height: 26px; padding: 0 .55rem;
   font-size: .76rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg-soft, #eef0f4);
   color: var(--text-mute); cursor: pointer; }

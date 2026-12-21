@@ -34362,7 +34362,8 @@ el.dwVidPlayer.hidden = true;
           // 一次 10 段：与润色同口径，单批输出约 900 字，段少更不容易被截断
           var BATCH_C = 10;
           var doneC = 0, failedC = 0;
-          var changes = [];   // [{i, before, after, spans}]
+          var changes = [];   // 两轮一致、已自动采用的 [{i, before, after, spans, confirm:'agree'}]
+          var pending = [];   // 只有第一轮报的 / 两轮改法不同 → 待用户拍板
           var rejected = 0;   // 被判为「重写/删内容」而拒收的段数
           hint.textContent = '🔎 查错：0/' + srcC.length + ' 段（分 '
             + Math.ceil(srcC.length / BATCH_C) + ' 批，只报事实硬伤）…';
@@ -34442,34 +34443,70 @@ el.dwVidPlayer.hidden = true;
             spans.forEach(function (s) { if (s.from.length > 8 || s.to.length > 8) ok = false; });
             return { spans: spans, ok: ok, del: del, ins: ins };
           }
+          // 统一的最小改动判定：返回 {i,before,after,spans} / 'reject' / null（=本段没改，视为无错）
+          // 两道模型（第一轮与复核轮）必须走同一套标准，否则"两轮一致"没有意义。
+          function acceptFix(beforeRaw, afterRaw, idx) {
+            var before = String(beforeRaw || '').trim();
+            var after = String(afterRaw || '').trim();
+            if (!after || before === after) return null;
+            // 三道闸门，diffSpans 是主防线（它已限死最多4处/单处≤8字/纯删≤4/纯增≤6）：
+            //   ① 相似度 0.7 兜底（短段落插入2字就会掉到0.82，故不能卡0.9，否则真人名纠正被误拒）；
+            //   ② diffSpans.ok = 最小改动判定；
+            //   ③ 改动占比 ≤15%。
+            if (lcsRatio(before, after) < 0.7) return 'reject';
+            var dsp = diffSpans(before, after);
+            if (!dsp || !dsp.ok) return 'reject';
+            var moved = 0;
+            dsp.spans.forEach(function (s) { moved += Math.max(s.from.length, s.to.length); });
+            if (moved / Math.max(1, before.length) > 0.15) return 'reject';
+            return { i: idx, before: before, after: after, spans: dsp.spans };
+          }
+          // 按"非空行序号"找行：审核区里有空行、有读音条，用 querySelectorAll 的绝对下标会错位，
+          // 必须按"第 N 个有字的正文"定位（与收集 srcC 时的口径完全一致）。
+          function rowByParaIndex(n) {
+            var rows = parasBox.querySelectorAll('.story-para-text');
+            var seen = 0;
+            for (var i = 0; i < rows.length; i++) {
+              if (!(rows[i].textContent || '').trim()) continue;
+              if (seen === n) return rows[i];
+              seen++;
+            }
+            return null;
+          }
+          function applyFixToRow(ch) {
+            var el = rowByParaIndex(ch.i);
+            if (!el) return false;
+            el.textContent = ch.after;
+            el.classList.add('is-marked');
+            return true;
+          }
+          function restoreRow(ch) {
+            var el = rowByParaIndex(ch.i);
+            if (!el) return false;
+            el.textContent = ch.before;
+            el.classList.remove('is-marked');
+            return true;
+          }
           function checkNext() {
             if (doneC >= srcC.length) {
               b.disabled = false; b.textContent = labelC;
-              var rowsF = parasBox.querySelectorAll('.story-para-text');
-              // 把改动写回屏幕并高亮（第 2 遍：按非空行序号定位，与润色同规则）
-              var seenF = 0, kF = 0;
-              for (var riF = 0; riF < rowsF.length && kF < changes.length; riF++) {
-                if (!(rowsF[riF].textContent || '').trim()) continue;
-                if (changes[kF].i === seenF) {
-                  rowsF[riF].textContent = changes[kF].after;
-                  rowsF[riF].classList.add('is-marked');
-                  kF++;
-                }
-                seenF++;
-              }
-              if (!changes.length) {
+              // 把「两轮一致」的改动写回屏幕并高亮。按段号精确落位（原先按数组顺序逐行
+              // 递增回填，一旦某批失败或行数不齐就会整篇串位）。
+              changes.forEach(function (ch) { applyFixToRow(ch); });
+              if (!changes.length && !pending.length) {
                 hint.textContent = '✅ 查错完成：' + srcC.length + ' 段没查出事实硬伤'
                   + (failedC ? '（' + failedC + ' 段因请求失败未检查，可再点一次）' : '')
                   + (rejected ? '（' + rejected + ' 段模型想整句改写，已拒绝，原文未动）' : '')
                   + '。注意：模型只认硬伤，野史与文风问题不会报。';
               } else {
-                hint.textContent = '✅ 查错完成：改了 ' + changes.length + ' 段 / 共 ' + srcC.length
-                  + ' 段' + (failedC ? '（' + failedC + ' 段未检查）' : '')
-                  + (rejected ? '（另有 ' + rejected + ' 段整句改写已拒绝）' : '')
-                  + '，已用黄框标出。逐条核对下方明细，没问题再点「💾 只保存修改」写回；'
-                  + '写回前建议先「📋 一键复制全文」留底（这里是直接改 DOM，Cmd+Z 不一定能撤）。';
+                hint.textContent = '✅ 查错完成（两轮复核）：'
+                  + (changes.length ? '已确认并改好 ' + changes.length + ' 处' : '没有两轮一致的硬伤')
+                  + (pending.length ? '；另有 ' + pending.length + ' 处只有一轮报出，正文未动，列在下方待你决定' : '')
+                  + (failedC ? '（' + failedC + ' 段未检查）' : '')
+                  + (rejected ? '（' + rejected + ' 段整句改写已拒绝）' : '')
+                  + '。逐条核对后再点「💾 只保存修改」写回；写回前建议先「📋 一键复制全文」留底。';
               }
-              // 逐条列出改了哪个字（不做弹窗，写进 hint 下方的清单）
+              // 只渲染两轮一致的 + 待确认的，两类分开标注，避免混在一起被当成同样可信
               var rep = document.getElementById('storyCheckReport');
               if (!rep) {
                 rep = document.createElement('div');
@@ -34478,19 +34515,35 @@ el.dwVidPlayer.hidden = true;
                 hint.after(rep);
               }
               rep.innerHTML = '';
-              if (changes.length) {
+              if (changes.length || pending.length) {
                 var head = document.createElement('div');
                 head.className = 'story-check-head';
-                head.textContent = '查错明细（' + changes.length + ' 段，仅事实问题；点右边按钮可整段还原）：'
-                  + (rejected ? '另有 ' + rejected + ' 段模型想大改，已拒绝' : '');
+                head.textContent = '查错明细：' + changes.length + ' 处两轮一致（已改）'
+                  + (pending.length ? ' · ' + pending.length + ' 处待确认（未改）' : '')
+                  + (rejected ? ' · ' + rejected + ' 段大改已拒绝' : '');
                 rep.appendChild(head);
-                changes.forEach(function (ch) {
+                var renderOne = function (ch, isPending) {
                   var item = document.createElement('div');
-                  item.className = 'story-check-item';
+                  item.className = 'story-check-item' + (isPending ? ' is-pending' : '');
                   var no = document.createElement('span');
                   no.className = 'story-check-no';
                   no.textContent = '第' + (ch.i + 1) + '段';
                   item.appendChild(no);
+                  // 待确认项打标签，把"只有一轮报出"和"两轮都报"在视觉上分开
+                  if (isPending) {
+                    var tag = document.createElement('span');
+                    tag.className = 'story-check-tag';
+                    tag.textContent = (ch.confirm === 'conflict') ? '两轮改法不同' : '仅一轮报出';
+                    tag.title = (ch.confirm === 'conflict')
+                      ? '两轮都认为这段有错，但改法不一样，请自行核对哪一处才对'
+                      : '第二轮独立复核没报出这里，凭据可能不足（例如臆断具体天数），建议人工确认';
+                    item.appendChild(tag);
+                  } else {
+                    var tag2 = document.createElement('span');
+                    tag2.className = 'story-check-tag is-agree';
+                    tag2.textContent = '两轮一致';
+                    item.appendChild(tag2);
+                  }
                   // 每处替换：前后各带几个字的上下文，只把改动的字着色，人眼可验
                   (ch.spans || []).forEach(function (sp) {
                     var cell = document.createElement('span');
@@ -34517,27 +34570,29 @@ el.dwVidPlayer.hidden = true;
                   var ok = document.createElement('button');
                   ok.type = 'button';
                   ok.className = 'btn btn-sm';
-                  ok.textContent = '↩ 还原这段';
-                  ok.addEventListener('click', function () {
-                    // 还原：按段号找回对应行，写回原文并去掉高亮
-                    var rowsR = parasBox.querySelectorAll('.story-para-text');
-                    var seenR = 0;
-                    for (var riR = 0; riR < rowsR.length; riR++) {
-                      if (!(rowsR[riR].textContent || '').trim()) continue;
-                      if (seenR === ch.i) {
-                        rowsR[riR].textContent = ch.before;
-                        rowsR[riR].classList.remove('is-marked');
-                        break;
-                      }
-                      seenR++;
-                    }
-                    item.classList.add('is-undone');
-                    ok.disabled = true;
-                    ok.textContent = '已还原';
-                  });
+                  if (isPending) {
+                    // 待确认项：正文还没改，按钮是"采用这条改动"
+                    ok.textContent = '✓ 采用这条';
+                    ok.addEventListener('click', function () {
+                      applyFixToRow(ch);
+                      item.classList.add('is-applied');
+                      ok.disabled = true;
+                      ok.textContent = '已采用';
+                    });
+                  } else {
+                    ok.textContent = '↩ 还原这段';
+                    ok.addEventListener('click', function () {
+                      restoreRow(ch);
+                      item.classList.add('is-undone');
+                      ok.disabled = true;
+                      ok.textContent = '已还原';
+                    });
+                  }
                   item.appendChild(ok);
                   rep.appendChild(item);
-                });
+                };
+                changes.forEach(function (ch) { renderOne(ch, false); });
+                pending.forEach(function (ch) { renderOne(ch, true); });
               } else {
                 rep.innerHTML = '';
               }
@@ -34571,29 +34626,86 @@ el.dwVidPlayer.hidden = true;
                 var arrC = dC.texts || [];
                 if (!res.ok || arrC.length !== batchC.length) {
                   failedC += batchC.length;
-                } else {
-                  for (var q = 0; q < batchC.length; q++) {
-                    var before = String(batchC[q] || '').trim();
-                    var after = String(arrC[q] || '').trim();
-                    if (!after || before === after) continue;
-                    // 二次防线（实测踩坑后收紧）：
-                    //   · 相似度 <0.9 视为重写 → 拒；
-                    //   · 只接受「同位置小范围换字」，整句删/增一律拒（曾把「还有个小妹妹」删掉）；
-                    //   · 改动总字数占比 >15% → 拒（真硬伤都是换几个字，不会动到一成半）。
-                    var sim = lcsRatio(before, after);
-                    if (sim < 0.9) { rejected++; continue; }
-                    var dsp = diffSpans(before, after);
-                    if (!dsp || !dsp.ok) { rejected++; continue; }
-                    var moved = 0;
-                    dsp.spans.forEach(function (s) { moved += Math.max(s.from.length, s.to.length); });
-                    if (moved / Math.max(1, before.length) > 0.15) { rejected++; continue; }
-                    changes.push({ i: startC + q, before: before, after: after, spans: dsp.spans });
-                  }
+                  doneC += batchC.length;
+                  checkNext();
+                  return;
                 }
-                doneC += batchC.length;
-                hint.textContent = '🔎 查错：' + doneC + '/' + srcC.length + ' 段，已发现 '
-                  + changes.length + ' 处…';
-                checkNext();
+                // ── 第一轮结果按同一套最小改动护栏过滤 ──
+                var r1 = [];
+                for (var q = 0; q < batchC.length; q++) {
+                  var acc = acceptFix(batchC[q], arrC[q], startC + q);
+                  if (acc === 'reject') rejected++;
+                  else if (acc) r1.push(acc);
+                }
+                if (!r1.length) {
+                  doneC += batchC.length;
+                  hint.textContent = '🔎 查错：' + doneC + '/' + srcC.length + ' 段，已确认 0 处…';
+                  checkNext();
+                  return;
+                }
+                // ── 第二轮：盲复核。只把「第一轮认为有问题的段」连原文再发一次，
+                //    绝不告诉模型第一轮改了什么、改成了什么 —— 否则它会顺着点头（顺从偏差）。
+                //    两轮各自独立判断，只有落到同一处才自动采用；只有第一轮报的进"待确认"。 ──
+                var verifyTexts = [];
+                r1.forEach(function (c) { verifyTexts.push(c.before); });
+                hint.textContent = '🔎 复核中：' + (startC + 1) + ' 段起 '
+                  + verifyTexts.length + ' 段再过一遍（第二遍独立判断）…';
+                storyFetchRetry('/api/story/polish', {
+                  method: 'POST', headers: storyHeaders(),
+                  body: JSON.stringify({
+                    name: reviewCard._storyName || '',
+                    texts: verifyTexts,
+                    // ⚠️ 与第一轮措辞不同但意图相同：不能再出现"上一轮"字样，
+                    //    也不给任何"已发现问题"的暗示，纯作为首次审校重判一遍。
+                    instruction: '只纠事实硬伤，以史实为准：①年号与公元纪年对不上 ②人名/地名/官职错 '
+                      + '③年龄/人数/兵力/年份等数字错 ④称谓与身份关系错 ⑤前后自相矛盾。'
+                      + '只改错的那几个字，最小替换；没有硬伤就逐字原样返回。'
+                      + '严禁改写句式、增删句子、调整语气与口头禅。'
+                  })
+                }, function (n) {
+                  hint.textContent = '复核请求被拦截，自动重试 ' + n + '/3…';
+                })
+                  .then(function (r2) { return r2.json().then(function (d) { return { ok: r2.ok, d: d }; }); })
+                  .then(function (res2) {
+                    var arr2 = (res2.d && res2.d.texts) || [];
+                    for (var w = 0; w < r1.length; w++) {
+                      var c1 = r1[w];
+                      var v2 = (res2.ok && arr2.length === verifyTexts.length) ? arr2[w] : null;
+                      var acc2 = v2 ? acceptFix(c1.before, v2, c1.i) : null;
+                      if (acc2 && acc2 === 'reject') { rejected++; continue; }
+                      // 两轮是否"撞到同一处"：比较改动块（原字→新字）是否一致
+                      var same = false;
+                      if (acc2 && acc2.spans.length === c1.spans.length) {
+                        same = c1.spans.every(function (s, si) {
+                          return s.from === acc2.spans[si].from && s.to === acc2.spans[si].to;
+                        });
+                      }
+                      if (same) {
+                        // 两轮一致 ⇒ 高置信，直接采用（仍可一键还原）
+                        c1.confirm = 'agree';
+                        changes.push(c1);
+                      } else if (acc2 && !same) {
+                        // 第二轮也认为有错但改法不同 ⇒ 两说，标出来让人定
+                        c1.confirm = 'conflict';
+                        c1.alt = acc2;
+                        pending.push(c1);
+                      } else {
+                        // 第二轮认为没错 ⇒ 凭据不足，不自动改（"四天→三天"这类臆断就死在这）
+                        c1.confirm = 'unconfirmed';
+                        pending.push(c1);
+                      }
+                    }
+                    doneC += batchC.length;
+                    hint.textContent = '🔎 查错：' + doneC + '/' + srcC.length + ' 段，已确认 '
+                      + changes.length + ' 处，待定 ' + pending.length + ' 处…';
+                    checkNext();
+                  })
+                  .catch(function () {
+                    // 复核失败：不擅自采用第一轮结果，整批转"待确认"
+                    r1.forEach(function (c1) { c1.confirm = 'unconfirmed'; pending.push(c1); });
+                    doneC += batchC.length;
+                    checkNext();
+                  });
               })
               .catch(function (e) {
                 failedC += batchC.length;
