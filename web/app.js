@@ -21768,9 +21768,9 @@ el.dwVidPlayer.hidden = true;
       if (_volCard && _volHome && _volHost) {
         const _volDst = isStory ? _volHost : _volHome;
         if (_volCard.parentElement !== _volDst) _volDst.appendChild(_volCard);
-        // 2026-12-20 用户：「配音角色调出来一直显示，不要选择完隐藏」——
-        // 讲史视图下默认展开这张卡，音色/语音克隆随时可见可改；解说视图保持原折叠状态。
-        if (isStory) _volCard.setAttribute('open', '');
+        // 2026-12-21 用户改口：「默认折起」——切到讲史时确保这张卡是收起的，
+        // 需要时点标题行展开即可（说明文字不必常驻占地方）。解说视图保持它自己的折叠状态。
+        if (isStory) _volCard.removeAttribute('open');
       }
       // 录制/全部音色两个弹窗原是 #commentaryView 的子节点：切到讲史后父容器 hidden 会让
       // showModal 的弹窗打不开 ⇒ 统一挂到 body（dialog 本就适合 body 级，样式是全局 class）。
@@ -31547,8 +31547,12 @@ el.dwVidPlayer.hidden = true;
     var renderPick = document.getElementById('storyRenderPick');
     var renderLimit = document.getElementById('storyRenderLimit');
     var renderGo = document.getElementById('storyRenderGo');
+    var openOutputsBtn = document.getElementById('storyOpenOutputs');
     var renderProgress = document.getElementById('storyRenderProgress');
     var renderResult = document.getElementById('storyRenderResult');
+    // 2026-12-21「成片快捷按钮」：渲染完成时把真实 output_path 的目录记到 localStorage，
+    // 之后随时点「📂 查看成片」直接打开讲史成片目录；没渲过则用 Mac 默认目录兜底。
+    var STORY_OUT_DIR_KEY = 'vdl_story_out_dir';
     var visionOnEl = document.getElementById('storyVisionOn');
     var visionIvEl = document.getElementById('storyVisionInterval');
     // 读懂画面（2026-12-13）：「准备结果」只有 ok 才把 use_vision 传给后端；
@@ -31571,6 +31575,9 @@ el.dwVidPlayer.hidden = true;
     var _visionTaskId = '';  // 预读任务 id：出片时凭它直接取「已配好的画面」，不用干等
     // 审完再分集（2026-12-14）：完整一生大稿审完后，用户自己决定切成几集。
     var splitPanel = document.getElementById('storySplitPanel');
+    var splitToggle = document.getElementById('storySplitToggle');
+    var splitTitle = document.getElementById('storySplitTitle');
+    var splitBody = document.getElementById('storySplitBody');
     var splitCount = document.getElementById('storySplitCount');
     var splitGo = document.getElementById('storySplitGo');
     var splitStatus = document.getElementById('storySplitStatus');
@@ -31993,6 +32000,182 @@ el.dwVidPlayer.hidden = true;
       });
     }
 
+    // ===== 2026-12-21 连听 N 段（纯前端热更，单段试听按钮一行不动）=====
+    // 一次点击从当前可见段起连续试听 N 段：读到哪段就高亮并自动滚到眼前；
+    // 任何页面其他操作自动暂停；批与批之间停住，再点「继续连听」接着往下。
+    // 音色/读音词典/TTS 缓存与单段试听完全一致，但用独立 Audio 元素，互不抢占。
+    var listenBar = document.getElementById('storyListenBar');
+    var listenGo = document.getElementById('storyListenGo');
+    var listenN = document.getElementById('storyListenN');
+    var listenStatus = document.getElementById('storyListenStatus');
+    var _storyListenAudio = null;
+    var _storyListen = { on:false, paused:false, started:false, idx:0, batchStart:0, batch:5, token:0 };
+
+    function _storyListenSyncBtn() {
+      if (!listenGo) return;
+      listenGo.textContent = _storyListen.on ? '⏸ 暂停连听' : (_storyListen.paused ? '▶ 继续连听' : '▶ 连听 5 段');
+    }
+    function _storyListenSetStatus(msg, isErr) {
+      if (!listenStatus) return;
+      listenStatus.textContent = msg || '';
+      listenStatus.className = 'story-listen-status' + (isErr ? ' is-err' : '');
+    }
+    function _storyListenHighlight(i) {
+      var rows = parasBox.querySelectorAll('.story-para-row');
+      for (var k = 0; k < rows.length; k++) {
+        if (k === i) rows[k].classList.add('is-listening');
+        else rows[k].classList.remove('is-listening');
+      }
+      if (rows[i]) { try { rows[i].scrollIntoView({ block:'center', behavior:'smooth' }); } catch (_) {} }
+    }
+    function _storyListenClearHighlight() {
+      var rows = parasBox.querySelectorAll('.story-para-row');
+      for (var k = 0; k < rows.length; k++) rows[k].classList.remove('is-listening');
+    }
+    function _storyListenCurrentIdx() {
+      var rows = parasBox.querySelectorAll('.story-para-row');
+      if (!rows.length) return 0;
+      var top = parasBox.getBoundingClientRect().top;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getBoundingClientRect().top >= top - 8) return i;
+      }
+      return 0;
+    }
+    function _storyListenVoice() {
+      var voice = 'zh-CN-XiaoxiaoNeural', provider = '';
+      try { if (typeof comVoiceForBackend === 'function') { var v = comVoiceForBackend(); if (v) voice = String(v); } } catch (_) {}
+      try { if (typeof comTtsProviderForBackend === 'function') { provider = String(comTtsProviderForBackend() || ''); } } catch (_) {}
+      try {
+        var vp = document.getElementById('comVoicePick');
+        var vv = vp ? String(vp.value || '') : '';
+        if (vv && /^zh-/.test(vv)) { voice = vv; if (provider === 'qwen3tts') provider = 'edge'; }
+      } catch (_) {}
+      if (provider === 'qwen3tts') { if (!voice) voice = 'zh-CN-XiaoxiaoNeural'; }
+      else if (!/^zh-/.test(voice)) voice = 'zh-CN-XiaoxiaoNeural';
+      return { voice:voice, provider:provider };
+    }
+    // 生成一段音频 dataUrl：与单段试听共用 _storyPronCache，避免重复扣 TTS
+    function _storyListenTts(text) {
+      return _pronEnsureLoaded().then(function () {
+        var say = pronApplyText(text);
+        if (!say) return '';
+        var vp = _storyListenVoice();
+        var key = vp.provider + '|' + vp.voice + '|' + say;
+        if (_storyPronCache[key]) return _storyPronCache[key];
+        var fd = new FormData();
+        fd.append('voice', vp.voice); fd.append('text', say);
+        if (vp.provider) fd.append('provider', vp.provider);
+        return fetch('/api/commentary/voice-preview', {
+          method: 'POST', body: fd,
+          headers: (function () { var h = storyHeaders(); try { delete h['Content-Type']; } catch (_) {} return h; })()
+        }).then(function (resp) {
+          if (!resp.ok) {
+            return resp.json().catch(function () { return {}; }).then(function (d) {
+              throw new Error((d && (d.detail || d.error)) || ('HTTP ' + resp.status));
+            });
+          }
+          return resp.blob();
+        }).then(storyPronBlobToDataUrl).then(function (du) { _storyPronCache[key] = du; return du; });
+      });
+    }
+    // 播一段并等它真正结束（ended 为准，error / 90s 兜底防 WKWebView 卡死）
+    function _storyListenPlay(dataUrl) {
+      return new Promise(function (resolve) {
+        if (!_storyListenAudio) {
+          _storyListenAudio = new Audio();
+          _storyListenAudio.preload = 'auto';
+          _storyListenAudio.setAttribute('playsinline', '');
+          _storyListenAudio.style.display = 'none';
+          document.body.appendChild(_storyListenAudio);
+        }
+        var done = false;
+        var finish = function () {
+          if (done) return; done = true;
+          clearTimeout(timer);
+          _storyListenAudio.onended = null; _storyListenAudio.onerror = null;
+          resolve();
+        };
+        var timer = setTimeout(finish, 90000);
+        _storyListenAudio.onended = finish;
+        _storyListenAudio.onerror = finish;
+        try {
+          _storyListenAudio.src = dataUrl;
+          var pr = _storyListenAudio.play();
+          if (pr && typeof pr.catch === 'function') pr.catch(function () { /* 等 ended / 兜底 */ });
+        } catch (_) { finish(); }
+      });
+    }
+    function _storyListenPause(auto) {
+      if (!_storyListen.on) return;
+      _storyListen.on = false; _storyListen.paused = true; _storyListen.token++;
+      if (_storyListenAudio) { try { _storyListenAudio.pause(); } catch (_) {} }
+      _storyListenSetStatus(auto ? '已暂停（检测到其他操作）· 点「继续连听」接着听' : '已暂停 · 点「继续连听」接着听');
+      _storyListenSyncBtn();
+    }
+    function _storyListenTick() {
+      if (!_storyListen.on) return;
+      var token = _storyListen.token;
+      var rows = parasBox.querySelectorAll('.story-para-row');
+      if (!rows.length) { _storyListen.on = false; _storyListenSetStatus('还没有文稿段，请先写稿', true); _storyListenSyncBtn(); return; }
+      if (_storyListen.idx >= rows.length) { _storyListen.idx = 0; _storyListen.batchStart = 0; }
+      var n = _storyListen.batch;
+      var end = Math.min(rows.length, _storyListen.idx + n);
+      var step = function () {
+        if (!_storyListen.on || token !== _storyListen.token) return;
+        if (_storyListen.idx >= end) {
+          _storyListen.on = false; _storyListen.token++;
+          var from = _storyListen.batchStart + 1, to = _storyListen.idx;
+          _storyListenSetStatus('⏸ 本批 ' + n + ' 段听完（第 ' + from + '–' + to + ' 段）· 点「继续连听」接着往下');
+          _storyListenSyncBtn();
+          return;
+        }
+        var i = _storyListen.idx;
+        var row = rows[i];
+        var ed = row.querySelector('.story-para-text');
+        var text = ed ? (ed.textContent || '').trim() : '';
+        if (!text) { _storyListen.idx++; step(); return; }
+        _storyListenHighlight(i);
+        _storyListenSetStatus('♪ 连听中：第 ' + (i + 1) + '/' + rows.length + ' 段 · 本批 ' + (i - _storyListen.batchStart + 1) + '/' + n);
+        _storyListenTts(text).then(function (du) {
+          if (!_storyListen.on || token !== _storyListen.token) return;
+          if (!du) { _storyListen.idx++; step(); return; }
+          return _storyListenPlay(du).then(function () {
+            if (!_storyListen.on || token !== _storyListen.token) return;
+            _storyListen.idx++; step();
+          });
+        }).catch(function (e) {
+          if (!_storyListen.on || token !== _storyListen.token) return;
+          _storyListenSetStatus('❌ 第 ' + (i + 1) + ' 段试听失败：' + ((e && e.message) || e), true);
+          _storyListen.idx++; step();
+        });
+      };
+      step();
+    }
+    if (listenGo) listenGo.addEventListener('click', function () {
+      if (_storyListen.on) { _storyListenPause(false); return; }
+      if (!_storyListen.started) { _storyListen.idx = _storyListenCurrentIdx(); _storyListen.started = true; }
+      var rows = parasBox.querySelectorAll('.story-para-row');
+      if (_storyListen.idx >= rows.length) _storyListen.idx = 0;
+      _storyListen.batch = Math.max(1, Math.min(50, parseInt(listenN && listenN.value, 10) || 5));
+      _storyListen.batchStart = _storyListen.idx;
+      _storyListen.on = true; _storyListen.paused = false; _storyListen.token++;
+      _storyListenSyncBtn();
+      _storyListenTick();
+    });
+    if (listenN) listenN.addEventListener('change', function () {
+      if (!_storyListen.on && !_storyListen.paused) {
+        var nv = Math.max(1, Math.min(50, parseInt(listenN.value, 10) || 5));
+        listenN.value = nv;
+        if (listenGo) listenGo.textContent = '▶ 连听 ' + nv + ' 段';
+      }
+    });
+    // 任何页面其他操作自动暂停（连听控件自身除外），符合「有操作会自动暂停」
+    document.addEventListener('pointerdown', function (e) {
+      if (!_storyListen.on) return;
+      if (listenBar && listenBar.contains(e.target)) return;
+      _storyListenPause(true);
+    }, true);
+
     function storyPronFindItem(key) {
       for (var i = 0; i < _pronItems.length; i++) {
         if ((_pronItems[i].key || '') === key) return { item: _pronItems[i], idx: i };
@@ -32184,6 +32367,15 @@ el.dwVidPlayer.hidden = true;
     // 这里记住当前在轮的 job，同一时间只留一个轮询定时器。
     var _renderPollTimer = null;
     var _renderPollJob = '';
+    // 讲史批量出片（2026-12-21）：勾选多集后一次点「开始出片」，串行渲染，一集完成自动接下一集。
+    // 与审核区当前集（reviewCard._storyEpisode）彻底隔离——推进只改 _batchIdx，不碰审核区，
+    // 避免批量过程中用户点「只保存修改」把正文写到错误的集。
+    var _batchEpisodes = [];   // 本批次要渲染的集号数组；空 = 单集模式（老行为）
+    var _batchIdx = 0;         // 当前渲染到第几集（0-based）
+    var _batchResults = [];    // [{ep, ok, msg}] 汇总
+    function _renderEpisode() {
+      return _batchEpisodes.length ? (_batchEpisodes[_batchIdx] || 1) : (reviewCard._storyEpisode || 1);
+    }
 
     function addStep(title, detail, state) {
       var row = document.createElement('div');
@@ -33012,11 +33204,43 @@ el.dwVidPlayer.hidden = true;
           if (j.status === 'completed' || j.status === 'error' || j.status === 'failed') {
             clearInterval(timer);
             _renderPollTimer = null; _renderPollJob = '';
+            var _doneEp = _renderEpisode();
+            var _okNow = j.status === 'completed';
+            // 成片快捷按钮：记下讲史成片目录（output/story），供「📂 查看成片」随时打开。
+            if (_okNow && j.output_path) {
+              try {
+                var _outDir = String(j.output_path).replace(/[\\\/][^\\\/]*$/, '');
+                if (_outDir && /[\\\/]story$/i.test(_outDir)) localStorage.setItem(STORY_OUT_DIR_KEY, _outDir);
+              } catch (e) { /* localStorage 隐私模式忽略 */ }
+            }
+            if (_batchEpisodes.length) {
+              // 批量模式：记下本集结果，还有下一集就自动接着做，不恢复按钮。
+              _batchResults.push({ ep: _doneEp, ok: _okNow, msg: _okNow ? (j.output_path || '') : (j.error || '失败') });
+              if (_batchIdx < _batchEpisodes.length - 1) {
+                _batchIdx++;
+                _visionPrepared = ''; _visionTaskId = '';   // 每集正文不同，画面 plan 必须重配
+                renderMsg('第 ' + _doneEp + ' 集' + (_okNow ? '完成' : '失败') + '（'
+                  + _batchResults.length + '/' + _batchEpisodes.length + '），自动接着做第 '
+                  + _batchEpisodes[_batchIdx] + ' 集…');
+                doRender();   // 重新走视觉预读 + 提交，渲染集由 _renderEpisode() 取
+                return;
+              }
+              // 全部完成：下面照常出结果，再把按钮文案改成「批量完成」。
+            }
             if (renderGo) { renderGo.disabled = false; renderGo.textContent = '开始出片'; }
             if (renderResult) {
               renderResult.hidden = false;
               renderResult.textContent = '';
-              if (j.status === 'completed') {
+              if (_batchEpisodes.length > 1) {
+                // 批量汇总：每集成/败一行，可点开各自文件位置。
+                _batchResults.forEach(function (r) {
+                  var line = document.createElement('div');
+                  line.textContent = (r.ok ? '✅ 第 ' : '❌ 第 ') + r.ep + ' 集：'
+                    + (r.ok ? (r.msg || '完成') : (r.msg || '失败'));
+                  renderResult.appendChild(line);
+                });
+                if (renderGo) renderGo.textContent = '批量完成 · 重新出片';
+              } else if (j.status === 'completed') {
                 var okT = document.createElement('span');
                 okT.textContent = '✅ 成片：' + (j.output_path || '（路径未知）');
                 renderResult.appendChild(okT);
@@ -33054,6 +33278,25 @@ el.dwVidPlayer.hidden = true;
 
     // 「开始出片」的选素材决策：能自动认出就直接用，实在没有才弹文件对话框。
     function startRender() {
+      // 批量出片（2026-12-21）：把「出第几集」勾选框里的集固化成批次队列。
+      // 勾了 2 集及以上 → 串行渲染，一集完成自动接着下一集；只勾 1 集 → 清空队列走老行为。
+      (function initBatch() {
+        var picked = [];
+        var picker = renderPanel && renderPanel.querySelector('.story-episode-picker');
+        if (picker) {
+          var cbs = picker.querySelectorAll('.story-ep-cb');
+          for (var i = 0; i < cbs.length; i++) {
+            if (cbs[i].checked) picked.push(parseInt(cbs[i].value, 10) || 1);
+          }
+        }
+        _batchEpisodes = picked.length > 1 ? picked : [];
+        _batchIdx = 0;
+        _batchResults = [];
+        if (_batchEpisodes.length) {
+          renderMsg('已勾选 ' + _batchEpisodes.length + ' 集，将连续出片：第 '
+            + _batchEpisodes.join('、') + ' 集。一集完成自动接着下一集。');
+        }
+      })();
       // 整部剧已选好：直接走（单条那套「只剩整集长片」的警告不适用）
       if (seriesVideos.length) {
         // 整部剧不读画面＝把这几十集从头顺序均分给旁白，内容必然对不上，
@@ -33299,7 +33542,7 @@ el.dwVidPlayer.hidden = true;
           interval: visionIntervalVal(),
           // 让后端直接从磁盘读这一集文稿来配画面（和出片读同一份，正文天然一致）
           name: reviewCard._storyName || '',
-          episode: reviewCard._storyEpisode || 1,
+          episode: _renderEpisode(),
           subject: reviewCard._storyName || '',
           limit: _lim,
           intro_sec: storyEdgeVal('storyIntroSec'),
@@ -33427,7 +33670,7 @@ el.dwVidPlayer.hidden = true;
         headers: storyHeaders(),
         body: JSON.stringify({
           name: reviewCard._storyName || '',
-          episode: reviewCard._storyEpisode || 1,
+          episode: _renderEpisode(),
           // 第一项就是题材基准：必须与预读/素材池顺序一致，plan 的 vidx 才不会错位。
           video: _vids[0] || renderVideo,
           videos: _vids,
@@ -33812,12 +34055,12 @@ el.dwVidPlayer.hidden = true;
           var curN = parseInt(splitCount.value || '3', 10);
           if (!(curN >= 1 && curN <= parseInt(splitCount.max, 10))) splitCount.value = splitCount.max;
         }
-        // 正文变了：旧的 draft_epN 已过期，要求重新按章节分集再出片
+        // 正文变了：旧的 draft_epN 已过期，要求重新保存分集再出片
         reviewCard._storyEpisodes = [];
         if (splitResult) { splitResult.hidden = true; splitResult.innerHTML = ''; }
-        if (splitStatus) splitStatus.textContent = '正文已更新，请重新点「按章节分集」';
+        if (splitStatus) splitStatus.textContent = '正文已更新，请重新点「保存分集」';
         var startEl = reviewCard.querySelector('[data-story-act="start"]');
-        if (startEl) { startEl.disabled = true; startEl.title = '正文已更新：请先重新点「按章节分集」'; }
+        if (startEl) { startEl.disabled = true; startEl.title = '正文已更新：请先重新点「保存分集」'; }
         if (renderPanel) {
           var epPick = renderPanel.querySelector('.story-episode-picker');
           if (epPick) epPick.parentNode.removeChild(epPick);
@@ -33980,7 +34223,7 @@ el.dwVidPlayer.hidden = true;
           var tip = document.createElement('div');
           tip.className = 'story-split-tip';
           tip.textContent = '各集已写入文稿目录。出片时在下方「出第几集」选择集数 → 点「定稿，开始做视频」。'
-            + '（若又改了字，再点一次「按章节分集」同步到各集）';
+            + '（若又改了字，再点一次「保存分集」同步到各集）';
           splitResult.appendChild(tip);
         }
         // 分完集放行出片；把集数选择器显示出来
@@ -33991,7 +34234,7 @@ el.dwVidPlayer.hidden = true;
       }).catch(function (e) {
         if (splitStatus) splitStatus.textContent = '❌ 分集失败：' + (e && e.message ? e.message : e);
       }).then(function () {
-        if (splitGo) { splitGo.disabled = false; splitGo.textContent = '✂️ 按章节分集'; }
+        if (splitGo) { splitGo.disabled = false; splitGo.textContent = '💾 保存分集'; }
       });
     }
 
@@ -34002,19 +34245,37 @@ el.dwVidPlayer.hidden = true;
       if (old) old.parentNode.removeChild(old);
       var wrap = document.createElement('div');
       wrap.className = 'story-render-row story-episode-picker';
+      var head = document.createElement('div');
+      head.className = 'story-ep-pick-head';
       var lab = document.createElement('label');
-      lab.textContent = '出第几集 ';
-      var sel = document.createElement('select');
-      sel.className = 'adv-input';
-      sel.id = 'storyEpisodePick';
+      lab.textContent = '出第几集 · 可勾选多集一次连续出片 ';
+      var allCb = document.createElement('input');
+      allCb.type = 'checkbox';
+      allCb.id = 'storyEpisodeAll';
+      allCb.checked = true;
+      var allLab = document.createElement('label');
+      allLab.className = 'story-ep-all';
+      allLab.appendChild(allCb);
+      allLab.appendChild(document.createTextNode(' 全选'));
+      head.appendChild(lab);
+      head.appendChild(allLab);
+      wrap.appendChild(head);
+      var list = document.createElement('div');
+      list.className = 'story-ep-pick-list';
       eps.forEach(function (ep) {
-        var opt = document.createElement('option');
-        opt.value = String(ep.episode);
-        opt.textContent = '第 ' + ep.episode + ' 集 · ' + ep.title + '（' + ep.paragraphs + ' 段）';
-        sel.appendChild(opt);
+        var row = document.createElement('label');
+        row.className = 'story-ep-pick-item';
+        var cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'story-ep-cb';
+        cb.value = String(ep.episode);
+        cb.checked = true;
+        row.appendChild(cb);
+        row.appendChild(document.createTextNode(
+          ' 第 ' + ep.episode + ' 集 · ' + ep.title + '（' + ep.paragraphs + ' 段）'));
+        list.appendChild(row);
       });
-      lab.appendChild(sel);
-      wrap.appendChild(lab);
+      wrap.appendChild(list);
       // 插到「出片段数」那一行之前
       var limitRow = document.getElementById('storyRenderLimit');
       if (limitRow && limitRow.closest('.story-render-row')) {
@@ -34022,10 +34283,26 @@ el.dwVidPlayer.hidden = true;
       } else {
         renderPanel.insertBefore(wrap, renderPanel.firstChild);
       }
-      sel.addEventListener('change', function () {
-        reviewCard._storyEpisode = parseInt(sel.value, 10) || 1;
+      function syncPick() {
+        var cbs = wrap.querySelectorAll('.story-ep-cb');
+        var picked = [];
+        for (var i = 0; i < cbs.length; i++) {
+          if (cbs[i].checked) picked.push(parseInt(cbs[i].value, 10) || 1);
+        }
+        allCb.checked = picked.length === cbs.length && cbs.length > 0;
+        // 审核区当前集仍跟着第一个勾选项，保证「保存修改」写回对的集；批量渲染另有队列。
+        reviewCard._storyEpisode = picked.length ? picked[0] : 1;
+      }
+      allCb.addEventListener('change', function () {
+        var cbs = wrap.querySelectorAll('.story-ep-cb');
+        for (var i = 0; i < cbs.length; i++) cbs[i].checked = allCb.checked;
+        syncPick();
+      });
+      wrap.addEventListener('change', function (e) {
+        if (e.target && e.target.classList.contains('story-ep-cb')) syncPick();
       });
       reviewCard._storyEpisode = 1;
+      syncPick();
     }
 
     function finishRun() {
@@ -34194,6 +34471,21 @@ el.dwVidPlayer.hidden = true;
     }
     startBtn.addEventListener('click', startDraft);
     if (splitGo) splitGo.addEventListener('click', runSplit);
+
+    // 分集面板折叠开关（2026-12-21 用户「也要可以收起」）：默认展开，
+    // 点标题或小三角整体收起/展开；只切显示，不动任何状态，重开后仍默认展开。
+    function toggleSplitFold() {
+      if (!splitPanel || !splitBody) return;
+      var collapsed = splitPanel.classList.toggle('collapsed');
+      // 箭头由 CSS ::after 依 .collapsed 切换（与「配音与音量」details 卡同一套语言），
+      // 这里只维护无障碍状态；不写 textContent，避免清掉标题/hint 子节点。
+      if (splitToggle) {
+        splitToggle.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+        splitToggle.title = collapsed ? '点击展开分集面板' : '点击收起分集面板';
+      }
+    }
+    // 只绑整行 head；标题/hint 是它的子节点，点它们会冒泡到 head，不重复触发。
+    if (splitToggle) splitToggle.addEventListener('click', toggleSplitFold);
 
     // 审核区三个动作
     if (reviewCard) {
@@ -34776,6 +35068,32 @@ el.dwVidPlayer.hidden = true;
           });
         });
       }
+    }
+
+    // 2026-12-21「📂 查看成片」：随时打开讲史成片目录，不用等这次渲染完。
+    if (openOutputsBtn) {
+      openOutputsBtn.addEventListener('click', function () {
+        var dir = '';
+        try { dir = localStorage.getItem(STORY_OUT_DIR_KEY) || ''; } catch (e) { /* ignore */ }
+        // 没渲过（localStorage 空）就用 Mac 桌面版的默认讲史成片目录兜底；
+        // Python 桥 reveal_path 内部 expanduser + 存在性检查，目录不存在会返回 ERROR。
+        if (!dir) dir = '~/Library/Application Support/VideoDownloader/commentary/output/story';
+        var api = window.VDL && window.VDL.desktop;
+        var fn = api && (typeof api.revealPath === 'function' ? api.revealPath
+                       : (typeof api.reveal_path === 'function' ? api.reveal_path : null));
+        if (fn) {
+          Promise.resolve(fn(dir)).then(function (r) {
+            if (String(r || '').indexOf('ERROR') === 0) {
+              // 默认目录可能还没建（从没出过片）→ 明确提示，别让用户以为是按钮坏了。
+              renderMsg('还没有讲史成片，先点「开始出片」出一次即可。');
+            }
+          }).catch(function (e) {
+            renderMsg('打开成片目录失败：' + e + '（路径：' + dir + '）');
+          });
+        } else {
+          renderMsg('查看成片只在桌面版可用。成片目录：' + dir);
+        }
+      });
     }
 
     // 页面加载后尝试恢复上次的完整本（静默，无稿则什么都不做）

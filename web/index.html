@@ -4131,7 +4131,7 @@
           <li>默认「完整一生」会分批写完整个人（约 400-700 段）；只想先看效果，选「快样 12 段」十几秒出样。</li>
           <li>生成中右侧步骤条会实时显示进度，写完自动落盘到 <code>~/WorkBuddy/创作/讲史/&lt;名字&gt;/</code>（未分集存 full.json）。</li>
           <li>在审核区直接改字，或点段落右侧「优化这段」写一句要求让 AI 精修。</li>
-          <li>审完在「④ 决定分集」填集数、点「按章节分集」，各集写入 draft_epN.json；再选「出第几集」点「定稿，开始做视频」出片。</li>
+          <li>审完在「④ 决定分集」填集数、点「保存分集」，各集写入 draft_epN.json；在「出第几集」<b>勾选一集或多集</b>（默认全选），点「定稿，开始做视频」——勾多集会自动一集接一集连续出片，做完这批再回来即可。</li>
           <li>出片素材可以是整部剧：点「📂 本地文件夹找」选剧集目录 → <b>选好就自动全用整部剧，无需再点按钮</b>，每一集都会读进去，再按每条旁白的内容挑对应画面（首次读画面+听台词约 20~30 分钟，读完永久缓存，下次秒过）。</li>
         </ol>
         <p class="howto-note">文稿只依据正史生成、末行标出处；出片复用视频解说引擎（配音 + 字幕 + 合成），素材只在本机读取、不上传。「全文润色」整篇分批改写、段数守恒，改完点「只保存修改」才写回文件。</p>
@@ -4162,13 +4162,18 @@
            音色下拉 + TTS语音克隆引擎 + 我的音色都在这张卡里，出片时同一份设置生效。 -->
       <div id="storyVoiceHost" class="story-voice-host"></div>
       <div class="story-split-panel" id="storySplitPanel" hidden>
-        <div class="story-split-head">④ 审完了？现在决定分集 <span class="story-split-hint">按章节边界切，不会把一段故事切两半</span></div>
-        <div class="story-split-row">
-          <label>切成几集 <input type="number" id="storySplitCount" class="adv-input" min="1" max="12" step="1" value="3" /></label>
-          <button type="button" class="btn btn-primary btn-sm" id="storySplitGo">✂️ 按章节分集</button>
-          <span class="story-split-status" id="storySplitStatus"></span>
+        <div class="story-split-head" id="storySplitToggle" aria-expanded="true" title="点击收起/展开分集面板">
+          <span class="story-split-title" id="storySplitTitle">④ 审完了？现在决定分集</span>
+          <span class="story-split-hint">按章节边界切，不会把一段故事切两半</span>
         </div>
-        <div class="story-split-result" id="storySplitResult" hidden></div>
+        <div class="story-split-body" id="storySplitBody">
+          <div class="story-split-row">
+            <label>切成几集 <input type="number" id="storySplitCount" class="adv-input" min="1" max="12" step="1" value="3" /></label>
+            <button type="button" class="btn btn-primary btn-sm" id="storySplitGo">💾 保存分集</button>
+            <span class="story-split-status" id="storySplitStatus"></span>
+          </div>
+          <div class="story-split-result" id="storySplitResult" hidden></div>
+        </div>
       </div>
       <!-- 2026-12-20：顶部汇总卡隐藏（每段后面已内嵌试听+改读音，功能不丢；DOM 保留避免 JS 空引用） -->
       <div class="story-pron" id="storyPron" hidden>
@@ -4228,9 +4233,16 @@
             <option value="8">细读 8 秒/帧</option>
           </select>
           <button type="button" class="btn btn-primary btn-sm" id="storyRenderGo">开始出片</button>
+          <button type="button" class="btn btn-sm" id="storyOpenOutputs" title="随时打开讲史成片所在的文件夹（output/story），不用等渲染完">📂 查看成片</button>
         </div>
         <div class="story-render-progress" id="storyRenderProgress"></div>
         <div class="story-render-result" id="storyRenderResult" hidden></div>
+      </div>
+      <!-- 2026-12-21 连听 N 段：一次点击连续试听，当前段高亮并自动滚到眼前，任何操作自动暂停，再点继续 -->
+      <div class="story-listen-bar" id="storyListenBar">
+        <button type="button" class="btn btn-sm" id="storyListenGo" title="从当前段起连续试听 N 段；读到哪段会高亮并自动滚到眼前，任何操作自动暂停，再点这里从停下的那段继续">▶ 连听 5 段</button>
+        <label class="story-listen-n">每次 <input type="number" id="storyListenN" class="adv-input" min="1" max="50" step="1" value="5" /> 段</label>
+        <span class="story-listen-status" id="storyListenStatus"></span>
       </div>
       <div class="story-paras" id="storyParas"></div>
     </div>
@@ -4241,7 +4253,7 @@
           <span>📥 把改好的全文整篇贴进来</span>
           <button type="button" class="story-import-x" id="storyImportClose" aria-label="关闭">✕</button>
         </div>
-        <div class="story-import-tip">整篇一次粘贴即可：<b>【第N章 标题】</b> 行当作章标题（保留它，段数可增可减），其余每一行是一段。App 会自动重排章节目录、写回文稿文件，并停在审核区等你重新「按章节分集」。</div>
+        <div class="story-import-tip">整篇一次粘贴即可：<b>【第N章 标题】</b> 行当作章标题（保留它，段数可增可减），其余每一行是一段。App 会自动重排章节目录、写回文稿文件，并停在审核区等你重新「保存分集」。</div>
         <textarea id="storyImportText" class="story-import-text" spellcheck="false" placeholder="在这里粘贴修改后的全文（Cmd+V）…&#10;&#10;【第1章 濠州钟离的贫苦农家子】&#10;第一段正文…&#10;第二段正文…"></textarea>
         <div class="story-import-foot">
           <span id="storyImportMsg" class="story-import-msg"></span>

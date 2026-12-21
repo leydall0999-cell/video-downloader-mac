@@ -4417,7 +4417,8 @@ details.com-vol-card > .com-vol-card-head::-webkit-details-marker { display: non
 details.com-feather-card > .com-feather-head::after,
 details.com-vol-card > .com-vol-card-head::after {
   content: "▸"; margin-left: auto; flex: none;
-  font-size: .78rem; color: var(--text-mute);
+  /* 2026-12-21 用户「icon太小了不注意看不出来」：.78rem→1rem。仍是行尾灰色三角，不写 line-height。 */
+  font-size: 1rem; color: var(--text-mute);
 }
 details[open].com-feather-card > .com-feather-head::after,
 details[open].com-vol-card > .com-vol-card-head::after { content: "▾"; }
@@ -8224,9 +8225,34 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 /* 审核区 */
 #storyView .story-meta { font-size: .76rem; font-weight: 400; color: var(--text-mute); margin-left: .5rem; }
 /* 审完再分集（2026-12-14） */
-#storyView .story-split-panel { border: 1px solid var(--brand, #4F46E5); border-radius: 10px; padding: .7rem .9rem; margin: .2rem 0 .8rem; background: var(--panel-soft, #fafbff); }
-#storyView .story-split-head { font-weight: 600; font-size: .92rem; color: var(--text); margin-bottom: .45rem; }
-#storyView .story-split-hint { font-weight: 400; font-size: .78rem; color: var(--muted, #8b90a6); margin-left: .4rem; }
+/* 与「配音与音量」卡同一套开合语言：760px 限宽 + accent 淡底 + 行尾灰色小三角。
+   2026-12-21 用户「箭头一个左一个右、长度一个长一个短要统一」——此前是行首蓝色按钮 +
+   撑满父容器，与上面 storyVoiceHost 里限宽 760px 的 details 卡不一致。 */
+#storyView .story-split-panel {
+  max-width: 760px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--accent) 18%, var(--line));
+  border-radius: var(--radius-sm);
+  margin: .55rem 0 .8rem;
+  overflow: hidden;
+}
+#storyView .story-split-head {
+  font-weight: 600; font-size: .88rem; color: var(--text);
+  padding: .42rem .58rem; display: flex; align-items: center; gap: .35rem; flex-wrap: wrap;
+  cursor: pointer; list-style: none; user-select: none;
+}
+/* 行尾三角，规则同 .com-vol-card-head::after：不写 line-height，保持卡高一致 */
+#storyView .story-split-head::after {
+  content: "▸"; margin-left: auto; flex: none; font-size: 1rem; color: var(--text-mute);
+}
+#storyView .story-split-panel:not(.collapsed) .story-split-head::after { content: "▾"; }
+#storyView .story-split-hint { font-weight: 400; font-size: .78rem; color: var(--muted, #8b90a6); margin-left: .2rem; }
+#storyView .story-split-title { user-select: none; }
+#storyView .story-split-panel:not(.collapsed) .story-split-body {
+  border-top: 1px solid color-mix(in srgb, var(--accent) 12%, var(--line));
+  padding: .5rem .6rem .6rem;
+}
+#storyView .story-split-panel.collapsed .story-split-body { display: none; }
 #storyView .story-split-row { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; font-size: .86rem; }
 #storyView .story-split-row input[type="number"] { width: 4.5rem; }
 #storyView .story-split-status { font-size: .82rem; color: var(--brand, #4F46E5); }
@@ -8242,6 +8268,16 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #storyView .story-render-label { color: var(--muted, #8b90a6); }
 #storyView .story-render-path { color: var(--text); word-break: break-all; max-width: 100%; }
 #storyView .story-render-row input[type="number"] { width: 5rem; }
+/* 讲史「出第几集」多选（2026-12-21）：一集完成自动接下一集。集数多时限高滚动。 */
+#storyView .story-episode-picker { display: block; }
+#storyView .story-ep-pick-head { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
+#storyView .story-ep-all { display: inline-flex; align-items: center; gap: .2rem; cursor: pointer; color: var(--brand, #4F46E5); }
+#storyView .story-ep-pick-list { display: flex; flex-direction: column; gap: .15rem; margin-top: .35rem;
+  max-height: 11rem; overflow-y: auto; padding-right: .3rem; }
+#storyView .story-ep-pick-item { display: flex; align-items: center; gap: .35rem; cursor: pointer;
+  padding: .12rem .2rem; border-radius: 5px; }
+#storyView .story-ep-pick-item:hover { background: var(--panel-soft, #fafbff); }
+#storyView .story-ep-pick-item input[type="checkbox"] { accent-color: var(--brand, #4F46E5); cursor: pointer; flex: 0 0 auto; }
 #storyView .story-render-progress { font-size: .82rem; color: var(--brand, #4F46E5); margin-top: .45rem; line-height: 1.6; min-height: 1.2rem; }
 #storyView .story-render-result { font-size: .84rem; margin-top: .35rem; word-break: break-all; }
 #storyView .story-materials { border-top: 1px dashed var(--line, #e3e5ee); margin-top: .5rem; padding-top: .5rem; display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; }
@@ -8280,7 +8316,19 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
    别和「✔ 画面」的干净空镜混在一起看。 */
 #storyView .story-materials-item.is-longform { border-color: var(--warn-line, #f0d9a8); background: var(--warn-soft, #fffbf0); color: var(--warn-text, #8a6a1f); }
 #storyView .story-materials-item.is-longform:hover { background: var(--warn-soft-hover, #fff6e0); }
+/* 2026-12-21 连听 N 段：控件条 + 当前段高亮（与审核区同一套视觉，单层描边） */
+#storyView .story-listen-bar { display: flex; align-items: center; gap: .55rem; flex-wrap: wrap;
+  margin: .5rem 0 .35rem; padding: .4rem .55rem; border: 1px solid var(--line, #e3e5ee);
+  border-radius: 9px; background: var(--bg-soft, #f8f9fb); }
+#storyView .story-listen-bar .btn { white-space: nowrap; }
+#storyView .story-listen-n { display: inline-flex; align-items: center; gap: .3rem; font-size: .78rem; color: var(--muted, #8b90a6); }
+#storyView .story-listen-n input { width: 58px; height: 28px; font-size: .8rem; }
+#storyView .story-listen-status { font-size: .76rem; color: var(--brand, #4F46E5); line-height: 1.5; }
+#storyView .story-listen-status.is-err { color: #dc2626; }
 #storyView .story-paras { display: flex; flex-direction: column; gap: .4rem; margin-top: .5rem; }
+#storyView .story-para-row.is-listening { border-color: var(--brand, #4F46E5);
+  background: var(--brand-soft, rgba(79,70,229,.06)); box-shadow: 0 0 0 1px var(--brand, #4F46E5); }
+#storyView .story-para-row.is-listening .story-para-idx { background: var(--brand, #4F46E5); color: #fff; }
 #storyView .story-para-row { display: flex; gap: .6rem; align-items: flex-start;
   border: 1px solid var(--line); border-radius: 9px; padding: .6rem .7rem; background: var(--bg-card, #fff); }
 #storyView .story-para-idx { flex: 0 0 22px; height: 22px; border-radius: 6px;
