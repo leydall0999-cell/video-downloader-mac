@@ -91,14 +91,12 @@ def test_placeholder_prevents_ai_readd_logic():
     assert added == [], "占位必须挡住 AI 复发"
 
 
-def test_pron_prompt_requires_context_judgement():
-    """定音 prompt 必须要求先读整句、结合语义判断，且每条附 q(原句)+r(理由)。"""
+def test_pron_prompt_is_cloud_only():
+    """2026-12-22：读音配方已上云，客户端不得内嵌旧提示词，只转发参数。"""
     s = _read("server/routers/story.py")
-    assert "逐句通读，结合上下文" in s, "定音必须先读语境，不能只看字形联想"
-    assert "朱五四" in s and "sì" in s, "prompt 里要有朱五四读 sì 的反例，防止再误判成 chóng"
-    assert 'q=它出现的那句原文' in s
-    assert 'r=一句话说明为什么这里读这个音' in s
-    assert '"v"' in s and '"q"' in s and '"r"' in s, "输出格式要含 v/q/r"
+    assert "逐句通读，结合上下文" not in s, "客户端仍内嵌读音配方"
+    assert "不能因为长得像「朱重四」就判成" not in s, "客户端仍内嵌读音反例"
+    assert "_story_cloud_prompt(\"_pron_prompt\"" in s, "读音配方未走云端"
 
 
 def test_merge_accepts_new_ctx_format_and_stores_it():

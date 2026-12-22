@@ -72,6 +72,9 @@ def test_b_every_model_call_has_cost_entry() -> None:
         ("server/routers/subtitles.py", {"subtitle_translate"}, True),
         # 去水印 LaMa / 扩散模型
         ("server/routers/dewatermark.py", {"dewatermark_ai"}, True),
+        # 讲史（2026-12-22 独立接入，与解说同口径但不共用每日次数）
+        ("server/routers/story.py", {"story_write", "story_polish", "story_render"}, True),
+        ("server/app.py", {"_story_charge_on_success"}, False),
     ]
     for rel, expected, as_string in must_cover:
         f = REPO / rel

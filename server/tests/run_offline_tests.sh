@@ -782,6 +782,23 @@ run_one test_ai_credential_delivery.py
 #      ⚠️ 需带 venv 跑（app.py 顶层 import requests）。
 run_one test_ai_credit_costs.py
 
+#  42a. test_story_cloud_prompt.py —— 讲史真配方服务端托管 + 断网即停（2026-12-22）：
+#      6 个写稿/规划配方 + 单段/批量润色一律向 /api/story/ai 取真配方，
+#      服务端不可用/空返回/无授权时抛 503，绝不回落包内旧配方。
+run_one test_story_cloud_prompt.py
+
+#  42a2. test_story_progress_resume.py —— 讲史写稿每章增量落盘 + 断点续跑（2026-12-22）：
+#      断网/重启保留已完成章节，重开只补剩余章节，成功后清理进度文件。
+run_one test_story_progress_resume.py
+
+#  42a3. test_server_tuning_params.py —— 剪辑/羽化/字幕/逐帧视觉/片头过滤系数云端下发（2026-12-22）：
+#      服务端 /api/license/tuning 加密信封下发 + 轻量导入 + key 覆盖守卫。
+run_one test_server_tuning_params.py
+
+#  42a4. test_story_credit_gate.py —— 讲史独立计费门禁（2026-12-22）：
+#      讲史写稿/润色/渲染三个独立计费项、预检只读不扣、成功后扣且幂等、不占解说次数。
+run_one test_story_credit_gate.py
+
 #  42b. test_credit_price_display.py —— 积分单价显示 + 匿名归属（2026-10-12）：
 #      个人中心「积分单价」列必须显示生效价（credit_cost(op)，跟随后台覆盖层），
 #      纯积分功能（抠图/视频去水印/声音克隆）必须出现在使用统计表；
@@ -1521,6 +1538,7 @@ run_pytest_root test_story_polish_batch.py
 run_pytest_root test_story_series_flow.py
 run_pytest_root test_story_vision_shots.py
 run_pytest_root test_update_parallel_download.py
+run_pytest_root test_security_hardening_20261222.py
 run_pytest_root test_xinpianchang_probe.py
 # 注：test_real_inference_smoke.py 需真实模型权重（@slow，显式 RUN_SLOW_REAL_INFERENCE=1），
 #     按设计不进默认门禁，不登记。

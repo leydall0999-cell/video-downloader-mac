@@ -24,6 +24,12 @@ import hashlib
 
 from codec_utils import h264_args
 
+# 2026-12-22 片头过滤系数走服务端 tuning（拿不到用本地默认值，绝不阻断出片）
+try:
+    import tuning_cloud as _TC
+except Exception:  # noqa: BLE001
+    _TC = None
+
 FALLBACK_WH = (1920, 1080)
 REEL_FPS = 30
 
@@ -79,6 +85,10 @@ _INTRO_CACHE = os.path.expanduser("~/.vdl_reel_intro_cache.json")
 _INTRO_SCAN_SEC = 180.0       # 只扫开头 3 分钟（国产剧片头都在这段内）
 _INTRO_SILENCE_MIN = 2.5      # 静音≥2.5s 才算片头结束（片头曲→正片的停顿）
 _INTRO_MAX_SEC = 300.0        # 片头再长也不跳超过 5 分钟（防误判长静音切掉正片）
+if _TC:
+    _INTRO_SCAN_SEC = _TC.get("_INTRO_SCAN_SEC", _INTRO_SCAN_SEC)
+    _INTRO_SILENCE_MIN = _TC.get("_INTRO_SILENCE_MIN", _INTRO_SILENCE_MIN)
+    _INTRO_MAX_SEC = _TC.get("_INTRO_MAX_SEC", _INTRO_MAX_SEC)
 
 
 def _intro_skip_seconds(path, ffprobe_bin, ffmpeg_bin):

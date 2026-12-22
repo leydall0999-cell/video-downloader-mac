@@ -505,6 +505,29 @@ AI_CREDIT_COSTS: dict[str, dict[str, Any]] = {
         "real_cost": "¥0（每句一次推理，但一次任务几十句 ⇒ 占用户机器较久）",
         "note": "每句一次推理，本机 7871 服务长驻。一条视频通常几十句 ⇒ 单次任务总占用可观。",
     },
+    # ── 讲史（2026-12-22 独立接入，与解说同口径、不共用解说每日次数）────────
+    "story_write": {
+        "name": "讲史写稿（整本/分集）",
+        "where": "server/routers/story.py:story_full_start / story_draft → _story_charge_on_success",
+        "cost": 50,
+        "real_cost": "¥0.04~0.19/次（与解说写稿同口径，走 ECS 网关；当前免费档为主）",
+        "note": "按次计费，一次写稿内部多次章节模型调用只扣一份；产出成功落盘后才扣，失败不扣。",
+    },
+    "story_polish": {
+        "name": "讲史文稿润色",
+        "where": "server/routers/story.py:story_polish → _story_charge_on_success",
+        "cost": 5,
+        "real_cost": "≈¥0.005~0.02/次（按批调用 LLM）",
+        "note": "单段或全文润色按次计费，一次操作内多批只扣一份；产出成功后扣，失败不扣。",
+    },
+    "story_render": {
+        "name": "讲史渲染成片",
+        "where": "server/routers/story.py:story_render → app.py:_commentary_charge_on_success",
+        "cost": 50,
+        "real_cost": "¥0（本机 ffmpeg 渲染；云端音色走 Speechify 免费额度）",
+        "note": "与解说同口径：50 积分/半小时（不足半小时按半小时），总扣费=单价×ceil(成片时长/1800)；"
+                "复用解说产出成功落账口但独立计次（不消耗 cloud_commentary 每日次数），失败不扣。",
+    },
 }
 
 # 已登记的计费 op 全集。任何 `credit_cost(op)` / `spend_for(op)` 传入表外的 op

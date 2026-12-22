@@ -37,8 +37,9 @@ import engine_idle
 router = APIRouter()
 
 # ---- 配置（可用环境变量覆盖，便于测试/换源） ----
-# VPS 静态目录 /opt/vdl-update 由 http.server 暴露在 8765，文件直挂根路径。
-UPDATE_BASE_URL = os.environ.get("VDL_UPDATE_BASE_URL", "http://8.138.223.3:8765").rstrip("/")
+# VPS 静态目录 /opt/vdl-update 经 nginx HTTPS 反代到 8765（2026-12-22 安全审计：
+# 更新源默认改 HTTPS；仍允许 VDL_UPDATE_BASE_URL 覆盖，便于测试/换源）。
+UPDATE_BASE_URL = os.environ.get("VDL_UPDATE_BASE_URL", "https://hanyuxz.top/updates").rstrip("/")
 UPDATE_GUARD_SECONDS = int(os.environ.get("VDL_UPDATE_GUARD_SECONDS", "120"))
 _DOWNLOAD_TIMEOUT = int(os.environ.get("VDL_UPDATE_DL_TIMEOUT", "1800"))
 
@@ -188,6 +189,14 @@ def _parse_ver(v: str) -> tuple[int, ...]:
     while len(nums) < 3:
         nums.append(0)
     return tuple(nums[:3])
+
+
+def _is_newer_version(target: str, current: str = "") -> bool:
+    """更新入口单调性校验（安全审计 2026-12-22 P2）：目标版本必须严格高于当前版本。
+
+    否则持有旧签名清单的攻击者可重放旧版本，诱导客户端装回含已知漏洞的旧包。
+    """
+    return _parse_ver(str(target or "")) > _parse_ver(str(current or VERSION))
 
 
 # --------------------------------------------------------------------------- #
@@ -912,6 +921,9 @@ def system_update(request: Request, payload: dict[str, Any] = Body(...)) -> dict
         return {"ok": False, "error": "无法连接更新服务器：%s" % e}
     if str(data.get("version")) != target_ver:
         return {"ok": False, "error": "目标版本与服务器不一致，请重试"}
+    if not _is_newer_version(target_ver, VERSION):
+        return {"ok": False, "code": "VERSION_NOT_NEWER",
+                "error": "目标版本不高于当前版本，已拒绝更新"}
 
     # macOS：就地替换「当前正在运行的 bundle」本身，绝不硬编码 "VideoDownloader.app"：
     # .app 目录名可被改名（如「视频工坊.app」），硬编码会在 /Applications 里额外造出

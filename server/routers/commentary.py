@@ -5,11 +5,50 @@ handler 通过 `app.<name>` 访问共享内核（globals/helper/导入）。
 import app
 import os
 import pathlib
+import secrets
 import sys
 import subprocess
 from fastapi import APIRouter, File, Form, Request, UploadFile
 
 router = APIRouter()
+
+# Speechify 本机桥接（127.0.0.1:7873）访问令牌（安全审计 2026-12-22 P1）。
+# 文件 0600；只在已登录的官方前端取用（/api/commentary 整套登录门禁），
+# 避免任意网页/本机程序无鉴权刷走 Speechify Key 额度。
+_SPEECHIFY_BRIDGE_TOKEN_PATH = os.path.expanduser("~/.video-downloader/speechify_bridge_token")
+
+
+def _speechify_bridge_token() -> str:
+    env = (os.environ.get("VDL_SPEECHIFY_BRIDGE_TOKEN") or "").strip()
+    if env:
+        return env
+    try:
+        with open(_SPEECHIFY_BRIDGE_TOKEN_PATH, "r", encoding="utf-8") as f:
+            tok = f.read().strip()
+            if tok:
+                return tok
+    except OSError:
+        pass
+    tok = secrets.token_urlsafe(32)
+    try:
+        os.makedirs(os.path.dirname(_SPEECHIFY_BRIDGE_TOKEN_PATH), exist_ok=True)
+        fd = os.open(_SPEECHIFY_BRIDGE_TOKEN_PATH,
+                     os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(tok)
+        os.chmod(_SPEECHIFY_BRIDGE_TOKEN_PATH, 0o600)
+    except OSError:
+        return ""
+    return tok
+
+
+@router.get("/api/commentary/voice-bridge-token")
+def commentary_voice_bridge_token() -> dict:
+    """返回本机 Speechify 桥接访问令牌（仅登录后可用）。"""
+    tok = _speechify_bridge_token()
+    if not tok:
+        raise app.HTTPException(status_code=503, detail="本机语音桥接令牌未就绪")
+    return {"ok": True, "token": tok}
 
 
 def _cloud_report(resource: str, title: str = "") -> None:

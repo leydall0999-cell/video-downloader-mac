@@ -40,6 +40,12 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
+# 2026-12-22 逐帧视觉/配画面核心系数走服务端 tuning（拿不到用本地默认值，绝不阻断出片）
+try:
+    import tuning_cloud as _TC
+except Exception:  # noqa: BLE001
+    _TC = None
+
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".video-downloader", "story_vision")
 DEFAULT_INTERVAL = 12.0
 DEFAULT_MAX_FRAMES = 420        # 单条素材最多抽多少帧（约 40 分钟 / 12 秒 = 200 帧）
@@ -65,6 +71,16 @@ SHOT_VERSION = "1"
 SHOT_MERGE_SEC = 1.5        # 相隔 <1.5s 的关键帧并成一个镜头，避免碎镜头刷屏
 SHOT_BEAM = 24              # DP 每句保留的最优状态数（整本也只几千次转移）
 SHOT_CAND_PER_PARA = 5      # 每句考虑的候选镜头数（模型首选 + 邻镜）
+
+if _TC:
+    DEFAULT_INTERVAL = _TC.get("_VISION_INTERVAL", DEFAULT_INTERVAL)
+    SERIES_TOTAL_FRAMES = _TC.get("_VISION_TOTAL_FRAMES", SERIES_TOTAL_FRAMES)
+    SERIES_MIN_PER_VIDEO = _TC.get("_VISION_MIN_PER_VIDEO", SERIES_MIN_PER_VIDEO)
+    BATCH_SIZE = _TC.get("_VISION_BATCH_SIZE", BATCH_SIZE)
+    FRAME_MAX_SIDE = _TC.get("_VISION_FRAME_MAX_SIDE", FRAME_MAX_SIDE)
+    SHOT_MERGE_SEC = _TC.get("_VISION_SHOT_MERGE_SEC", SHOT_MERGE_SEC)
+    SHOT_BEAM = _TC.get("_VISION_SHOT_BEAM", SHOT_BEAM)
+    SHOT_CAND_PER_PARA = _TC.get("_VISION_SHOT_CAND_PER_PARA", SHOT_CAND_PER_PARA)
 
 # ── 正片过滤（2026-12-16 用户「片头片尾不要加进去，素材要用正片」）────────────
 # 用户实测：成片开头出现「大风歌」书法字 + 制作人员名单 —— 那是电视剧片头，

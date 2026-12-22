@@ -15,6 +15,19 @@ os.environ.setdefault("VDL_DATA_DIR", tempfile.mkdtemp())
 
 import app  # noqa: F401  先完整加载，避免 routers.story 循环导入
 import routers.story as st  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _stub_cloud_prompt(monkeypatch):
+    """离线桩：润色配方边界不走真实云端（2026-12-22 起需登录云端账号 token）。"""
+    def fake(action, **kw):
+        if action == "_polish_prompt_batch":
+            batch = kw.get("batch") or []
+            lines = "\n".join("%d. %s" % (i + 1, t) for i, t in enumerate(batch))
+            return ("必须原样返回 %d 段\n原文：\n%s" % (len(batch), lines))
+        return "原文：\n1. %s" % (kw.get("text") or "")
+    monkeypatch.setattr(st, "_story_cloud_prompt", fake)
 
 
 def test_batch_polish_preserves_all_paragraphs(monkeypatch):

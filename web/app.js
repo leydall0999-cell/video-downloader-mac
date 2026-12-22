@@ -15,6 +15,45 @@
     return t ? { 'Authorization': 'Bearer ' + t } : {};
   }
 
+  // —— Speechify 云端免配置音色（2026-12-22）——
+  // 选了 speechify:* 音色时走本机常驻桥接 127.0.0.1:7873（同形 multipart → mp3），
+  // 免下载模型/免下载配置/免填密钥；其余音色完全沿用原 /api/commentary/voice-preview。
+  window.vdlVoicePreviewFetch = function (form, headers) {
+    let v = '';
+    try { v = String(form && form.get ? (form.get('voice') || '') : ''); } catch (_) {}
+    if (v.indexOf('speechify:') === 0) {
+      // 安全审计 2026-12-22 P1：桥接 7873 需要登录后下发的随机令牌头，
+      // 令牌只从同源 /api/commentary/voice-bridge-token 取（官方页面已登录才拿得到）。
+      return _vdlBridgeToken(headers).then(function (tok) {
+        const h = tok ? { 'X-VDL-Bridge-Token': tok } : {};
+        return fetch('http://127.0.0.1:7873/api/commentary/voice-preview', {
+          method: 'POST', body: form, headers: h
+        });
+      });
+    }
+    return fetch('/api/commentary/voice-preview', {
+      method: 'POST', body: form, headers: headers || authBearerHeaders()
+    });
+  };
+
+  var _vdlBridgeTokP = null;
+  function _vdlBridgeToken(headers) {
+    if (_vdlBridgeTokP) return _vdlBridgeTokP;
+    var hh = (headers && headers.Authorization)
+      ? { 'Authorization': headers.Authorization } : {};
+    _vdlBridgeTokP = fetch('/api/commentary/voice-bridge-token', {
+      headers: Object.assign({}, authBearerHeaders(), hh), cache: 'no-store'
+    }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) {
+      var t = (j && j.token) ? String(j.token) : '';
+      if (!t) _vdlBridgeTokP = null;
+      return t;
+    }).catch(function () {
+      _vdlBridgeTokP = null;
+      return '';
+    });
+    return _vdlBridgeTokP;
+  }
+
   // —— 原生 alert 全局降级为轻提示条（2026-09-27）——
   // WKWebView 把 JS alert 渲染成带「警告」标题的打断式弹窗，成功类消息（如「已保存到」）
   // 观感像出错，用户明确反馈不适。统一改为底部轻提示条；错误类文案自带「失败/错误」
@@ -13478,6 +13517,8 @@ el.dwVidPlayer.hidden = true;
       const key = provider + '|' + voice + '|' + say;
       const shown = say.length > 34 ? say.slice(0, 34) + '…' : say;
       const voiceTag = provider === 'qwen3tts' ? '克隆音色' : ({
+        'speechify:nanxu': '南絮·云端女', 'speechify:tinglan': '听澜·云端女',
+        'speechify:xubai': '徐白·云端男', 'speechify:yanchuan': '延川·云端男',
         'zh-CN-XiaoxiaoNeural': '晓晓·女', 'zh-CN-YunxiNeural': '云希·男',
         'zh-CN-YunyangNeural': '云扬·男', 'zh-CN-YunjianNeural': '云健·男',
         'zh-CN-YunxiaNeural': '云夏·女', 'zh-CN-XiaoyiNeural': '晓伊·女',
@@ -13500,9 +13541,7 @@ el.dwVidPlayer.hidden = true;
       fd.append('voice', voice);
       fd.append('text', say);
       if (provider) fd.append('provider', provider);
-      return fetch('/api/commentary/voice-preview', {
-        method: 'POST', body: fd, headers: authBearerHeaders(),
-      }).then((resp) => {
+      return window.vdlVoicePreviewFetch(fd, authBearerHeaders()).then((resp) => {
         if (!resp.ok) {
           return resp.json().catch(() => ({})).then((d) => {
             throw new Error((d && (d.detail || d.error)) || ('HTTP ' + resp.status));
@@ -14650,9 +14689,7 @@ el.dwVidPlayer.hidden = true;
       // 这里直接用 fetch 处理，方便放 audio 播放。
       // 🔴 2026-12-18：必须带 Authorization——/api/commentary/* 全方法走登录门禁，
       // 裸 fetch 会被自家门禁回 401「解说功能需要登录后使用」（已登录用户照样被拦）。
-      const resp = await fetch('/api/commentary/voice-preview', {
-        method: 'POST', body: form, headers: authBearerHeaders(),
-      });
+      const resp = await window.vdlVoicePreviewFetch(form, authBearerHeaders());
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         throw new Error(errData.detail || errData.error || '生成失败');
@@ -14718,9 +14755,7 @@ el.dwVidPlayer.hidden = true;
       // 这样这里听到的响度才真的等于成片响度（后端已支持对克隆产物做后处理）。
       const _volProvider = comTtsProviderForBackend();
       if (_volProvider) form.append('provider', _volProvider);
-      const resp = await fetch('/api/commentary/voice-preview', {
-        method: 'POST', body: form, headers: authBearerHeaders(),
-      });
+      const resp = await window.vdlVoicePreviewFetch(form, authBearerHeaders());
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         throw new Error(errData.detail || errData.error || '生成失败');
@@ -14983,6 +15018,11 @@ el.dwVidPlayer.hidden = true;
     { value: 'zh-CN-YunxiaNeural', label: '云夏（青年男声）' },
     { value: 'zh-CN-liaoning-XiaobeiNeural', label: '晓北（辽宁话女声）' },
     { value: 'zh-CN-shaanxi-XiaoniNeural', label: '晓妮（陕西话女声）' },
+    // Speechify 云端免配置音色（simba-3.5，官方商用授权，无需下载模型或填密钥）
+    { value: 'speechify:nanxu',    label: '南絮（云端女声）' },
+    { value: 'speechify:tinglan',  label: '听澜（云端女声）' },
+    { value: 'speechify:xubai',    label: '徐白（云端男声）' },
+    { value: 'speechify:yanchuan', label: '延川（云端男声）' },
   ];
 
   /** 解说风格 → 默认联动音色（选择风格时自动套用，用户仍可在审核面板手动改）。
@@ -15176,6 +15216,10 @@ el.dwVidPlayer.hidden = true;
    *  否则用户以为选了自己的声音，实际渲染用的还是 edge，成片里仍是系统音色。 */
   const comTtsProviderForBackend = () => {
     const cur = el.comTtsProvider ? el.comTtsProvider.value : '';
+    // 云端免配置音色由 voice 前缀直接决定，不能带 qwen3tts 引擎（会走克隆分支把音色吃掉）
+    if (el.comScriptVoice && String(el.comScriptVoice.value || '').indexOf('speechify:') === 0) {
+      return '';
+    }
     if (el.comScriptVoice && el.comScriptVoice.value === COM_CLONE_VOICE) {
       return COM_CLONE_PROVIDERS.indexOf(cur) >= 0 ? cur : COM_CLONE_PROVIDERS[0];
     }
@@ -17014,9 +17058,7 @@ el.dwVidPlayer.hidden = true;
     form.append('voice', voiceValue);
     form.append('text', '你好，我是视频解说员。我将为你解说这段视频。');
     if (provider) form.append('provider', provider);
-    const resp = await fetch('/api/commentary/voice-preview', {
-      method: 'POST', body: form, headers: authBearerHeaders(),
-    });
+    const resp = await window.vdlVoicePreviewFetch(form, authBearerHeaders());
     if (!resp.ok) {
       const d = await resp.json().catch(() => ({}));
       throw new Error((d && (d.detail || d.error)) || ('试听失败（HTTP ' + resp.status + '）'));
@@ -31590,6 +31632,16 @@ el.dwVidPlayer.hidden = true;
                : { 'Content-Type': 'application/json' };
     }
 
+    // 讲史 AI 积分门禁（2026-12-22）：后端 402 + MEMBER_QUOTA| 时剥前缀、弹会员中心。
+    function _storyQuotaError(msg) {
+      var raw = String(msg || '');
+      if (raw.indexOf('MEMBER_QUOTA|') !== 0) return false;
+      var tip = raw.split('|').slice(1).join('|') || 'AI 积分不足，请开通会员或购买积分包';
+      try { if (typeof window.__vdlOpenMemberCenter === 'function') window.__vdlOpenMemberCenter(); } catch (_) {}
+      try { showNotice('积分不足', [tip], 'error'); } catch (_) {}
+      return true;
+    }
+
     // 🔴 2026-12-15 根治：WKWebView 对讲史 POST 是**稳定拦截**，不是偶发抖动——
     // curl 直打后端 0.02s 正常返回，fetch 却报 "Load failed"、连发 4 次都出不去；
     // 9 月已验证唯一根治办法=原生 bridge（Python urllib 直连本机后端，不经 WebKit）。
@@ -31929,21 +31981,23 @@ el.dwVidPlayer.hidden = true;
         try {
           var _vpEl = document.getElementById('comVoicePick');
           var _vpVoice = _vpEl ? String(_vpEl.value || '') : '';
-          if (_vpVoice && /^zh-/.test(_vpVoice)) {
-            // 选的是系统音色：配音卡值优先（它就是用户当前看到的）
+          if (_vpVoice && (/^zh-/.test(_vpVoice) || /^speechify:/.test(_vpVoice))) {
+            // 选的是系统/云端免配置音色：配音卡值优先（它就是用户当前看到的）
             voice = _vpVoice;
             if (provider === 'qwen3tts') provider = 'edge';
           }
         } catch (_) {}
         if (provider === 'qwen3tts') {
           if (!voice) voice = 'zh-CN-XiaoxiaoNeural';
-        } else if (!/^zh-/.test(voice)) {
+        } else if (!/^zh-/.test(voice) && !/^speechify:/.test(voice)) {
           voice = 'zh-CN-XiaoxiaoNeural';
         }
         var key = provider + '|' + voice + '|' + say;
         var shown = say.length > 34 ? say.slice(0, 34) + '…' : say;
         // 2026-12-20：提示里带出实际音色名，换音色后一眼能确认试听有没有跟着变
         var _voiceTag = (provider === 'qwen3tts') ? '克隆音色' : ({
+          'speechify:nanxu': '南絮·云端女', 'speechify:tinglan': '听澜·云端女',
+          'speechify:xubai': '徐白·云端男', 'speechify:yanchuan': '延川·云端男',
           'zh-CN-XiaoxiaoNeural': '晓晓·女', 'zh-CN-YunxiNeural': '云希·男',
           'zh-CN-YunyangNeural': '云扬·男', 'zh-CN-YunjianNeural': '云健·男',
           'zh-CN-YunxiaNeural': '云夏·女', 'zh-CN-XiaoyiNeural': '晓伊·女'
@@ -31974,10 +32028,7 @@ el.dwVidPlayer.hidden = true;
         // Content-Type: application/json，会覆盖 FormData 的 multipart boundary ⇒ 只取它的
         // Authorization、丢掉 Content-Type，让浏览器自动补 multipart 头。
         // 保留 storyHeaders() 字面量在 fetch 块内以满足 test_commentary_fetch_auth 守卫。
-        return fetch('/api/commentary/voice-preview', {
-          method: 'POST', body: fd,
-          headers: (function () { var h = storyHeaders(); try { delete h['Content-Type']; } catch (_) {} return h; })()
-        })
+        return window.vdlVoicePreviewFetch(fd, (function () { var h = storyHeaders(); try { delete h['Content-Type']; } catch (_) {} return h; })())
           .then(function (resp) {
             if (!resp.ok) {
               return resp.json().catch(function () { return {}; }).then(function (d) {
@@ -32048,10 +32099,10 @@ el.dwVidPlayer.hidden = true;
       try {
         var vp = document.getElementById('comVoicePick');
         var vv = vp ? String(vp.value || '') : '';
-        if (vv && /^zh-/.test(vv)) { voice = vv; if (provider === 'qwen3tts') provider = 'edge'; }
+        if (vv && (/^zh-/.test(vv) || /^speechify:/.test(vv))) { voice = vv; if (provider === 'qwen3tts') provider = 'edge'; }
       } catch (_) {}
       if (provider === 'qwen3tts') { if (!voice) voice = 'zh-CN-XiaoxiaoNeural'; }
-      else if (!/^zh-/.test(voice)) voice = 'zh-CN-XiaoxiaoNeural';
+      else if (!/^zh-/.test(voice) && !/^speechify:/.test(voice)) voice = 'zh-CN-XiaoxiaoNeural';
       return { voice:voice, provider:provider };
     }
     // 生成一段音频 dataUrl：与单段试听共用 _storyPronCache，避免重复扣 TTS
@@ -32065,10 +32116,8 @@ el.dwVidPlayer.hidden = true;
         var fd = new FormData();
         fd.append('voice', vp.voice); fd.append('text', say);
         if (vp.provider) fd.append('provider', vp.provider);
-        return fetch('/api/commentary/voice-preview', {
-          method: 'POST', body: fd,
-          headers: (function () { var h = storyHeaders(); try { delete h['Content-Type']; } catch (_) {} return h; })()
-        }).then(function (resp) {
+        return window.vdlVoicePreviewFetch(fd, (function () { var h = storyHeaders(); try { delete h['Content-Type']; } catch (_) {} return h; })())
+          .then(function (resp) {
           if (!resp.ok) {
             return resp.json().catch(function () { return {}; }).then(function (d) {
               throw new Error((d && (d.detail || d.error)) || ('HTTP ' + resp.status));
@@ -33705,13 +33754,14 @@ el.dwVidPlayer.hidden = true;
       }
       var _genRE = _genreFilteredN ? '（已按题材剔除 ' + _genreFilteredN + ' 条）' : '';
       var _imRE = _imgs.length ? ' + ' + _imgs.length + ' 张强调图（各 3 秒）' : '';
+      var _costTip = '（50 积分/半小时，不足半小时按半小时；成片成功后扣）';
       renderMsg(seriesVideos.length
         ? '提交渲染任务…（素材：整部剧 ' + seriesVideos.length + ' 集 + 全部同题材素材'
-          + _genRE + _imRE + '）'
+          + _genRE + _imRE + '）' + _costTip
         : (_vids.length > 1
           ? '提交渲染任务…（' + _vids.length + ' 段素材按旁白段落拼接'
-            + _genRE + _imRE + '）'
-          : '提交渲染任务…' + _imRE));
+            + _genRE + _imRE + '）' + _costTip
+          : '提交渲染任务…' + _imRE + _costTip));
       storyFetchRetry('/api/story/render', {
         method: 'POST',
         headers: storyHeaders(),
@@ -33749,7 +33799,10 @@ el.dwVidPlayer.hidden = true;
             + '。可以先少选几段素材再试，或把出片段数调小。');
           return;
         }
-        if (!res.ok || !d.job_id) throw new Error(d.detail || '提交失败');
+        if (!res.ok || !d.job_id) {
+          if (_storyQuotaError(d.detail)) return;
+          throw new Error(d.detail || '提交失败');
+        }
         _autoFillRound = 0;   // 成功提交，补素材轮次归零
         // 1.1.84：同人物同集已有任务在跑时后端直接返回原 job_id（reused），
         // 不再新起一条，跟着那个任务继续看进度即可。
@@ -33767,6 +33820,7 @@ el.dwVidPlayer.hidden = true;
         renderMsg('已提交：' + d.paragraphs + ' 段 · 参考视频 ' + d.video_duration + ' 秒' + _vm + '。');
         pollRender(d.job_id);
       }).catch(function (e) {
+        if (_storyQuotaError(e && e.message)) return;
         renderMsg('❌ 提交失败：' + (e && e.message ? e.message : e));
       }).then(function () {
         // 有任务在轮询时按钮保持禁用（pollRender 结束时自己恢复），避免连点叠任务
@@ -33902,7 +33956,9 @@ el.dwVidPlayer.hidden = true;
             inp.value = '';
             if (typeof storyPronFillRow === 'function') storyPronFillRow(row);
           } else {
-            alert('优化失败：' + ((res.d && res.d.detail) || '未知错误'));
+            if (!_storyQuotaError(res.d && res.d.detail)) {
+              alert('优化失败：' + ((res.d && res.d.detail) || '未知错误'));
+            }
           }
         }).catch(function (e) {
           alert('优化失败：' + e);
@@ -34194,7 +34250,8 @@ el.dwVidPlayer.hidden = true;
       if (parasBox.querySelector('.story-para-text')) return;
       _storyRestoreBusy = true;
       fetch('/api/story/latest', { headers: storyHeaders(), cache: 'no-store' }).then(function (r) {
-        if (r.status === 401) return { __retry: true };
+        // 2026-12-22：讲史接口已纳入登录门禁。未登录时不重试，避免启动即空转 6 轮 401。
+        if (r.status === 401) return authToken() ? { __retry: true } : null;
         return r.ok ? r.json() : null;
       }).then(function (j) {
         _storyRestoreBusy = false;
@@ -34381,7 +34438,7 @@ el.dwVidPlayer.hidden = true;
 
     // 快样：一次调用出 12 段，十几秒
     function runQuick(name) {
-      var s2 = addStep('分集方案 + 撰写第 1 集文稿（快样 12 段）', '调用云端模型，约 10-20 秒…', 'active');
+      var s2 = addStep('分集方案 + 撰写第 1 集文稿（快样 12 段）', '调用云端模型，约 10-20 秒…（50 积分，写完后扣）', 'active');
       // 🔴 WKWebView 会稳定拦截讲史 POST（fetch 报 Failed to fetch），改走原生 bridge。
       // storyFetchRetry 保持 fetch Response 形状（.ok/.json()），下方 .then 链无需改动。
       storyFetchRetry('/api/story/draft', {
@@ -34392,6 +34449,10 @@ el.dwVidPlayer.hidden = true;
         return r.json().then(function (d) { return { ok: r.ok, d: d }; });
       }).then(function (res) {
         var d = res.d || {};
+        if (_storyQuotaError(d.detail)) {
+          setStep(s2, 'fail', '积分不足，未开始写稿');
+          return;
+        }
         if (!res.ok || !(d.paragraphs && d.paragraphs.length)) {
           setStep(s2, 'fail', '失败：' + (d.detail || '未返回文稿'));
           reviewCard.hidden = false;
@@ -34417,7 +34478,7 @@ el.dwVidPlayer.hidden = true;
 
     // 完整一集 / 完整一生：后端按章节分批生成，前端轮询进度、边出边显示
     function runFull(name, life) {
-      var step = addStep(life ? '分批写完整个人一生（暂不分集）' : '分批生成完整一集', '规划章节…', 'active');
+      var step = addStep(life ? '分批写完整个人一生（暂不分集）' : '分批生成完整一集', '规划章节…（50 积分，写完后扣）', 'active');
       var rendered = 0;
       reviewCard.hidden = false;
       reviewCard._isLife = !!life;
@@ -34432,6 +34493,10 @@ el.dwVidPlayer.hidden = true;
         return r.json().then(function (d) { return { ok: r.ok, d: d }; });
       }).then(function (res) {
         var d = res.d || {};
+        if (_storyQuotaError(d.detail)) {
+          setStep(step, 'fail', '积分不足，未开始写稿');
+          return;
+        }
         if (!res.ok || !d.job_id) throw new Error(d.detail || '启动失败');
         var jobId = d.job_id;
         return new Promise(function (resolve, reject) {

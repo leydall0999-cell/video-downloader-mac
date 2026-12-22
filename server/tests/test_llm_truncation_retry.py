@@ -246,17 +246,16 @@ def main():
     if not hasattr(MOD, "_call_llm_json"):
         def cloud_only_contract():
             assert hasattr(MOD, "llm_script"), "缺少 llm_script() 入口"
-            url = getattr(MOD, "_CLOUD_SCRIPT_URL", "")
+            url = MOD._cloud_script_url()
             assert "/api/script" in url, f"未指向云端生成端点：{url}"
-            for gone in ("_call_llm_json", "_log_usage", "_EMPTY_CONTENT_MARK"):
-                assert not hasattr(MOD, gone), f"客户端仍残留本地生成逻辑 {gone}"
-            # 自动标题用的桩必须明确抛错，让调用方走文案兜底
-            try:
-                MOD._call_llm("x", "y")
-                raise AssertionError("_call_llm 桩未抛错")
-            except RuntimeError:
-                pass
-            return "纯云端客户端契约成立（本地生成逻辑已清空）"
+            # 2026-12-22：本地旧配方与其生成逻辑已物理清除；
+            # _call_llm 仅保留为 edit_ffmpeg.py 标题生成用的通用 LLM 调用器。
+            for gone in ("_call_llm_json", "_EMPTY_CONTENT_MARK",
+                         "_STYLE_PROMPTS", "_STYLE_EXAMPLES", "_COMEDY_COMMON",
+                         "_OPENING_HOOKS", "_build_system_prompt", "_postprocess_script"):
+                assert not hasattr(MOD, gone), f"客户端仍残留本地生成逻辑/配方 {gone}"
+            assert hasattr(MOD, "_call_llm"), "缺少标题生成用的 _call_llm"
+            return "纯云端客户端契约成立（本地旧配方与生成逻辑已物理清空）"
 
         cases = [cloud_only_contract]
     else:

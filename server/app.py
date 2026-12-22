@@ -1979,8 +1979,13 @@ def _commentary_charge_on_success(job_id: str) -> None:
             bill = dict(job.get("billing") or {})
         if not bill or bill.get("charged"):
             return
-        from routers.quota import charge_commentary_on_success
-        res = charge_commentary_on_success(bill) or {}
+        if bill.get("story"):
+            # 讲史渲染复用本落账口，但走讲史独立扣费（不消耗解说 cloud_commentary 每日次数）
+            from routers.story import _story_charge_on_success
+            res = _story_charge_on_success(bill) or {}
+        else:
+            from routers.quota import charge_commentary_on_success
+            res = charge_commentary_on_success(bill) or {}
         bill["charged"] = True
         bill["charged_at"] = time.time()
         bill["charged_ops"] = list(res.get("charged") or [])
@@ -2845,14 +2850,17 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="视频下载站", version="1.0.0", lifespan=lifespan)
 
-# 跨域 CORS：公开站默认允许所有来源（allow_credentials=False，不携凭证，安全）。
-# 部署者可通过 VDL_ALLOW_ORIGINS 或双节点 PEER_ENDPOINT 限定具体来源；否则回退 "*"。
-# 注意：中间件必须始终注册，否则跨域自托管（含带 X-Subscription-Key 的订阅请求）
-# 的浏览器预检会被 405 拒绝。
-_cors_origins = ALLOW_ORIGINS if ALLOW_ORIGINS else ["*"]
+# 跨域 CORS（安全审计 2026-12-22 P0）：
+# 此前默认 allow_origins=["*"]，本机 8322 被任意网页带 Origin 即可读走讲史稿等接口。
+# 现在默认**只放行本机回环来源**（127.0.0.1 / localhost / [::1] 任意端口）；
+# 只有显式设置 VDL_ALLOW_ORIGINS（或双节点 PEER_ENDPOINT）才放行外部来源。
+# allow_credentials=False，不携 Cookie。
+_cors_origins = ALLOW_ORIGINS if ALLOW_ORIGINS else []
+_cors_origin_regex = None if ALLOW_ORIGINS else r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$"
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
+    allow_origin_regex=_cors_origin_regex,
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-Subscription-Key", "X-Api-Key"],
@@ -2867,7 +2875,9 @@ async def _no_cache_frontend(request: Request, call_next):
     if path == "/" or path.endswith((".js", ".html", ".css", ".htm")):
         resp.headers["Cache-Control"] = "no-store, max-age=0"
     return resp
-logger.info("CORS 已开启，允许来源：%s", ", ".join(_cors_origins))
+logger.info("CORS 已开启，允许来源：%s",
+            ", ".join(_cors_origins) if _cors_origins
+            else "本机回环(127.0.0.1/localhost/[::1])")
 
 # --------------------------------------------------------------------------- #
 # 可选 API 鉴权（对外给用户使用时建议开启）
@@ -2980,7 +2990,9 @@ _LOGIN_GATE_EXEMPT_EXACT = frozenset({
 #    此前只有「产出结果」的 POST 被拦，GET 读配置 / 音色库 / 预览等未登录也能调。
 #    这里按前缀整套拦截（不分方法）；任务控制类（clone-env/cancel）仍走豁免，
 #    避免登录态中途失效后「任务还在跑却停不下来」。
-_LOGIN_GATED_ALL_METHOD_PREFIXES = ("/api/commentary",)
+# 🔴 安全审计 2026-12-22 P0：讲史模块同样整体纳入登录门禁 ——
+#    此前 GET /api/story/latest 未登录可读走整本讲史稿（含路径），且 CORS * 放给了任意网页。
+_LOGIN_GATED_ALL_METHOD_PREFIXES = ("/api/commentary", "/api/story")
 
 
 def _login_exempt(path: str) -> bool:
@@ -3021,16 +3033,20 @@ async def _login_gate(request: Request, call_next):
             from user_membership import get_current_user_id   # 局部导入，避免循环依赖
             if not get_current_user_id(request):
                 _is_com = any(_p.startswith(_x) for _x in _LOGIN_GATED_ALL_METHOD_PREFIXES)
+                _is_story = _p.startswith("/api/story")
                 return JSONResponse(
                     status_code=401,
                     content={
                         "ok": False,
                         "code": "NO_AUTH",
-                        "error": ("解说功能需要登录后使用" if _is_com
-                                  else "请先登录账号后再使用该功能"),
-                        "hint": ("登录 / 注册后即可使用解说（脚本生成与渲染成片"
-                                 "均按账号计算权益）" if _is_com
-                                 else "登录 / 注册后即可继续（会员权益与积分按账号计算）"),
+                        "error": ("讲史功能需要登录后使用" if _is_story
+                                  else ("解说功能需要登录后使用" if _is_com
+                                        else "请先登录账号后再使用该功能")),
+                        "hint": ("登录 / 注册后即可使用讲史（写稿与成片均按账号计算积分）"
+                                 if _is_story else
+                                 ("登录 / 注册后即可使用解说（脚本生成与渲染成片"
+                                  "均按账号计算权益）" if _is_com
+                                  else "登录 / 注册后即可继续（会员权益与积分按账号计算）")),
                     },
                 )
     return await call_next(request)

@@ -19,6 +19,7 @@ import glob
 import html as ihtml
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -36,7 +37,7 @@ _log = logging.getLogger(__name__)
 
 import app
 import platforms
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 from pydantic import BaseModel
 
 # 整集长片判定放在独立模块里（story_filters），免得测试导入本模块时
@@ -50,6 +51,19 @@ from reel_builder import (
 router = APIRouter()
 
 STORY_ROOT = os.path.join(os.path.expanduser("~"), "WorkBuddy", "创作", "讲史")
+
+
+def _story_safe_name(name: str) -> str:
+    """人物名 → 安全目录名（安全审计 2026-12-22 P2）。
+
+    此前只替换 `\\/:*?"<>|`，`name=".."` 会原样保留并越出 STORY_ROOT 写到上一级目录。
+    这里同时消除连续点号与首尾点/空格，空结果回落「未命名」。
+    """
+    s = re.sub(r"[\\/:*?\"<>|]", "_", str(name or "")).strip()
+    while ".." in s:
+        s = s.replace("..", "_")
+    s = s.strip(". ")
+    return s or "未命名"
 
 # 同人物同集防重登记："人物|集数" → job_id（1.1.84）
 _STORY_ACTIVE: dict = {}
@@ -448,6 +462,86 @@ def _apply_daily_cap(profiles: list) -> list:
     return [p for p in profiles if not _is_doubao_profile(p)] + doubao
 
 
+def _inject_tuning_token() -> None:
+    """把当前云端账号 token 注入 server 侧 tuning 取数层（仅供出片/预读入口调用）。
+
+    延迟注入避免 story_vision / reel_builder 在模块导入期触发 app 初始化；
+    无 token 时静默回落本地内置系数，绝不阻断出片。
+    """
+    try:
+        import tuning_cloud as _tc
+        tok = ""
+        try:
+            from routers.quota import _cloud_token
+            tok = str(_cloud_token(None) or "")
+        except Exception:  # noqa: BLE001
+            pass
+        if not tok:
+            tok = str(os.environ.get("VDL_CLOUD_TOKEN") or "")
+        if tok:
+            _tc.inject_token(tok)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _story_recipe_token() -> str:
+    """讲史配方服务的鉴权 token（安全审计 2026-12-22 P1）。
+
+    此前复用受管 LLM 配置里的共享网关 key（所有客户端同一把），
+    任意装包者都能拿它把服务端 8 段真配方整本导出。现改为**云端账号登录
+    token**（按用户校验，storyd 走 license /whoami；兼容脚本 scriptd 同口径），
+    不再把共享网关 key 发去配方服务。
+    """
+    try:
+        g = getattr(app, "member_store", None)
+        if g is not None:
+            if hasattr(g, "_ensure_loaded"):
+                g._ensure_loaded()
+            tok = str(g._cloud_token() or "").strip()
+            if tok:
+                return tok
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def _story_cloud_prompt(action: str, **kwargs):
+    """向服务端取讲史真配方与编排；不可用直接报错，绝不回落包内旧配方。
+
+    服务端 = ECS /opt/vdl-storyd（同 scriptd 模式，仅发参数、不传文稿正文），
+    配方（悬念开头、正史口径、集间衔接、章数编排）只留在服务器。
+    鉴权 = 云端账号登录 token（按用户）；断网 / 无 token / 空配方 ⇒ 503，
+    写稿终止并提示联网，不再用本地旧配方顶替。
+    """
+    def _unavailable(reason: str):
+        return app.HTTPException(
+            status_code=503,
+            detail="讲史配方服务不可用（%s），请联网后重试" % reason,
+        )
+
+    tok = _story_recipe_token()
+    if not tok:
+        raise _unavailable("未登录云端账号")
+    url = (os.environ.get("VDL_STORY_AI_URL") or "https://hanyuxz.top/api/story/ai").strip()
+    req = urllib.request.Request(
+        url,
+        data=json.dumps({"token": tok, "action": action, "args": kwargs},
+                        ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "User-Agent": "VideoDownloader/story-ai"},
+    )
+    op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with op.open(req, timeout=3) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        raise _unavailable("连接失败: %s" % exc) from exc
+    p = d.get("prompt") if d.get("ok") else None
+    if not (isinstance(p, str) and p.strip()):
+        raise _unavailable("返回空配方")
+    return p
+
+
 def _chat_url(base: str) -> str:
     tail = base.rsplit("/", 1)[-1].lower()
     if tail in ("v1", "v2", "v3", "v4"):
@@ -732,478 +826,18 @@ def _repair_json(text: str):
     return None
 
 
-# 2026-12-19 风格转向（用户反馈成片「像念稿子、没有故事感、不像在讲故事」）：
-# 旧词要求「严谨的历史解说总编」+「要讲制度、数字、人物关系」，模型写出的是百科/论文腔
-# （「建立了统治框架」「符合当时……习惯」）。现统一改成「故事博主/说书人」口吻：
-# 搞笑 + 神秘感，史实零杜撰——幽默与悬疑只加在「怎么讲」上。
-# 19:35 用户追加：「多加语气词、口语、不要太正式」「像讲小品那样，要效果吸引人」→
-# 再加 0 口语语气 + B 小品感（铺垫-停顿-反转、一人多角、捧哏、包袱密）。
-_STORY_STYLE_RULES = (
-    "**讲述风格（天桥底下说相声的范儿讲历史：逗哏捧哏一肩挑，禁止念稿子、禁止书面腔、禁止端着）**：\n"
-    "0. **人设（先把自己当谁）**：你是站在台上、一块醒木一把折扇就能开讲的相声演员；逗哏是你，捧哏也是你。"
-    "对着台下「您」唠嗑，一句逗、一句捧，自己给自己搭腔接话。\n"
-    "   - 称呼只许用「您」「您各位」「咱们」「各位」；人物用「这位爷」「老朱」「重八」这类称呼；"
-    "禁用「其」「该」「此人」「人们」。\n"
-    "   - 禁用书面连接词：「关于」「据记载」「因此」「从而」「于是」「并且」「由此可见」「这说明」「方面」；"
-    "改成「您听听」「史书上白纸黑字」「结果」「紧接着」「还有啊」「您猜怎么着」。\n"
-    "1. **每段都得是相声的「词儿」（硬要求，念出来得听出相声味）**：\n"
-    "   - 每段必须直接冲听众说话，出现「您」或「您各位」；必须有一句像相声台词的话——"
-    "自问自答（「怎么回事？」「嘿，您猜怎么着？」）或自己捧逗（「——等等，您说啥？」「——别急，听我往下说」"
-    "「——哎，这就对了」「——您瞧，来了吧」「——嗐，白高兴一场」）；\n"
-    "   - 口头禅挑着用：「哎」「嘿」「嚯」「哟」「嗐」「得嘞」「好嘛」「合着」「敢情」「说白了」「甭提了」"
-    "「没辙」「整个儿一」「那叫一个」「可不是嘛」「您还甭说」「您细品」「您听真了」「您说这上哪儿说理去」"
-    "「话又说回来」「说到这儿，您可能问了」；\n"
-    "   - 三翻四抖：一个数字/名头/规矩连着说三句，第三句一顿，第四句翻个包袱（「一亩两亩三亩，一斗两斗三斗，"
-    "一年忙到头——您猜剩几斗？嘿，三斗！」）；报官制、军制、人数这类硬信息时，用一串短句「贯口」往外报。\n"
-    "2. **相声味的三板斧（核心，必须每章都用）**：\n"
-    "   - 垫话：先不急着讲正事，拿今儿的事起个头、抖个小机灵（「您说现在孩子上学愁，那年头孩子活着都愁」），"
-    "再拐回正题；\n"
-    "   - 歪批/现挂：把古人古事往今儿一比，故意歪着批（「搁现在，这就是……」「要搁咱公司，那就是……」），"
-    "三句不离今天、句句落回史实；\n"
-    "   - 包袱：铺垫三句、一顿、翻一句；**每 1~2 段必须有一个能让人咧开嘴的包袱/反转/吐槽**；"
-    "真包袱靠反差、误会、故意说岔、一本正经地算糊涂账，不靠网络烂梗、不靠脏话、不拿苦命人开涮。\n"
-    "3. **把「生硬」两个字改掉（反面清单，见到就重写）**：\n"
-    "   - 禁解释腔、禁打圆场、禁躲事：拿不准的、野史传说，干脆跳过去不写，**绝不写**「史书里没写，咱们可不能瞎编」"
-    "「这生日跟名字的弯弯绕，咱们别硬给它凑」「野史里热闹，咱们这儿不端上来」「这种话最容易讲玄」"
-    "「能确定的是」「跟这段经历不是没有关系」「从某种程度上说」——听众要的是故事，不是您的考据说明；\n"
-    "   - 禁书面/文学腔：「此时的」「只见」「仿佛」「犹如」「殊不知」「然而」「便」「亦」「苦苦撑着」"
-    "「命运的车轮」一律不用，换成「这会儿」「您瞧」「就跟……似的」「还在硬扛」「您猜怎么着」；\n"
-    "   - 禁分析评价腔：「史料里的朱元璋，从小就有主见」「靠的是长期勤学，不是天生就会」「这说明」「由此可见」"
-    "这类像课本解说的句子一律不用；要夸人要评价，也让包袱替你说（「您别看他没念过几天书——" 
-    "后来批奏折、下诏令，人家是后补的课，还补得挺认真」）；\n"
-    "   - 禁论文句式：「不是A，而是B」「不仅……而且……」「既……又……」这类绕弯子的句子排在禁列；\n"
-    "   - 禁平铺直叙的长句：一句别超过 25 个字，短句断开，多出停顿（「！」「？」「……」「——」）；\n"
-    "   - 禁套模板：不要每段都「话说……」「说到……」开头，不要每段都用「哎……可……」；"
-    "别硬凑语气词，要像真人聊天——有来有回、有松有紧，不是喊麦。\n"
-    "4. **范本（照着这个味儿写）**：\n"
-    "   念稿：「朱五四与陈氏生下的子女不止一个。」\n"
-    "   相声：「您猜朱五四家几个孩子？嘿，一串！一个接一个，跟下饺子似的。您说搁现在，得愁坏多少学区房？"
-    "搁那年头也一样愁——多一个孩子，就多一张嘴，锅里就那么点粮，您说气人不气人？」\n"
-    "   念稿：「朱元璋幼年名为重八，因在兄弟中排行第八得名。」\n"
-    "   相声：「重八这名儿，听着像村口排行第八的娃？——哎，您还真猜对了，他在兄弟里就排老八。"
-    "家里穷得连名字都懒得动脑子，好嘛，排行第几就叫几，多省事！」\n"
-    "   念稿：「元至正四年，淮西大旱，蝗灾继起，百姓流离。」\n"
-    "   相声：「至正四年，淮西的天说变就变——先旱，地里的谷子烤得打卷；紧接着蝗虫来了，好家伙，"
-    "那叫一个铺天盖地，啃得比镰刀还干净！您瞧，这老天爷是成心不让老百姓活。」\n"
-    "5. **神秘感不能丢**：设问、卖关子、埋伏笔、先抛结果再倒叙（「可坏就坏在这儿」「您猜怎么着？」"
-    "「更邪门的还在后头」「这一幕，得从四十年前说起」）；抛出去的悬念隔一两段再揭，每段结尾留钩子。\n"
-    "6. **史实底线**：人名、年份、事件、因果必须与正史一致；包袱和歪批只能加在「怎么讲」上。"
-    "不许编造历史人物的原话对白、心理活动与史书没有的事件（可以把史书记载意译成人物口气的转述，"
-    "但要让人听得出是转述）；拿不准的宁可不写，也不要写打圆场的解释句。\n"
-    "7. **分寸**：说到饥荒、瘟疫、亲人去世、屠戮这些沉重处，不硬逗哏；"
-    "把声音压下来，用一个冷飕飕的悬念或一句「黑色幽默」的实话带过，让听众心里一紧，随即再抖个包袱把人拉回来。\n"
-    "8. **落笔自检（每段都要过）**：这段话里有没有「您」？有没有一句像相声台词的话（自问自答/捧哏插话/口头禅）？"
-    "有没有一个包袱或钩子？三样缺一样就重写这一段；念出来只要像新闻稿或百度百科，立刻推倒重来。\n"
-)
-
-
-# 2026-12-19 22:50 用户要求：说书开场不能每次一个模子，要备一池「招呼看官→寒暄唠两句→报题→留引子」
-# 的开场白骨架；每次写开篇随机抽 3 条给模型参考（只借路数、不许照抄原句），必须先把看官招呼住、
-# 唠两句闲篇再慢慢入正题，严禁一上来就报年份/进正题。
-# 22:54 用户补充：「开头不都是各位看官老爷嘛，这个也要多变」→ 14 条模板的招呼语各不相同，
-# 另备 _STORY_GREETINGS 招呼池，每次随机抽 2 句连同路数一起给模型参考（不许总用「各位看官老爷」）。
-# 22:58 用户补充：还可以从家常、时事新闻、头条热点当「支点」引入正文，嫌路数还不够 → 追加 21 条
-# 「支点式」路数（饭桌/菜价/辅导作业/头条/时事/加班/房贷/楼下大爷/节气/过节/追剧/数字/老话/地名/
-# 孩子发问/辟谣/长辈念叨/棋局/听歌/买卖/天气），同样保持「先招呼→支点(寒暄)→报题→留引子」四步。
-# 备份文档：~/WorkBuddy/创作/讲史/说书开头模板库.md
-_STORY_OPENERS = (
-    ("茶馆醒木",
-     "啪！醒木一拍——列位看官，您各位坐稳了！今儿咱不聊别的，单说一位主儿——{name}。"
-     "……（一句引子，把人往故事起点领）"),
-    ("进门问好",
-     "各位老少爷们儿，您各位好啊！今儿个……（天气/日子/您忙不忙，一两句寒暄）您既然来了，"
-     "就听我给您唠一段{name}。……（一句引子）"),
-    ("先递结果",
-     "屏幕前的各位朋友，您先别急着划走！今儿说的这位{name}，结局我先撂这儿——……"
-     "（抛一个反常识的结果）可您倒回去几十年看，他当初啊……"),
-    ("摆龙门阵",
-     "诸位，茶刚沏上！今儿咱摆摆{name}的龙门阵，茶您端着，故事您听着——……（引出起点）"),
-    ("顺口溜定场",
-     "各位街坊，各位朋友，大家好！先给您来两句顺口溜：……（两句押韵打油诗，贴合本主儿）。"
-     "说得不好您多担待——今儿咱讲的就是{name}。……（一句引子）"),
-    ("自嘲谦辞",
-     "大哥大姐们，您各位赏个脸！我一个说书的，别的本事没有，就会翻旧账。"
-     "今儿翻出来的这位主儿——{name}。……（一句引子）"),
-    ("互动发问",
-     "各位叔伯婶子、兄弟姐妹，我先问您各位一句：您……（抛一个跟今天日子挂钩的小问题）？"
-     "嘿，今儿要说的{name}，比这还带劲。……（一句引子）"),
-    ("今昔对照",
-     "各位老板，各位打工人，大家辛苦啦！现如今天天说……（拿今天的事起头），可您知道那年头……吗？"
-     "今儿咱就说{name}，这位啊……（一句引子）"),
-    ("镜头回倒",
-     "各位观众朋友，您各位坐好喽！镜头往回倒——……（给一个具体画面）"
-     "画面里这位主角不是别人，正是{name}。……（一句引子）"),
-    ("借景起兴",
-     "哟，各位来了您呐！赶上这么个……（时节/天气，一句寒暄），咱正适合说一段{name}的旧事。"
-     "……（一句引子）"),
-    ("报幕开戏",
-     "欢迎各位，欢迎您各位来听书！今儿这出戏，主角就是{name}。……（一句引子）"),
-    ("吆喝亮嗓",
-     "瞧一瞧、看一看了您呐——今儿个给各位说个狠的！说的是{name}。……（一句引子）"),
-    ("闲篇扯出",
-     "茶余饭后，各位没事儿吧？今儿个出门……（一句见闻），我一拍脑门想起一位古人——{name}。"
-     "……（一句引子）"),
-    ("先夸后转",
-     "在座各位，您各位可听好了！古往今来敢……的人不少，能像{name}这么……的真不多见。"
-     "……（一句引子）"),
-    # ---- 2026-12-19 22:58 追加：支点式开场（拿家常/时事/头条/节气/数字… 当由头拐进正题）----
-    ("支点·饭桌家常",
-     "各位朋友，今儿饭吃了没？您桌上要是有碗热乎白米饭，先别急着扒拉——听我唠两句。"
-     "今儿说的这位{name}，一辈子都在跟「吃」较劲。……（一句引子）"),
-    ("支点·菜价物价",
-     "各位街坊邻居，今儿逛菜市场了没？……（一句菜价/肉价的寒暄）哎，要说物价，"
-     "咱今儿聊的这位{name}，他当年过的日子，可比菜价扎心多了。……（一句引子）"),
-    ("支点·辅导作业",
-     "各位宝爸宝妈，今儿辅导作业血压上来没？哈哈，先消消气。要说念书这事，"
-     "今儿这位{name}小时候啊……（一句引子）"),
-    ("支点·今天头条",
-     "各位观众朋友，这两天的头条热搜您各位瞧了没？……（泛泛说一句如今的热闹话题，别编具体新闻）"
-     "要论劲爆，今儿这位{name}当年那档子事，比热搜还炸。……（一句引子）"),
-    ("支点·时事新闻",
-     "各位听友，今儿早上刷新闻了没？……（泛泛提一句当下的时事现象）"
-     "咱也来凑个热闹，聊聊{name}这桩旧闻。……（一句引子）"),
-    ("支点·加班职场",
-     "各位打工人，今儿个班加完了没？先喘口气。要说打工人的难处，"
-     "{name}这一路走来，可比您各位加班刺激多了。……（一句引子）"),
-    ("支点·房贷存钱",
-     "各位朋友，今儿问您一句：这月房贷还上了没？……（一句自嘲）要说存钱难，"
-     "{name}当年那日子，才叫一个手头紧。……（一句引子）"),
-    ("支点·楼下大爷",
-     "各位街坊，今儿下楼遛弯，碰见大爷下棋了没？……（一句寒暄）"
-     "大爷嘴里那句老话，今儿正好对上一个人——{name}。……（一句引子）"),
-    ("支点·时令节气",
-     "各位朋友，今儿赶上……（一个节气/时令/天气，寒暄一句吃没吃、热不热），您各位先歇着。"
-     "说来也巧，{name}这一生，也在这个时节上转过弯。……（一句引子）"),
-    ("支点·过节放假",
-     "各位观众朋友，今儿这两天正赶上……（节日/放假），您各位歇过来了没？"
-     "过节的空当，给各位添一段{name}的热闹。……（一句引子）"),
-    ("支点·追剧看球",
-     "各位朋友，昨晚那……（剧/球/比赛的寒暄，一句带过）您各位瞧了没？"
-     "要说剧情反转，{name}大半辈子，可比这离谱多了。……（一句引子）"),
-    ("支点·一个数字",
-     "各位听友，今儿先给各位报个数：……（一个今昔对比的数字或今天的常见数字）。"
-     "信不信由您，{name}那年代，这数更要命。……（一句引子）"),
-    ("支点·一句老话",
-     "各位朋友，咱先唠句老话：……（一句俗语，如「人挪活，树挪死」）。"
-     "这话我今儿想送给{name}——他这一辈子，真就应在这句话上。……（一句引子）"),
-    ("支点·一个地名",
-     "各位朋友，您各位要是哪天路过……（今天的一个地名/城市），回头多瞧一眼。"
-     "那地方啊，就是{name}故事的起点。……（一句引子）"),
-    ("支点·孩子发问",
-     "各位当爹当妈的，您家孩子是不是也问过您：……（一个童言无忌的问题）？"
-     "哎，好问题！今儿我就拿这个问题，给咱说说{name}。……（一句引子）"),
-    ("支点·先辟个谣",
-     "各位朋友，说起{name}，很多人脑子里就是……（一句流行误解）——"
-     "嘿，这事儿还真不全是那么回事。今儿咱把话说清楚。……（一句引子）"),
-    ("支点·长辈念叨",
-     "各位朋友，您家老人嘴边是不是老挂着一句「那年头……」？……（一句寒暄）"
-     "今儿咱说的{name}，就是「那年头」三个字的极致。……（一句引子）"),
-    ("支点·一盘棋局",
-     "各位观众朋友，有爱下棋的不？一局棋眼看要输，愣是让人翻了盘——"
-     "今儿讲的{name}，前半盘比这还悬。……（一句引子）"),
-    ("支点·听过的戏",
-     "各位朋友，有爱听戏、听歌的不？……（一句寒暄，提一句唱词/老歌泛称）"
-     "今儿说的这位{name}，比戏文还像戏文。……（一句引子）"),
-    ("支点·做买卖",
-     "各位老板、各位做买卖的，今儿生意还行吧？……（一句寒暄）"
-     "要说精明、会算账，{name}这一路，可一点不比做买卖的差。……（一句引子）"),
-    ("支点·天气抱怨",
-     "各位朋友，今儿个这天气您各位受得了吗？……（一句冷热下雨的寒暄）"
-     "说来也巧，{name}当年，也赶上一场天灾。……（一句引子）"),
-    # ---- 2026-12-19 23:02 追加：短视频梗 / 饭圈弹幕 / 考试季 / 旅游打卡（用户点名四类支点）----
-    ("支点·刷短视频",
-     "各位朋友，今儿刷短视频刷到半夜没？哈哈，先别急着怪算法。今儿咱也整一段——"
-     "讲个比短视频还上头的人，{name}。……（一句引子）"),
-    ("支点·短视频反转",
-     "各位朋友，今儿刷到那种开头三秒就反转的短视频没？……（一句寒暄，调侃一句「三秒一个爆点」）"
-     "要论反转，{name}这一辈子，比您刷到的哪条都离谱。……（一句引子）"),
-    ("支点·直播带货",
-     "各位老铁，今儿直播间蹲了没？……（一句寒暄）要说带节奏、抢流量，"
-     "{name}当年那才是顶流。……（一句引子）"),
-    ("支点·弹幕护体",
-     "各位观众朋友，今儿开弹幕了没？满屏一句「前方高能」，您就知道重头戏来了。"
-     "今儿这段，我提前给各位刷一条：前方高能——主角{name}。……（一句引子）"),
-    ("支点·饭圈打榜",
-     "各位家人们，今儿给偶像打榜、做数据了没？……（一句寒暄）要说铁杆粉丝，"
-     "{name}当年那帮追随者，可比今天的饭圈还疯。……（一句引子）"),
-    ("支点·弹幕吵史剧",
-     "各位朋友，弹幕里是不是天天为一句古装剧台词吵翻天？……（一句寒暄）"
-     "今儿咱把这段旧账按正史理明白——主角{name}。……（一句引子）"),
-    ("支点·考试季",
-     "各位同学、各位家长，今儿考场外头太阳晒得慌吧？……（一句寒暄）"
-     "要说人生大考，{name}这一辈子考的，可比期末狠多了。……（一句引子）"),
-    ("支点·查分填志愿",
-     "各位考生、各位家长，今儿查分那一下心跳加速了吧？……（一句寒暄）"
-     "要说填志愿，{name}当年那道选择题，选错一步可就没了退路。……（一句引子）"),
-    ("支点·旅游打卡",
-     "各位朋友，今儿出去玩打卡了没？……（一句人挤人的寒暄）要说打卡，"
-     "{name}当年待过的那几个地方，您去了一准想拍照。……（一句引子）"),
-    ("支点·导航自驾",
-     "各位朋友，今儿出门开车挤景区了没？……（一句寒暄）要是把地图拉回那些年，"
-     "有个人走过的路线，比今天自驾还野——{name}。……（一句引子）"),
-    ("支点·美食打卡",
-     "各位朋友，今儿去哪儿打卡美食了没？……（一句寒暄）要论当地名吃，"
-     "{name}老家那一口，如今游客还得排队。……（一句引子）"),
-)
-
-# 招呼语池：写开篇时随机抽 2 句给模型参考（连同上面 3 条路数），免得一开口全是「各位看官老爷」。
-_STORY_GREETINGS = (
-    "列位看官",
-    "各位老少爷们儿",
-    "屏幕前的各位朋友",
-    "各位街坊邻居",
-    "各位叔伯婶子、兄弟姐妹",
-    "各位老板、各位打工人",
-    "各位观众朋友",
-    "哟，各位来了您呐",
-    "诸位，茶刚沏上，您各位坐",
-    "大哥大姐们，赏个脸",
-    "给各位请安了",
-    "各位吃了没？咱这就开讲",
-    "各位听友",
-    "欢迎各位来听书",
-    "瞧一瞧、看一看了您呐",
-    "茶余饭后，各位没事儿吧",
-    "在座各位，您各位可听好了",
-    "各位夜猫子们，晚上好",
-    "各位宝爸宝妈",
-    "各位刚下班的打工人",
-    "各位正在挤地铁的朋友",
-    "各位家里有老人的",
-    "各位爱看新闻的朋友",
-    "各位老铁",
-    "各位家人们",
-    "各位考生、各位家长",
-    "各位开弹幕的朋友",
-    "各位刷到这条的朋友",
-    "各位旅游搭子",
-    "各位老乡们",
-)
-
-
-# ===== 2026-12-20 22:16 用户要求：学「听风的蚕」的多种开头，发散多写一些，原有 46 条全保留不扔。
-# 听风式跟原「说书闲聊式」是两套互斥范式：
-#   说书式 = 先招呼→寒暄/支点→报题→留引子（严禁一上来报年份/进正题）；
-#   听风式 = 零寒暄、第一句就抛具体冲突/断言/疑问/场景，允许直接报年份，口语词「哎/您/咱」密集，自问自答。
-# 故独立成池、独立成规则，_opener_rule 里两套二选一（各 50%），旧池旧测试一律不动。
-# 7 种形式 × 变体 + 发散补充，共 19 条；发散时只借结构，本章现编，不许套固定签名（禁「大家好我是某某」）。
-_TINGFENG_OPENERS = (
-    # 1. 反常识疑问式
-    ("反常识·惨到极致",
-     "你说这人倒霉，能倒霉到什么份上？……（抛一个具体到扎心的惨状）"
-     "您猜这人是谁？——{name}。……（一句引子往下领）"),
-    ("反常识·旧账重翻",
-     "不是早……了吗？怎么又……？哎，这就是最奇怪的地方。"
-     "……（把反常点摆出来）今儿说的正是{name}。……（一句引子）"),
-    ("反常识·就这也能",
-     "就这？……（一个不起眼的起点/身份）也能干成大事？哎，您还真别不信。"
-     "今儿这位{name}就是这么个人。……（一句引子）"),
-    # 2. 断言式
-    ("断言·没有之一",
-     "咱今天说的这位，是……（一个领域里）最……的，没有之一。"
-     "……（一句硬核事实撑住这个断言）他叫{name}。……（一句引子）"),
-    ("断言·死路一条",
-     "可以说……（某强敌/某局面）碰上{name}，那只有死路一条啊。"
-     "……（先撂结论，再往下讲凭什么）……（一句引子）"),
-    ("断言·一手烂牌",
-     "今儿这位主儿，就是把一手烂牌打成王炸的人——{name}。"
-     "……（先说牌有多烂）……（一句引子）"),
-    # 3. 场景假设式
-    ("场景·把镜头拉回",
-     "咱把镜头拉回……（一个具体年份地点）。您想象一下："
-     "……（一个具体画面，人物正处在绝境）这就是{name}的开局。……（一句引子）"),
-    ("场景·你站在那儿",
-     "您要是站在……（那个时间那个地方），眼前……（具体处境），"
-     "您会怎么选？——当年{name}就站在这儿。……（一句引子）"),
-    # 4. 书接上回式（连载）
-    ("书接上回·抛扣子",
-     "咱书接上回。上回说到{name}……（接住上一集的悬念），"
-     "那……（抛出这集要解开的扣子）？……（一句引子）"),
-    # 5. 自嘲闲聊式
-    ("自嘲·为啥老讲苦命人",
-     "我做个说书的，天天跟各位唠这些老故事。有人问我，你为啥老讲苦命人？"
-     "哎，今儿这位{name}……（一句自嘲转正式）……（一句引子）"),
-    ("自嘲·没被封号",
-     "我这节目到现在还没被封号，这是为什么呢？难道是我水平特别高？"
-     "不是，是各位捧场。今儿咱说{name}……（一句引子）"),
-    # 6. 拟人代号式（沿用听风「大漂亮/熊猫家/本子家」的口吻，讲史换成身份/阵营代称）
-    ("代号·外号切入",
-     "咱今儿说的这位，小时候有个外号叫「……」。为啥？"
-     "……（解释了了）您瞧这名起得多随便。可就是这么个外号，后来成了{name}。……（一句引子）"),
-    ("代号·那边这位",
-     "那会儿……（对立方/阵营）那边有位主儿，专爱跟人较劲，"
-     "把{name}逼到……（具体处境）。今儿咱从头讲。……（一句引子）"),
-    # 7. 金句立人设式
-    ("金句·起点低不可怕",
-     "我常说一句话：起点低不可怕，可怕的是你认了。"
-     "今儿这位主儿——{name}，就是把……（一句概括）……（一句引子）"),
-    ("金句·别急着重（重音）",
-     "有句话我压箱底：……（一句贴合本主儿的硬话）。"
-     "这话放在{name}身上，那是再准不过。……（一句引子）"),
-    # 8. 发散补充：数字冲击 / 先辟谣 / 自问自答 /  precision细节
-    ("数字·报个数",
-     "今儿先给各位报个数：……（一个具体到扎眼的数字）。"
-     "您别小看这一个数，{name}那一辈子，就卡在这上头。……（一句引子）"),
-    ("辟谣·不是那么回事",
-     "说起{name}，很多人脑子里就是……（一句流行误解）。"
-     "嘿，这事儿还真不全是那么回事。今儿咱把话说清楚。……（一句引子）"),
-    ("自问自答·那有人说了",
-     "那有人说了：……（一个替听众问出的质疑）？"
-     "哎，您先别急，听我把{name}这段讲完，您自己判断。……（一句引子）"),
-    ("细节·坐标式",
-     "……（精确到年份/地名/数字的一句硬核事实），你看，我查得清楚吧。"
-     "这块地上站着的，就是{name}。……（一句引子）"),
-)
-
-
-# ===== 2026-12-20 22:48 用户要求：加集间衔接（三集里第2集怎么接第3集）。
-# 现状：章级已有「上一章结尾→下一章开头 + 章末留钩」，但单集生成 _draft_prompt 只知道本集，
-# 并发写集彼此不通气 → 第2集结尾和第3集开头各说各话。这里新增「集尾钩 + 集首承接」两套路数池，
-# 提示词里随机抽，接到 _draft_prompt（快样/单集）；全片 _section_prompt 的章级衔接不动。
-_EP_TAIL_BRIDGES = (
-    "可故事到这儿，才刚翻开最难的一页——{next}。下集咱接着讲。",
-    "您以为这就完了？真正要命的，是接下来那件事：{next}。",
-    "而这{name}的故事，最热闹的还在后头——{next}，且听下回。",
-    "可就在这个节骨眼上，一个人、一件事，把局面彻底掀翻了：{next}。",
-    "到这儿您可能出现一个问题：那后来呢？别急，{next}，咱下集接着唠。",
-    "话说回来，{name}这会儿的处境，还远没到头——{next}，那才是硬仗。",
-    "眼看着事情要成了，可老天爷偏偏不按剧本走——{next}，下集见分晓。",
-    "这段听着解气？先别急着乐，{next}那回事，才叫真正的惊心动魄。",
-)
-
-_EP_HEAD_BRIDGES = (
-    "上集咱说到{prev}，留了个扣子。今儿咱就把这扣子解开。",
-    "书接上回。上集讲到{prev}，那接下来呢？咱接着往下说。",
-    "上集末尾我给各位留了个悬念——{prev}。今儿这段，就从这儿接上。",
-    "您还记得上集那句「{prev}」不？今儿咱接着往下讲。",
-    "咱接着上集聊。上回说到{prev}，这回的剧情，可比上回还曲折。",
-    "上集聊到{prev}，有人就问了：那后来呢？别急，今儿就给您交代。",
-    "接着上回往下说。{prev}——这事儿没完，真正的重头戏在今儿。",
-)
-
-
-def _pick_ep_bridge(n: int = 2, which: str = "tail", rng=None):
-    """随机抽 n 条集间衔接路数；which='tail' 集尾钩 / 'head' 集首承接。"""
-    pool = _EP_TAIL_BRIDGES if which == "tail" else _EP_HEAD_BRIDGES
-    r = rng or random
-    return r.sample(list(pool), k=min(n, len(pool)))
-
-
-def _pick_story_openers(n: int = 3, rng=None):
-    """随机抽 n 条开场路数（不重复）；rng 可传 random.Random 便于测试固定。"""
-    r = rng or random
-    return r.sample(list(_STORY_OPENERS), k=min(n, len(_STORY_OPENERS)))
-
-
-def _pick_story_greetings(n: int = 2, rng=None):
-    """随机抽 n 句招呼语（不重复）。"""
-    r = rng or random
-    return r.sample(list(_STORY_GREETINGS), k=min(n, len(_STORY_GREETINGS)))
-
-
-def _pick_tingfeng_openers(n: int = 3, rng=None):
-    """随机抽 n 条听风式路数（不重复）。"""
-    r = rng or random
-    return r.sample(list(_TINGFENG_OPENERS), k=min(n, len(_TINGFENG_OPENERS)))
-
-
-def _opener_rule(name: str = "本主儿") -> str:
-    refs = "".join(
-        "     · 参考路数「%s」：%s\n" % (tag, tpl.replace("{name}", name))
-        for tag, tpl in _pick_story_openers(4)
-    )
-    # 2026-12-20 22:16 追加：听风式作为第二套范式，与说书式二选一（用户要"多种开头、不固定话语"）
-    tf_refs = "".join(
-        "     · 听风式路数「%s」：%s\n" % (tag, tpl.replace("{name}", name))
-        for tag, tpl in _pick_tingfeng_openers(3)
-    )
-    g1, g2 = _pick_story_greetings(2)
-    return (
-        "**本章是全书开篇，第 1 段就是整个故事的门面：先招呼看官、再唠两句闲篇，然后才慢慢入正题**：\n"
-        "   - 四步顺序一步都不能少，**严禁一上来就报年份、报人名、直接进正题**：\n"
-        "     ① 先招呼：一开口先跟台下打照面——**称呼必须换着来，别动不动就是「各位看官老爷」**；"
-        "这次随机抽到 2 句招呼可借：「%s」「%s」（挑一句现改、别照抄，也可换别的称呼；"
-        "不许拿「您敢信吗」当招呼）；\n"
-        "     ② 再寒暄/甩支点：1~2 句闲话套近乎——问个好、说说今儿的日子/天气/忙不忙、让您各位坐稳、沏壶茶；"
-        "也可以拿今天的一件小事当「支点」拐进正题：家常（吃饭、菜价、辅导作业、加班、房贷）、"
-        "时事新闻、当天头条热搜、短视频/直播热梗、弹幕/饭圈话术、考试季、旅游打卡、"
-        "节气时令、过节放假、追剧看球、一个数字、一句老话、一个地名、"
-        "孩子发问、先辟个谣、长辈念叨……支点点到即止、一两句就得，要像真人在台上跟观众打照面，"
-        "不是念报幕词；\n"
-        "     ③ 再报题：亮出今天要讲的主儿——%s（可以正着报，也可以先卖关子再报）；\n"
-        "     ④ 末句留引子把人往下领（「别急，咱从头说起」「您且听我慢慢道来」），下一段再正式进故事。\n"
-        "   - **开场白不能每次一个样**：这次随机抽到下面 4 种路数作参考，挑一种最贴%s的现编，"
-        "**只借路数、不许照抄原句、不许每次都从「醒木一拍」起头**（全书只此一次开篇，后续章节自然承接）：\n"
-        "%s"
-        "   - **支点红线**：拿新闻/头条/热搜作支点时只许泛泛而谈（「这两天新闻里老听见……」「今儿热搜您瞧了没」），"
-        "**不得编造具体的新闻标题、人名、地名、数字或事件**；家常、数字、老话、俗语同样只当类比引子，"
-        "点到即止，绝不能把段子当史实。\n"
-        "   - 禁用「您敢信吗」「你敢信吗」「谁能想到」「很少有人知道」这类烂大街开场白，"
-        "也禁用「某某年，某某出生」的平铺直叙；\n"
-        "   - 开场白、顺口溜、关子只能基于本集史实，不得编造。\n"
-        "   - **两套开场范式二选一（2026-12-20 新增，不许每次都是说书式）**：\n"
-        "     ① 上面那套「说书闲聊式」——先招呼→寒暄/支点→报题→留引子，四步齐全；或\n"
-        "     ② 下面这套「听风评书式」——**零寒暄，第一句就抛具体冲突/断言/疑问/场景，"
-        "可以直接报年份、报地名、直接进正题**，口语词「哎、啊、呢、咱、您」密集，"
-        "多用自问自答（「那有人说了……？」「哎，您还别不信」）；"
-        "不许套固定签名（禁「大家好，我是某某」「各位老乡们」），"
-        "也不许用「您敢信吗」「谁能想到」这类烂大街钩子。\n"
-        "     这次随机抽到下面 3 条听风式路数作参考，**挑一种最贴%s的现编，"
-        "只借路数、不许照抄原句**；两套里选一套用到底即可，不必两套都写：\n"
-        "%s"
-    ) % (g1, g2, name, name, refs, name, tf_refs)
 
 
 def _plan_prompt(name: str, episodes: int) -> str:
-    return (
-        "你是把历史讲成爆款故事的内容策划。请为「%s」规划 %d 集解说分集方案（风格：像说书人讲故事，"
-        "有笑点、有悬念，不是念稿子）。\n"
-        "硬性要求：\n"
-        "1. 只依据正史（如《史记》《汉书》《三国志》《后汉书》等）与可靠学术研究，不得采用演义、小说、影视剧情。\n"
-        "2. 集数由故事线自然节点决定，标题要具体（不要「第一集」这种空标题）。\n"
-        "3. 每集给一句话主旨 + 3 个必须讲到的关键事件。\n"
-        "4. 只输出 JSON，不要任何解释、不要代码围栏。格式：\n"
-        '{"episodes":[{"no":1,"title":"...","summary":"...","key_points":["...","...","..."]}]}\n'
-    ) % (name, episodes)
+    return _story_cloud_prompt("_plan_prompt", name=name, episodes=episodes)
 
 
 def _draft_prompt(name: str, ep_title: str, ep_summary: str, key_points, paragraphs: int,
                   ep_no: int = 1, total_eps: int = 1, prev_title: str = "", next_title: str = "") -> str:
-    pts = "；".join(key_points or []) or "按故事线自然展开"
-    # 2026-12-20 22:48 集间衔接：非首集开头接上一集、非末集结尾钩下一集（快样/单集生成用）
-    bridge_rule = ""
-    if total_eps > 1:
-        head_hint = ""
-        if prev_title:
-            head_tpls = _pick_ep_bridge(2, "head")
-            head_hint = (
-                "   - **本集不是第一集**：第 1 段开头要自然接住上一集《%s》的结尾（书接上回/上集说到……），"
-                "只借下面路数的结构、不许照抄原句：\n%s"
-            ) % (prev_title, "".join("     · %s\n" % t.replace("{prev}", prev_title) for t in head_tpls))
-        tail_hint = ""
-        if next_title:
-            tail_tpls = _pick_ep_bridge(2, "tail")
-            tail_hint = (
-                "   - **本集不是最后一集**：最后一段必须留钩子把听众引向下一集《%s》，"
-                "停在一个没讲完的悬念上，不要用总结/感慨收尾；只借下面路数的结构、不许照抄原句：\n%s"
-            ) % (next_title, "".join("     · %s\n" % t.replace("{next}", next_title).replace("{name}", name) for t in tail_tpls))
-        if head_hint or tail_hint:
-            bridge_rule = (
-                "7. **集间衔接（共 %d 集，本集是第 %d 集）**：\n%s%s"
-            ) % (total_eps, ep_no, head_hint, tail_hint)
-    return (
-        "你是把历史讲得让人停不下来的故事博主/说书人，正在为「%s」写第 %s 集的解说词。\n"
-        "本集主旨：%s\n本集必须讲到的关键事件：%s\n\n"
-        "硬性要求：\n"
-        "1. 只写正史可考的内容（史书原文口径），不得出现演义情节、不得虚构对白和心理活动。\n"
-        "2. 共写 %d 段，每段 45-90 字，像讲故事一样口语、能直接拿去配音。\n"
-        "3. 每段单独一行，不要编号、不要「第X段」、不要空行、不要任何解释或标题。\n"
-        "4. 写完后另起一行输出「===出处===」，然后用一行列出本集引用的 3-6 条史料出处"
-        "（形如《史记·白起王翦列传》），用「、」分隔。\n"
-        "5. %s"
-        "6. 其余段落照样要有包袱和钩子，这套开场白只用在第 1 段。\n"
-        "%s%s"
-    ) % (name, ep_title, ep_summary, pts, paragraphs, _opener_rule(name), bridge_rule, _STORY_STYLE_RULES)
+    return _story_cloud_prompt("_draft_prompt", name=name, ep_title=ep_title,
+                               ep_summary=ep_summary, key_points=key_points,
+                               paragraphs=paragraphs, ep_no=ep_no, total_eps=total_eps,
+                               prev_title=prev_title, next_title=next_title)
 
 
 # 模型爱在正文里塞元叙述、写作指令、字数标注，以及夹带英文单词。
@@ -1330,7 +964,7 @@ def _dedup_similar_paras(ps, thr: float = 0.55):
 
 
 def _save(name: str, payload: dict) -> str:
-    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    safe = _story_safe_name(name)
     d = os.path.join(STORY_ROOT, safe)
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, "draft_ep%s.json" % payload.get("episode", 1))
@@ -1342,7 +976,7 @@ def _save(name: str, payload: dict) -> str:
 
 def _save_full(name: str, payload: dict) -> str:
     """完整一生大稿落盘：写 <名字>/full.json（未分集），与 draft_ep<N>.json 分开存放。"""
-    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    safe = _story_safe_name(name)
     d = os.path.join(STORY_ROOT, safe)
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, "full.json")
@@ -1350,6 +984,75 @@ def _save_full(name: str, payload: dict) -> str:
         json.dump(payload, fh, ensure_ascii=False, indent=2)
     _schedule_pronounce(name, payload.get("paragraphs") or [])
     return path
+
+
+# ===== 讲史 AI 积分门禁（2026-12-22）=====
+# 与解说同口径但完全独立：入口只读 can_afford（不足 402 MEMBER_QUOTA|），
+# 产出成功落盘/出片后才 gate_message 真扣（失败不扣），且不消耗解说每日次数。
+def _story_bill(op: str, duration_sec: float = 0.0, owner: str = "") -> dict:
+    import membership as _mem
+    unit = max(0, int(_mem.credit_cost(op)))
+    units = (max(1, int(math.ceil(max(0.0, float(duration_sec or 0.0)) / 1800.0)))
+             if op == "story_render" else 1)
+    return {"op": op, "units": units, "cost": unit * units, "owner": owner, "story": True}
+
+
+def _story_owner(request: Request) -> str:
+    try:
+        return app._task_owner(request) or ""
+    except Exception:
+        return ""
+
+
+def _story_precheck(request: Request, op: str, duration_sec: float = 0.0) -> dict:
+    """只读余额校验：不足抛 402 MEMBER_QUOTA|，不扣分、不烧试用名额。"""
+    import membership as _mem
+    from user_membership import current_member_store
+    bill = _story_bill(op, duration_sec, _story_owner(request))
+    # 无 HTTP 请求上下文（如既有单测直接调函数）→ 无法判定归属，跳过门禁与落账，
+    # 绝不误碰真实用户积分账本。生产 FastAPI 一定注入 request。
+    if request is None:
+        bill["skip_charge"] = True
+        return bill
+    if bill["cost"] <= 0:
+        return bill
+    try:
+        store = current_member_store(request)
+    except Exception as exc:  # noqa: BLE001
+        # 安全审计 2026-12-22 P2：此前 fail-open 直接放行（异常时不扣费）。
+        # 改为 fail-closed：无法确认余额时拒绝产出，避免白嫖积分。
+        raise app.HTTPException(
+            status_code=503,
+            detail="积分校验暂不可用，请稍后重试（未扣费）",
+        ) from exc
+    msg = _mem.can_afford(store, bill["op"], total=bill["cost"])
+    if msg:
+        raise app.HTTPException(status_code=402, detail="MEMBER_QUOTA|" + msg)
+    return bill
+
+
+def _story_charge_on_success(bill: dict) -> dict:
+    """产出成功落账口：失败绝不调用；记账异常吞掉，不影响已产出文稿/成片。"""
+    bill = dict(bill or {})
+    if bill.get("skip_charge"):
+        return {"ok": True, "charged": []}
+    op = str(bill.get("op") or "")
+    cost = int(bill.get("cost") or 0)
+    if not op or cost <= 0:
+        return {"ok": True, "charged": []}
+    try:
+        import membership as _mem
+        from user_membership import store_for_owner
+        store = store_for_owner(str(bill.get("owner") or ""))
+        msg = _mem.gate_message(store, op, reason="story:" + op, cost=cost)
+        if msg:
+            _log.warning("[story] 产出后扣费未成功（余额不足，文稿/成片照常交付）op=%s cost=%s: %s",
+                         op, cost, msg)
+            return {"ok": True, "charged": []}
+        return {"ok": True, "charged": [op], "cost": cost}
+    except Exception:
+        _log.exception("[story] 产出后扣费异常（不影响已产出内容）op=%s", op)
+        return {"ok": False, "charged": []}
 
 
 # ===== 多音字读音根除（2026-12-16）=====
@@ -1412,29 +1115,7 @@ def _pron_source(key: str, notes: dict) -> str:
 
 
 def _pron_prompt(name: str, paragraphs: list) -> str:
-    # 2026-12-17 带语境校对：旧prompt让模型「只给最短词」，脱离句子导致把
-    # 「朱五四(sì)」误当「朱重四(chóng)」。现在要求先读完整句、结合语义判断，
-    # 每条附上「出现在哪句(q)+为什么这个音(r)」，供人工在清单里看着语境复核。
-    # value 仍用读音无歧义的同常见字替换（TTS 只吃纯文本，不支持拼音标注）。
-    block = "\n".join("%d. %s" % (i + 1, p) for i, p in enumerate(paragraphs[:400]))
-    return (
-        "你是中文配音审校。下面是一段历史解说词，请为配音校对读音。\n"
-        "【第一步·必须做】逐句通读，结合上下文理解每个专有名词在这句话里到底指什么，"
-        "再判断读音。绝不能只看字形联想：例如「朱五四」是朱元璋父亲的名（四读 sì），"
-        "不能因为长得像「朱重四」就判成 chóng；「曾国藩」的「曾」在此读 zēng 是因它是人名。\n"
-        "【第二步】只挑出「按常规字读会读错、影响听感」的词，尤其是小名、年号、地名、复姓、生僻多音字。\n"
-        "硬性要求：\n"
-        "1. 每条只给最短的错读片段（如「重八」而非整句），必须两字及以上，绝不输出单个字"
-        "（单字会误伤「曾经」「重要」这类正常词）；读音正常的字一个都不要列。\n"
-        "2. 字数必须一致，用读音相同/极近、本身无多音歧义的常见字替换（「重八」→「崇八」）。"
-        "不要用拼音、不要加注音、不要改字义。\n"
-        "3. 每条都要给 q=它出现的那句原文（照抄，便于人工核对语境），r=一句话说明为什么这里读这个音。\n"
-        "4. 只输出 JSON 对象：{\"重八\":{\"v\":\"崇八\",\"q\":\"朱元璋小名重八\",\"r\":\"此处重读chóng，不读zhòng\"}}；"
-        "没有要纠正的词就输出 {}。\n"
-        "5. 不要任何解释、不要代码围栏、不要 Markdown。\n\n"
-        "人物：%s\n解说词：\n%s"
-        % (name or "这位人物", block)
-    )
+    return _story_cloud_prompt("_pron_prompt", name=name, paragraphs=paragraphs)
 
 
 def _merge_pron_dict(new: dict) -> int:
@@ -1534,7 +1215,7 @@ def story_save(payload: StorySaveRequest) -> dict:
     if not paras:
         raise app.HTTPException(status_code=400, detail="文稿是空的，没有可保存的内容")
     episode = max(1, min(int(payload.episode or 1), 12))
-    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    safe = _story_safe_name(name)
     d = os.path.join(STORY_ROOT, safe)
     # 完整一生：整本正文属于 full.json，回写时绝不能落进某一集文件（会覆盖分集结果）
     life = (payload.scope or "") == "life"
@@ -1618,7 +1299,7 @@ def story_latest(name: str = "") -> dict:
     cand = []
     nm = (name or "").strip()
     if nm:
-        safe = re.sub(r"[\\/:*?\"<>|]", "_", nm).replace("..", "_").strip()
+        safe = _story_safe_name(nm)
         p = os.path.join(STORY_ROOT, safe, "full.json")
         if safe and os.path.isfile(p):
             cand.append((p, safe))
@@ -2085,7 +1766,7 @@ def story_materials(payload: StoryMaterialsRequest) -> dict:
     if not name:
         raise app.HTTPException(status_code=400, detail="请先输入人物名字")
     episode = max(1, min(int(payload.episode or 1), 12))
-    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    safe = _story_safe_name(name)
     draft = os.path.join(STORY_ROOT, safe, "draft_ep%s.json" % episode)
     title, sec_titles, paras = "", [], []
     if os.path.isfile(draft):
@@ -2725,7 +2406,7 @@ def story_materials(payload: StoryMaterialsRequest) -> dict:
 
 
 @router.post("/api/story/render")
-def story_render(payload: StoryRenderRequest) -> dict:
+def story_render(payload: StoryRenderRequest, request: Request = None) -> dict:
     """定稿出片：把审核后的文稿变成解说管线能吃的 script.json，交给现成引擎渲染。
 
     不重写 TTS / 字幕 / 合成 —— 复用 commentary-pipeline 的 `--edit-only` 分支：
@@ -2735,6 +2416,7 @@ def story_render(payload: StoryRenderRequest) -> dict:
     返回的 job_id 用现有 `GET /api/commentary/{job_id}` 轮询进度与成片路径，
     所以进度、步骤、解说历史天然复用，不需要再建一套。
     """
+    _inject_tuning_token()
     if not getattr(app, "COMMENTARY_ENABLED", False):
         raise app.HTTPException(status_code=503, detail="该实例未启用解说/出片功能")
     name = (payload.name or "").strip()
@@ -2784,7 +2466,7 @@ def story_render(payload: StoryRenderRequest) -> dict:
     video = vids[0]
 
     episode = max(1, min(int(payload.episode or 1), 12))
-    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    safe = _story_safe_name(name)
     draft = os.path.join(STORY_ROOT, safe, "draft_ep%s.json" % episode)
     if not os.path.isfile(draft):
         raise app.HTTPException(status_code=404, detail="找不到这一集文稿，请先创作并保存")
@@ -2835,6 +2517,10 @@ def story_render(payload: StoryRenderRequest) -> dict:
                 "script_path": _old_story.get("script_path") or "",
                 "vision": _old_story.get("vision") or {}}
 
+    # 积分门禁：只读校验余额（不足 402，不让用户白等几分钟准备素材），
+    # 账单随 job 落库，由 app._commentary_charge_on_success 在成片产出成功后真扣。
+    _bill = _story_precheck(request, "story_render", min(dur, need))
+
     job_id = app.uuid.uuid4().hex[:12]
     title = (data.get("title") or ("%s 第%d集" % (name, episode))).strip()
     voice = (payload.voice or "").strip() or app.COMMENTARY_VOICE
@@ -2867,7 +2553,7 @@ def story_render(payload: StoryRenderRequest) -> dict:
     with app._commentary_lock:
         _job = {
             "status": "preparing", "error": "", "output_path": "", "progress": [],
-            "steps": [], "logs": [], "src_path": video, "title": title, "billing": {},
+            "steps": [], "logs": [], "src_path": video, "title": title, "billing": _bill,
             "prep_started_at": time.time(),
             "story": {"name": name, "episode": episode, "paragraphs": len(paras),
                       "script_path": "", "video_duration": _dur_out,
@@ -3081,7 +2767,7 @@ def story_render(payload: StoryRenderRequest) -> dict:
 
 
 @router.post("/api/story/draft")
-def story_draft(payload: StoryDraftRequest) -> dict:
+def story_draft(payload: StoryDraftRequest, request: Request = None) -> dict:
     """生成分集方案 + 指定集文稿（真调模型，约十几秒）。"""
     name = (payload.name or "").strip()
     if not name:
@@ -3091,6 +2777,7 @@ def story_draft(payload: StoryDraftRequest) -> dict:
     episode = max(1, min(int(payload.episode or 1), 12))
     paragraphs = max(4, min(int(payload.paragraphs or 12), 40))
     episodes = max(1, min(int(payload.episodes or 3), 8))
+    _bill = _story_precheck(request, "story_write")
 
     t0 = time.time()
     plan_raw, plan_usage = _chat(_plan_prompt(name, episodes), max_tokens=1600, temperature=0.5)
@@ -3143,32 +2830,32 @@ def story_draft(payload: StoryDraftRequest) -> dict:
             status_code=502,
             detail="模型没有返回正文（多半是思考 token 吃满了 max_tokens），请重试一次",
         )
+    _story_charge_on_success(_bill)
+    out["billing"] = {"cost": _bill["cost"], "op": _bill["op"]}
     return out
 
 
 @router.post("/api/story/polish")
-def story_polish(payload: StoryPolishRequest) -> dict:
+def story_polish(payload: StoryPolishRequest, request: Request = None) -> dict:
     """按用户要求精修文稿：text=单段；texts=整篇分批润色（段数严格守恒）。"""
     instruction = (payload.instruction or "").strip() or "更口语、更有钩子，保持史实不变"
     name = (payload.name or "").strip()
-    who = ("（人物：%s）" % name) if name else ""
     texts = [str(t).strip() for t in (payload.texts or []) if str(t).strip()]
+    _bill = _story_precheck(request, "story_polish")
 
     if not texts:
         text = (payload.text or "").strip()
         if not text:
             raise app.HTTPException(status_code=400, detail="段落内容为空")
-        prompt = (
-            "下面是一段历史解说词%s，请按这个要求改写：%s\n"
-            "硬性要求：只改表达，不改史实；不得加入演义情节；只输出改写后的一段正文，"
-            "不要解释、不要引号、不要编号。\n\n原文：\n%s"
-            % (who, instruction, text)
-        )
+        prompt = _story_cloud_prompt("_polish_prompt_single", name=name,
+                                     instruction=instruction, text=text)
         content, usage = _chat(prompt, max_tokens=1200, temperature=0.8)
         content = _strip_fence(content).strip().strip('"').strip()
         if not content:
             raise app.HTTPException(status_code=502, detail="模型没有返回内容，请重试")
-        return {"text": content, "usage": usage}
+        _story_charge_on_success(_bill)
+        return {"text": content, "usage": usage,
+                "billing": {"cost": _bill["cost"], "op": _bill["op"]}}
 
     # 全文润色：一次 10 段。实测单段 60~90 字，10 段输出约 900 字，
     # 一次给 24 章 500 段会撑爆 max_tokens 并被截断 → 段数守恒是硬指标，必须分批。
@@ -3179,21 +2866,9 @@ def story_polish(payload: StoryPolishRequest) -> dict:
     for s0 in range(0, len(texts), 10):
         batch = texts[s0:s0 + 10]
         block = "\n".join("%d. %s" % (i + 1, t) for i, t in enumerate(batch))
-        prompt = (
-            "你是把历史讲得让人停不下来的故事博主/说书人（口语、讲故事、有笑点有悬念，绝不念稿）。"
-            "下面是「%s」的解说稿第 %d—%d 段（全文共 %d 段），"
-            "请按这个要求润色：%s\n"
-            "硬性要求：\n"
-            "1. 只改表达，不改史实；不得加入演义、野史、影视剧情；不得虚构对白与心理活动。\n"
-            "   保持原文的讲故事口吻（口语、调侃、悬念），不要改回书面语/论文腔。\n"
-            "2. 全文必须是中文，禁止夹带英文单词。\n"
-            "3. 必须原样返回 %d 段，顺序不变，每段单独一行；"
-            "第 1 段若已是说书开场（招呼看官/寒暄/报题/引子）要原样保留，最后一段若有留钩要保留；"
-            "不要编号、不要小标题、不要解释。\n"
-            "4. 只输出 JSON：{\"texts\":[\"第1段\",\"第2段\"]}。\n\n原文：\n%s"
-            % (name or "这位人物", s0 + 1, s0 + len(batch), len(texts),
-               instruction, len(batch), block)
-        )
+        prompt = _story_cloud_prompt("_polish_prompt_batch", name=name,
+                                     instruction=instruction, s0=s0,
+                                     batch=batch, total=len(texts))
         content, usage = _chat(prompt, max_tokens=2600, temperature=0.7)
         usage_all["calls"] = int(usage_all["calls"]) + 1
         for k in ("prompt_tokens", "completion_tokens"):
@@ -3210,7 +2885,9 @@ def story_polish(payload: StoryPolishRequest) -> dict:
             if len(got) != len(batch):
                 got = batch
         out.extend([str(x).strip() or batch[i] for i, x in enumerate(got)])
-    return {"texts": out, "paragraphs": len(out), "usage": usage_all}
+    _story_charge_on_success(_bill)
+    return {"texts": out, "paragraphs": len(out), "usage": usage_all,
+            "billing": {"cost": _bill["cost"], "op": _bill["op"]}}
 
 
 # ─────────────────────── 完整一集：分批生成 ───────────────────────
@@ -3220,90 +2897,18 @@ def story_polish(payload: StoryPolishRequest) -> dict:
 
 def _outline_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, key_points, sections: int,
                     per_sec: int, life: bool = False) -> str:
-    pts = "；".join(key_points or []) or "按故事线自然展开"
-    if life:
-        # 完整一生：一次规划整个人物生平，章节是叙事单元（后面审完再决定怎么切成集）
-        return (
-            "你是严谨的历史解说总编。正在为「%s」制作一部**讲透其完整一生**的解说长稿（暂不分集）。\n"
-            "必须覆盖此人从出生到去世的主要阶段，重点事件线索：%s\n\n"
-            "请把此人一生拆成 %d 个**连续**章节，每章大约 %d 段解说（每段 45-90 字）。\n"
-            "硬性要求：\n"
-            "1. 章节按时间/因果顺序推进，从出生一路讲到去世，**不得重复同一事件**，不得在中途完结。\n"
-            "2. 每章标题要具体（如「鄱阳湖决战」「废丞相」，不要「第一部分」这种空标题）。\n"
-            "3. 每章给 3 个必须讲到的要点，**每条不超过 30 字**，要带制度、数字、人物关系这类硬信息。\n"
-            "4. 只输出 JSON，不要解释、不要代码围栏。格式：\n"
-            '{"sections":[{"no":1,"title":"...","points":["...","...","..."]}]}\n'
-        ) % (name, pts, sections, per_sec)
-    return (
-        "你是严谨的历史解说总编。正在为「%s」制作第 %d 集《%s》。\n"
-        "本集主旨：%s\n本集必须讲到的关键事件：%s\n\n"
-        "请把这一集拆成 %d 个**连续**章节，每章大约 %d 段解说（每段 45-90 字）。\n"
-        "硬性要求：\n"
-        "1. 章节按时间/因果顺序推进，从开场到收尾，**不得重复同一事件**。\n"
-        "2. 每章标题要具体（不要「第一部分」这种空标题）。\n"
-        "3. 每章给 3 个必须讲到的要点，**每条不超过 30 字**，要带制度、数字、人物关系这类硬信息。\n"
-        "4. 只输出 JSON，不要解释、不要代码围栏。格式：\n"
-        '{"sections":[{"no":1,"title":"...","points":["...","...","..."]}]}\n'
-    ) % (name, ep_no, ep_title, ep_summary, pts, sections, per_sec)
+    return _story_cloud_prompt("_outline_prompt", name=name, ep_no=ep_no,
+                               ep_title=ep_title, ep_summary=ep_summary,
+                               key_points=key_points, sections=sections,
+                               per_sec=per_sec, life=life)
 
 
 def _section_prompt(name: str, ep_no: int, ep_title: str, ep_summary: str, all_titles, sec, k: int,
                     total: int, prev_tail: str, per_sec: int, life: bool = False) -> str:
-    order = " → ".join(all_titles) if all_titles else ""
-    pts = "；".join(sec.get("points") or [])
-    tail = ("上一章结尾是：「%s」——本章开头要自然接上，不要重复上一章讲过的事。\n" % prev_tail) if prev_tail else ""
-    # 说书开场只加在全书/全片的第 1 章（k==1），后续章节保持自然承接，不重复制造钩子。
-    # 2026-12-19 22:50 用户要求：开场要「招呼看官老爷→寒暄→报题→引子」，多备几套路数随机抽，
-    # 每次开头不一样，不能一上来没寒暄就进正题 → 见 _STORY_OPENERS / _opener_rule。
-    hook_rule = ("7. " + _opener_rule(name)) if k == 1 else ""
-    # 章末留钩：下一章标题来自大纲（并发写章时拿不到上一章实际结尾，但下章标题已知），
-    # 让每章最后一段停在一个没讲完的悬念上，避免每章都用总结/感慨收尾回到念稿感。
-    next_title = ""
-    if all_titles and 0 <= k < len(all_titles):
-        next_title = str(all_titles[k] or "")
-    tail_rule = (
-        "8. **本章最后一段必须留钩子**：停在一个没讲完的悬念上，把听众往下一章《%s》引"
-        "（例：「可谁也没想到，真正的大麻烦，很快就来了」），不要用感慨、点评或总结收尾。\n"
-    ) % next_title if next_title else ""
-    style_block = _STORY_STYLE_RULES + hook_rule + tail_rule
-    if life:
-        return (
-            "你是把历史讲得让人停不下来的故事博主/说书人。正在为「%s」写一部讲透其完整一生的解说长稿"
-            "（暂不分集），本稿主线：%s\n"
-            "全书章节顺序：%s\n\n"
-            "现在写第 %d/%d 章《%s》，本章必须讲到：%s\n"
-            "%s\n"
-            "硬性要求：\n"
-            "1. 写 %d 段，每段 45-90 字，像讲故事一样口语、可直接拿去配音；"
-            "每段都要带「您」或「您各位」，至少有一句相声式捧逗/包袱/悬念，禁止写成平铺直叙的史书句。\n"
-            "2. 只写正史可考内容（如《明史》《明太祖实录》《国榷》等），不得采用演义、野史、影视剧情；"
-            "不得编造原话对白与心理细节（史书记载可意译成人物口气的转述，见风格 F）。\n"
-            "3. 制度、数字、人物关系这些硬信息照样要讲，但要用大白话和对比讲活，"
-            "不要只写「很惨」「很厉害」这种空话。\n"
-            "4. **全文必须是中文**，禁止夹带任何英文单词（实测模型会冒出 neighbors、actually 这类词），"
-            "外来词用中文表述。\n"
-            "5. **不要写「本章盘点」「本节小结」「以上就是」这类元叙述**，每一段都必须是能直接配音的正文。\n"
-            "6. 每段单独一行，不要编号、不要小标题、不要解释、不要空行。\n"
-            "%s"
-        ) % (name, ep_summary, order, k, total, sec.get("title", ""), pts, tail, per_sec, style_block)
-    return (
-        "你是把历史讲得让人停不下来的故事博主/说书人，正在为「%s」第 %d 集《%s》写解说词，"
-        "本集主旨：%s\n"
-        "全片章节顺序：%s\n\n"
-        "现在写第 %d/%d 章《%s》，本章必须讲到：%s\n"
-        "%s\n"
-        "硬性要求：\n"
-        "1. 写 %d 段，每段 45-90 字，像讲故事一样口语、可直接拿去配音。\n"
-        "2. 只写正史可考内容（如《明史》《明太祖实录》《国榷》等），不得采用演义、野史、影视剧情；"
-        "不得编造原话对白与心理细节（史书记载可意译成人物口气的转述，见风格 F）。\n"
-        "3. 制度、数字、人物关系这些硬信息照样要讲，但要用大白话和对比讲活，"
-        "不要只写「很惨」「很厉害」这种空话。\n"
-        "4. **全文必须是中文**，禁止夹带任何英文单词（实测模型会冒出 neighbors、actually 这类词），"
-        "外来词用中文表述。\n"
-        "5. **不要写「本章盘点」「本节小结」「以上就是」这类元叙述**，每一段都必须是能直接配音的正文。\n"
-        "6. 每段单独一行，不要编号、不要小标题、不要解释、不要空行。\n"
-        "%s"
-    ) % (name, ep_no, ep_title, ep_summary, order, k, total, sec.get("title", ""), pts, tail, per_sec, style_block)
+    return _story_cloud_prompt("_section_prompt", name=name, ep_no=ep_no,
+                               ep_title=ep_title, ep_summary=ep_summary,
+                               all_titles=all_titles, sec=sec, k=k, total=total,
+                               prev_tail=prev_tail, per_sec=per_sec, life=life)
 
 
 def _outline_min_sections(want: int) -> int:
@@ -3322,10 +2927,114 @@ def _pick_better_outline(cur_secs, cand_secs):
 
 
 def _sources_prompt(name: str, ep_title: str) -> str:
-    return (
-        "「%s」第《%s》集的解说稿刚写完。请列出该稿依据的主要史料 5-8 条，"
-        "只要书名/篇名（形如《明史·太祖本纪》），用「、」分隔，一行输出，不要任何解释。"
-    ) % (name, ep_title)
+    return _story_cloud_prompt("_sources_prompt", name=name, ep_title=ep_title)
+
+
+_STORY_NET_WAIT_MAX = int(os.environ.get("VDL_STORY_NET_WAIT", "1800") or 1800)
+
+
+def _is_story_net_error(exc) -> bool:
+    """只把「断网 / 连不上」视为可等待恢复；402/400/模型内容错误直接失败。"""
+    if not isinstance(exc, app.HTTPException):
+        return False
+    detail = str(exc.detail or "")
+    low = detail.lower()
+    if exc.status_code == 503 and "讲史配方服务不可用" in detail:
+        return True
+    if exc.status_code == 502 and "模型调用失败" in detail:
+        return any(w in low for w in (
+            "urlerror", "getaddrinfo", "name or service not known", "timed out",
+            "timeout", "connection", "remotedisconnected", "incomplete read",
+            "network is unreachable", "ssl", "eof", "broken pipe", "无法连接",
+            "网络", "断开", "max retries",
+        ))
+    return False
+
+
+def _story_net_call(job: dict, fn, label: str = "", probe=None):
+    """断网不作废进度：挂起等待，连上后从当前步骤继续，绝不用本地旧配方顶替。"""
+    t0 = time.time()
+    while True:
+        try:
+            out = fn()
+            if job.get("status") == "waiting_network":
+                job["status"] = "running"
+            return out
+        except Exception as exc:  # noqa: BLE001
+            if not _is_story_net_error(exc):
+                raise
+            if time.time() - t0 >= _STORY_NET_WAIT_MAX:
+                raise app.HTTPException(
+                    status_code=503,
+                    detail="网络中断超过 %d 分钟仍未恢复，任务已停止；请联网后重新创作"
+                           % (_STORY_NET_WAIT_MAX // 60),
+                ) from exc
+            job["status"] = "waiting_network"
+            job["current"] = "网络中断，等待连上后继续%s…" % ("（%s）" % label if label else "")
+            _log.warning("story 网络中断，等待恢复后继续%s：%s", label, str(exc)[:140])
+            while True:
+                time.sleep(5)
+                if time.time() - t0 >= _STORY_NET_WAIT_MAX:
+                    raise app.HTTPException(
+                        status_code=503,
+                        detail="网络中断超过 %d 分钟仍未恢复，任务已停止；请联网后重新创作"
+                               % (_STORY_NET_WAIT_MAX // 60),
+                    ) from exc
+                if probe is None:
+                    break
+                try:
+                    probe()
+                    break
+                except Exception as _pe:  # noqa: BLE001
+                    if not _is_story_net_error(_pe):
+                        raise
+                    job["current"] = "网络中断，等待连上后继续%s…" % ("（%s）" % label if label else "")
+
+
+def _progress_path(name: str, scope: str, episode: int) -> str:
+    safe = _story_safe_name(name)
+    return os.path.join(STORY_ROOT, safe, ".progress-%s-ep%s.json" % (scope, episode))
+
+
+def _progress_key(job: dict) -> dict:
+    return {"name": job["name"], "scope": job.get("scope", "episode"),
+            "episode": job.get("episode", 1), "episodes": job.get("episodes", 3),
+            "sections": job.get("sections", 8), "per_sec": job.get("per_sec", 25)}
+
+
+def _progress_load(job: dict) -> dict:
+    """读取同参数 24h 内的断点进度；无/过期/参数不符返回空。"""
+    try:
+        p = _progress_path(job["name"], job.get("scope", "episode"), job.get("episode", 1))
+        d = json.load(open(p, encoding="utf-8"))
+        if not isinstance(d, dict) or d.get("key") != _progress_key(job):
+            return {}
+        if time.time() - float(d.get("updated") or 0) > 86400:
+            return {}
+        return d
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _progress_save(job: dict, state: dict) -> None:
+    """每完成一章原子落盘，断网或 App 重启后可从断点续跑。"""
+    try:
+        p = _progress_path(job["name"], job.get("scope", "episode"), job.get("episode", 1))
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = "%s.tmp.%s" % (p, id(threading.current_thread()))
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"key": _progress_key(job), "updated": time.time(), **state},
+                      fh, ensure_ascii=False)
+        os.replace(tmp, p)
+    except Exception as exc:  # noqa: BLE001
+        _log.warning("story 进度落盘失败（忽略，不影响写稿）：%s", str(exc)[:120])
+
+
+def _progress_clear(job: dict) -> None:
+    try:
+        os.remove(_progress_path(job["name"], job.get("scope", "episode"), job.get("episode", 1)))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _run_full(job_id: str) -> None:
@@ -3333,93 +3042,123 @@ def _run_full(job_id: str) -> None:
     if not job:
         return
     t0 = time.time()
+    _probe = lambda: _story_cloud_prompt("_plan_prompt", name=job["name"], episodes=1)
+    # 断点续跑：从磁盘恢复同参数 24h 内已规划的大纲与已完成章节
+    _prog = _progress_load(job)
+    chapter_ps = {int(k): v for k, v in (_prog.get("chapter_ps") or {}).items() if str(k).isdigit()}
+    secs = _prog.get("secs") or []
+    eps = _prog.get("eps") or []
+    cur = _prog.get("cur")
+    if chapter_ps or secs:
+        job["current"] = "从断点继续（已完成 %d 章）…" % len(chapter_ps)
     try:
         name = job["name"]
         ep_no = job["episode"]
         life = job.get("scope") == "life"
-        if life:
-            # 完整一生：不先规划分集方案，直接以「完整一生」为唯一主线
-            eps = []
-            cur = {"no": 1, "title": name + "的一生",
-                   "summary": "覆盖此人从出生到去世的主要阶段，讲透完整生平",
-                   "key_points": []}
-        else:
-            plan_raw, _ = _chat(_plan_prompt(name, job["episodes"]), max_tokens=2400, temperature=0.5)
-            plan = _extract_json(plan_raw)
-            if not isinstance(plan, dict):
-                plan = {"episodes": []}
-            eps = plan.get("episodes") or []
-            cur = None
-            for e in eps:
-                if int(e.get("no") or 0) == ep_no:
-                    cur = e
-                    break
-            if cur is None and eps:
-                cur = eps[min(ep_no - 1, len(eps) - 1)]
-            cur = cur or {"no": ep_no, "title": "第 %d 集" % ep_no, "summary": "按正史故事线展开", "key_points": []}
+        if cur is None:
+            if life:
+                # 完整一生：不先规划分集方案，直接以「完整一生」为唯一主线
+                eps = []
+                cur = {"no": 1, "title": name + "的一生",
+                       "summary": "覆盖此人从出生到去世的主要阶段，讲透完整生平",
+                       "key_points": []}
+            else:
+                plan_raw, _ = _story_net_call(
+                    job,
+                    lambda: _chat(_plan_prompt(name, job["episodes"]), max_tokens=2400, temperature=0.5),
+                    "分集规划", probe=_probe,
+                )
+                plan = _extract_json(plan_raw)
+                if not isinstance(plan, dict):
+                    plan = {"episodes": []}
+                eps = plan.get("episodes") or []
+                cur = None
+                for e in eps:
+                    if int(e.get("no") or 0) == ep_no:
+                        cur = e
+                        break
+                if cur is None and eps:
+                    cur = eps[min(ep_no - 1, len(eps) - 1)]
+                cur = cur or {"no": ep_no, "title": "第 %d 集" % ep_no,
+                              "summary": "按正史故事线展开", "key_points": []}
         job["title"] = cur.get("title", "")
         job["summary"] = cur.get("summary", "")
 
-        # 大纲这一步实测会因 max_tokens 不够被截断（8 章 × 3 要点 ≈ 950 tokens，
-        # 给 2000 时 finish_reason=length，JSON 断在半截）。所以：预算给足 + 失败重试一次。
-        out_prompt = _outline_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
-                                     cur.get("key_points"), job["sections"], job["per_sec"], life=life)
-        out_raw, out_usage = _chat(out_prompt, max_tokens=5000, temperature=0.5)
-        outline = _extract_json(out_raw)
-        secs = (outline or {}).get("sections") or []
         if not secs:
-            why = "被截断" if (out_usage or {}).get("finish_reason") == "length" else "不是 JSON"
-            job["current"] = "章节大纲%s，加大预算重试…" % why
-            out_raw2, out_usage2 = _chat(
-                out_prompt + "\n再次强调：只输出 JSON 对象本身，不要任何解释文字、不要代码围栏。",
-                max_tokens=6000, temperature=0.2,
+            # 大纲这一步实测会因 max_tokens 不够被截断（8 章 × 3 要点 ≈ 950 tokens，
+            # 给 2000 时 finish_reason=length，JSON 断在半截）。所以：预算给足 + 失败重试一次。
+            out_prompt = _story_net_call(
+                job,
+                lambda: _outline_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
+                                        cur.get("key_points"), job["sections"], job["per_sec"], life=life),
+                "章节大纲配方", probe=_probe,
             )
-            outline = _extract_json(out_raw2)
+            out_raw, out_usage = _story_net_call(
+                job, lambda: _chat(out_prompt, max_tokens=5000, temperature=0.5),
+                "章节大纲", probe=_probe,
+            )
+            outline = _extract_json(out_raw)
             secs = (outline or {}).get("sections") or []
             if not secs:
-                raise RuntimeError(
-                    "章节大纲解析失败（两次都失败，第一次%s）。模型原始输出开头：%s"
-                    % (why, (out_raw2 or out_raw)[:160])
+                why = "被截断" if (out_usage or {}).get("finish_reason") == "length" else "不是 JSON"
+                job["current"] = "章节大纲%s，加大预算重试…" % why
+                out_raw2, out_usage2 = _story_net_call(
+                    job,
+                    lambda: _chat(
+                        out_prompt + "\n再次强调：只输出 JSON 对象本身，不要任何解释文字、不要代码围栏。",
+                        max_tokens=6000, temperature=0.2,
+                    ),
+                    "章节大纲重试", probe=_probe,
                 )
-        # 🔴 2026-12-21 章数守卫：主位深度推理模型（如 spark-x2.6）在「完整一生」大纲
-        # 只给 4~5 章就主动 stop（JSON 合法、token 够用，只是章数不够），旧代码只校验
-        # 「非空」⇒ 照单全收 ⇒ 24 章变 5 章/92 段，写到 25 岁就留钩子收尾。
-        # 对策：章数 < 目标 60% 判不足 → 加大预算重试一次 → 仍不足则从备用模型重来。
-        # 下限 0.6 是给「模型略少给一两章」留余量（豆包时代实测 24/25 章都算达标），
-        # 只拦「腰斩到零头」这种明确异常，不误伤正常波动。
-        _want_sec = max(1, int(job.get("sections") or 24))
-        _min_sec = _outline_min_sections(_want_sec)
-        _hard_hint = ("\n\n【硬性要求】必须输出恰好 %d 个章节（no=1..%d），"
-                      "覆盖人物完整一生，从出生到终老；禁止只写前几章就收尾。"
-                      % (_want_sec, _want_sec))
-        if len(secs) < _min_sec:
-            _log.warning("story 大纲章数不足：模型只给 %d 章（目标 %d，下限 %d），加大预算重试",
-                         len(secs), _want_sec, _min_sec)
-            job["current"] = "章节大纲章数不足（%d/%d），加大预算重试…" % (len(secs), _want_sec)
-            _cr_raw, _cr_usage = _chat(
-                out_prompt + _hard_hint, max_tokens=8000, temperature=0.3,
-            )
-            _cr_secs = (_extract_json(_cr_raw) or {}).get("sections") or []
-            secs = _pick_better_outline(secs, _cr_secs)
-            if len(secs) < _min_sec:
-                # 仍不足：主模型行为性少给章（HTTP 成功），切备用模型重来。
-                _log.warning("story 大纲章数仍不足（%d 章），切备用模型重试", len(secs))
-                job["current"] = "章节大纲章数不足，切备用模型重试…"
-                try:
-                    _cr_raw2, _cr_usage2 = _chat(
-                        out_prompt + _hard_hint, max_tokens=8000, temperature=0.3,
-                        profile_start=1,
+                outline = _extract_json(out_raw2)
+                secs = (outline or {}).get("sections") or []
+                if not secs:
+                    raise RuntimeError(
+                        "章节大纲解析失败（两次都失败，第一次%s）。模型原始输出开头：%s"
+                        % (why, (out_raw2 or out_raw)[:160])
                     )
-                    _cr_secs2 = (_extract_json(_cr_raw2) or {}).get("sections") or []
-                    secs = _pick_better_outline(secs, _cr_secs2)
-                except Exception as _fb_exc:  # noqa: BLE001 —— 备用失败不阻断，用已拿到的最好版本
-                    _log.warning("story 大纲备用模型重试失败（忽略，沿用现有章数）：%s", str(_fb_exc)[:160])
+            # 🔴 2026-12-21 章数守卫：主位深度推理模型（如 spark-x2.6）在「完整一生」大纲
+            # 只给 4~5 章就主动 stop（JSON 合法、token 够用，只是章数不够），旧代码只校验
+            # 「非空」⇒ 照单全收 ⇒ 24 章变 5 章/92 段，写到 25 岁就留钩子收尾。
+            # 对策：章数 < 目标 60% 判不足 → 加大预算重试一次 → 仍不足则从备用模型重来。
+            # 下限 0.6 是给「模型略少给一两章」留余量（豆包时代实测 24/25 章都算达标），
+            # 只拦「腰斩到零头」这种明确异常，不误伤正常波动。
+            _want_sec = max(1, int(job.get("sections") or 24))
+            _min_sec = _outline_min_sections(_want_sec)
+            _hard_hint = ("\n\n【硬性要求】必须输出恰好 %d 个章节（no=1..%d），"
+                          "覆盖人物完整一生，从出生到终老；禁止只写前几章就收尾。"
+                          % (_want_sec, _want_sec))
             if len(secs) < _min_sec:
-                _log.warning("story 大纲章数守卫：两轮重试后仍只有 %d 章（下限 %d），"
-                             "按现状继续（避免整本作废）", len(secs), _min_sec)
+                _log.warning("story 大纲章数不足：模型只给 %d 章（目标 %d，下限 %d），加大预算重试",
+                             len(secs), _want_sec, _min_sec)
+                job["current"] = "章节大纲章数不足（%d/%d），加大预算重试…" % (len(secs), _want_sec)
+                _cr_raw, _cr_usage = _story_net_call(
+                    job,
+                    lambda: _chat(out_prompt + _hard_hint, max_tokens=8000, temperature=0.3),
+                    "章节大纲补足", probe=_probe,
+                )
+                _cr_secs = (_extract_json(_cr_raw) or {}).get("sections") or []
+                secs = _pick_better_outline(secs, _cr_secs)
+                if len(secs) < _min_sec:
+                    # 仍不足：主模型行为性少给章（HTTP 成功），切备用模型重来。
+                    _log.warning("story 大纲章数仍不足（%d 章），切备用模型重试", len(secs))
+                    job["current"] = "章节大纲章数不足，切备用模型重试…"
+                    try:
+                        _cr_raw2, _cr_usage2 = _chat(
+                            out_prompt + _hard_hint, max_tokens=8000, temperature=0.3,
+                            profile_start=1,
+                        )
+                        _cr_secs2 = (_extract_json(_cr_raw2) or {}).get("sections") or []
+                        secs = _pick_better_outline(secs, _cr_secs2)
+                    except Exception as _fb_exc:  # noqa: BLE001 —— 备用失败不阻断，用已拿到的最好版本
+                        _log.warning("story 大纲备用模型重试失败（忽略，沿用现有章数）：%s", str(_fb_exc)[:160])
+                if len(secs) < _min_sec:
+                    _log.warning("story 大纲章数守卫：两轮重试后仍只有 %d 章（下限 %d），"
+                                 "按现状继续（避免整本作废）", len(secs), _min_sec)
         secs = sorted(secs, key=lambda s: int(s.get("no") or 0))
         job["total"] = len(secs)
         job["section_titles"] = [s.get("title", "") for s in secs]
+        _progress_save(job, {"cur": cur, "eps": eps, "secs": secs, "chapter_ps": chapter_ps})
 
         # 🔴 2026-12-17 并行写章提速：实测 4 路并发写 4 章仅 33.6s（串行需 104s），
         #    每章仍写满 25 段、不触发 429（4/6/8 路短请求均正常）。24 章从约10分钟压到约2.5分钟。
@@ -3439,45 +3178,53 @@ def _run_full(job_id: str) -> None:
                 _psec = secs[_idx - 2]
                 _prev = "上一章《%s》讲过：%s" % (
                     _psec.get("title", ""), "、".join((_psec.get("points") or [])[:3]))
-            _prompt = _section_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
-                                      job["section_titles"], _sec, _idx, len(secs), _prev,
-                                      job["per_sec"], life=life)
-            _lines, _ = _chat(_prompt, max_tokens=max(4000, job["per_sec"] * 220), temperature=0.8)
-            _ps, _ = _split_draft(_lines)
-            # 段数守卫：实测偶发只写 10 段（要求 25 段）或把整章写两遍（71 段），
-            # 会导致相邻章节区间错位、成片重复。段数明显偏离目标就重写一次，取更接近的一版。
-            _want = max(1, int(job["per_sec"]))
-            _lo, _hi = int(_want * 0.6), _want + max(3, _want // 5)
-            for _retry in range(2):
-                if _ps and _lo <= len(_ps) <= _hi:
-                    break
-                _lines, _ = _chat(
-                    _prompt + "\n\n请注意：本章只写 %d 段，正好 %d 段，不要多写，也不要写成两遍。" % (_want, _want),
-                    max_tokens=max(5000, job["per_sec"] * 260), temperature=0.8,
-                )
-                _ps2, _ = _split_draft(_lines)
-                if _ps2 and (not _ps or abs(len(_ps2) - _want) < abs(len(_ps) - _want)):
-                    _ps = _ps2
-            _ps = _dedup_similar_paras(_ps)
-            if len(_ps) > _hi:
-                _ps = _ps[:_want]
-            return _idx, _ps
 
-        chapter_ps = {}   # idx -> 该章段落列表
+            def _once():
+                _prompt = _section_prompt(name, ep_no, cur.get("title", ""), cur.get("summary", ""),
+                                          job["section_titles"], _sec, _idx, len(secs), _prev,
+                                          job["per_sec"], life=life)
+                _lines, _ = _chat(_prompt, max_tokens=max(4000, job["per_sec"] * 220), temperature=0.8)
+                _ps, _ = _split_draft(_lines)
+                # 段数守卫：实测偶发只写 10 段（要求 25 段）或把整章写两遍（71 段），
+                # 会导致相邻章节区间错位、成片重复。段数明显偏离目标就重写一次，取更接近的一版。
+                _want = max(1, int(job["per_sec"]))
+                _lo, _hi = int(_want * 0.6), _want + max(3, _want // 5)
+                for _retry in range(2):
+                    if _ps and _lo <= len(_ps) <= _hi:
+                        break
+                    _lines, _ = _chat(
+                        _prompt + "\n\n请注意：本章只写 %d 段，正好 %d 段，不要多写，也不要写成两遍。" % (_want, _want),
+                        max_tokens=max(5000, job["per_sec"] * 260), temperature=0.8,
+                    )
+                    _ps2, _ = _split_draft(_lines)
+                    if _ps2 and (not _ps or abs(len(_ps2) - _want) < abs(len(_ps) - _want)):
+                        _ps = _ps2
+                _ps = _dedup_similar_paras(_ps)
+                if len(_ps) > _hi:
+                    _ps = _ps[:_want]
+                return _ps
+
+            return _idx, _story_net_call(job, _once, "第 %d 章" % _idx, probe=_probe)
+
+        # 只写断点里尚未完成的章节；每完成一章立即落盘
+        todo = [(idx, sec) for idx, sec in enumerate(secs, 1) if idx not in chapter_ps]
+        job["done"] = len(chapter_ps)
         if _par <= 1:
-            for idx, sec in enumerate(secs, 1):
+            for idx, sec in todo:
                 job["current"] = "第 %d/%d 章《%s》" % (idx, len(secs), sec.get("title", ""))
                 _, chapter_ps[idx] = _gen_section(idx, sec)
-                job["done"] = idx
-        else:
-            job["current"] = "并行写稿中（%d 路）…" % _par
+                job["done"] = len(chapter_ps)
+                _progress_save(job, {"cur": cur, "eps": eps, "secs": secs, "chapter_ps": chapter_ps})
+        elif todo:
+            job["current"] = "并行写稿中（%d 路，已完成 %d/%d 章）…" % (_par, job["done"], len(secs))
             with ThreadPoolExecutor(max_workers=_par) as _ex:
-                _futures = [_ex.submit(_gen_section, idx, sec) for idx, sec in enumerate(secs, 1)]
+                _futures = [_ex.submit(_gen_section, idx, sec) for idx, sec in todo]
                 for _fut in as_completed(_futures):
                     _idx, _ps = _fut.result()   # 异常直接抛出 → 整篇标 error（与串行一致）
                     chapter_ps[_idx] = _ps
                     job["done"] = len(chapter_ps)
                     job["current"] = "已写完 %d/%d 章（并行）" % (len(chapter_ps), len(secs))
+                    _progress_save(job, {"cur": cur, "eps": eps, "secs": secs, "chapter_ps": chapter_ps})
 
         # 按章节序号统一做跨章去重 + 组装（顺序与串行完全一致）。
         # 跨章去重：模型逐章重开时会把开头几段整段重写，全文只留首次出现。
@@ -3515,7 +3262,11 @@ def _run_full(job_id: str) -> None:
             job["section_breaks"] = section_breaks
             job["words"] = sum(len(p) for p in job["paragraphs"])
 
-        src_raw, _ = _chat(_sources_prompt(name, cur.get("title", "")), max_tokens=800, temperature=0.3)
+        src_raw, _ = _story_net_call(
+            job,
+            lambda: _chat(_sources_prompt(name, cur.get("title", "")), max_tokens=800, temperature=0.3),
+            "史料来源", probe=_probe,
+        )
         srcs = [x.strip() for x in re.split(r"[、,，;；\n]", _strip_fence(src_raw)) if x.strip()]
         job["sources"] = [s for s in srcs if s.startswith("《") or "·" in s][:8]
 
@@ -3529,8 +3280,16 @@ def _run_full(job_id: str) -> None:
             "elapsed_ms": int((time.time() - t0) * 1000),
         }
         job["saved_path"] = _save_full(name, payload) if life else _save(name, payload)
+        _progress_clear(job)
         job["status"] = "done"
         job["elapsed_ms"] = payload["elapsed_ms"]
+        bill = job.get("billing")
+        if isinstance(bill, dict) and not bill.get("charged"):
+            _res = _story_charge_on_success(bill)
+            bill["charged"] = True
+            bill["charged_ops"] = list((_res or {}).get("charged") or [])
+            if bill["charged_ops"]:
+                _log.info("[story] 写稿完成，扣除 AI 积分（%s）", "、".join(bill["charged_ops"]))
     except Exception as exc:  # noqa: BLE001
         job["status"] = "error"
         job["error"] = str(exc)[:300]
@@ -3538,7 +3297,7 @@ def _run_full(job_id: str) -> None:
 
 
 @router.post("/api/story/full/start")
-def story_full_start(payload: StoryFullRequest) -> dict:
+def story_full_start(payload: StoryFullRequest, request: Request = None) -> dict:
     """启动「完整一集」生成任务，返回 job_id 供前端轮询进度。"""
     name = (payload.name or "").strip()
     if not name:
@@ -3552,9 +3311,10 @@ def story_full_start(payload: StoryFullRequest) -> dict:
 
     scope = payload.scope if payload.scope in ("episode", "life") else "episode"
     sec_cap = 40 if scope == "life" else 14   # 完整一生允许更多章节
+    _bill = _story_precheck(request, "story_write")
     job_id = app.uuid.uuid4().hex[:12]
     STORY_JOBS[job_id] = {
-        "status": "running", "name": name, "scope": scope,
+        "status": "running", "name": name, "scope": scope, "billing": _bill,
         "episode": max(1, min(int(payload.episode or 1), 12)),
         "episodes": max(1, min(int(payload.episodes or 3), 8)),
         "sections": max(2, min(int(payload.sections or (30 if scope == "life" else 8)), sec_cap)),
@@ -3648,7 +3408,7 @@ def story_split(payload: StorySplitRequest) -> dict:
     if not groups:
         raise app.HTTPException(status_code=400, detail="分集失败：章节数不足")
 
-    safe = re.sub(r"[\\/:*?\"<>|]", "_", name).strip() or "未命名"
+    safe = _story_safe_name(name)
     d = os.path.join(STORY_ROOT, safe)
     os.makedirs(d, exist_ok=True)
     title = (payload.title or "").strip() or (name + "的一生")
@@ -3943,6 +3703,7 @@ def _run_vision_prepare(tid: str, vids: list, iv: float, force: bool,
 @router.post("/api/story/vision/prepare")
 def story_vision_prepare(payload: StoryVisionPrepareRequest) -> dict:
     """预读素材画面（顺便按内容配好画面）。全部命中缓存时线程秒回 done，不卡请求。"""
+    _inject_tuning_token()
     # 整部剧兜底：前端只传 1 集时，自动把同目录整部剧拉进来（见 _expand_series_from_dir）
     vids = filter_consistent_videos(_vision_videos(payload))
     if not vids:
@@ -3966,7 +3727,7 @@ def story_vision_prepare(payload: StoryVisionPrepareRequest) -> dict:
     # 没直接给段落时按「名字+集数」从磁盘读——和 story_render 读的是同一份文件，
     # 这样预读算出的配画面一定能被出片复用（指纹一致）。
     if not paras and (payload.name or "").strip():
-        _safe = re.sub(r"[\\/:*?\"<>|]", "_", payload.name.strip()).strip() or "未命名"
+        _safe = _story_safe_name(payload.name)
         _ep = max(1, min(int(payload.episode or 1), 12))
         _p = os.path.join(STORY_ROOT, _safe, "draft_ep%s.json" % _ep)
         if os.path.isfile(_p):
