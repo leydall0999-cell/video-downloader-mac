@@ -8376,6 +8376,7 @@ html.theme-dark .uc-bulk { background: var(--bg-card, #23252c); border-color: va
 #storyView .story-opt-btn.is-marked { background: #f59e0b; color: #fff; border-color: #f59e0b; }
 #storyView .story-para-actions { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: .35rem; }
 #storyView .story-opt-panel { display: flex; gap: .35rem; align-items: center; margin-top: .3rem; }
+#storyView .story-opt-cost { font-size: .72rem; color: var(--text-mute, #6b7280); white-space: nowrap; }
 #storyView .story-opt-input { min-width: 260px; height: 30px; font-size: .8rem; }
 #storyView .story-sources { margin-top: .8rem; padding-top: .7rem; border-top: 1px dashed var(--border, #e5e5e0);
   font-size: .78rem; line-height: 1.7; color: var(--text-mute, #6b7280); }

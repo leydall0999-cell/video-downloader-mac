@@ -247,6 +247,11 @@ _COST_GATE_SITES: dict[str, tuple[str, ...]] = {
     #     任何能打到本机端口的人都能无限免费调 TTS。
     "commentary_vision": ("routers/quota.py",),
     "voice_clone": ("routers/voice_studio.py",),
+    # 2026-12-23 补齐：讲史三计费项 2026-12-22 已接入（routers/story.py 预检 + 产出后
+    # _story_charge_on_success 真扣），但此前漏登记 ⇒ 后台把它误标成「⚠ 未接入扣费」。
+    "story_write": ("routers/story.py",),
+    "story_polish": ("routers/story.py",),
+    "story_render": ("routers/story.py",),
     # ⚠️ `matting_cloud_enhance` **故意不登记**（用户 2026-10-06 定档）：
     # 它是云端抠图的**内部步骤**（人像场景自动触发），外层 `matting_cloud` 已收
     # 50 积分；单独再收 15 会对同一次操作重复收费。故不设独立拦截点。

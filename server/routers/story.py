@@ -2773,7 +2773,10 @@ def story_render(payload: StoryRenderRequest, request: Request = None) -> dict:
 
     app.executor.submit(_story_prepare)
     return {"job_id": job_id, "status": "preparing", "paragraphs": len(paras),
-            "video_duration": _dur_out, "script_path": "", "vision": {}}
+            "video_duration": _dur_out, "script_path": "", "vision": {},
+            # 2026-12-23：出片前就把按半小时取整后的实际计费金额回传，
+            # 前端显示「本次预计扣 X 积分（成功出片后扣）」，与落账同源。
+            "billing": {"op": _bill["op"], "units": _bill["units"], "cost": _bill["cost"]}}
 
 
 @router.post("/api/story/draft")
@@ -3343,6 +3346,7 @@ def story_full_status(job_id: str) -> dict:
     job = STORY_JOBS.get(job_id)
     if not job:
         raise app.HTTPException(status_code=404, detail="任务不存在或已过期")
+    _bill = job.get("billing") or {}
     return {
         "status": job["status"], "name": job["name"], "episode": job["episode"],
         "scope": job.get("scope", "episode"),
@@ -3352,6 +3356,11 @@ def story_full_status(job_id: str) -> dict:
         "paragraphs": job["paragraphs"], "sources": job["sources"], "words": job.get("words", 0),
         "error": job.get("error", ""), "saved_path": job.get("saved_path", ""),
         "elapsed_ms": job.get("elapsed_ms") or int((time.time() - (job.get("started") or time.time())) * 1000),
+        # 2026-12-23：写稿完成回传账单（写稿 50 积分/次，成功落盘才扣、失败不扣）
+        "billing": {"op": _bill.get("op"), "units": _bill.get("units"),
+                    "cost": _bill.get("cost"),
+                    "charged": bool(_bill.get("charged")),
+                    "charged_ops": list(_bill.get("charged_ops") or [])},
     }
 
 

@@ -25657,6 +25657,9 @@ el.dwVidPlayer.hidden = true;
     commentary_local_mlx: '视频解说 · 本机生成',
     commentary_vision: '视频解说 · 画面理解',
     commentary: '视频解说',
+    story_write: 'AI 讲史 · 写稿',
+    story_polish: 'AI 讲史 · 润色',
+    story_render: 'AI 讲史 · 出片',
     subtitle_asr: '字幕提取',
     subtitle_translate: '字幕翻译',
     dewatermark_ai: '图片去水印',
@@ -28951,7 +28954,7 @@ el.dwVidPlayer.hidden = true;
     };
 
     // ---- 免费额度（2026-10-06）------------------------------------------------
-    // 与「AI 积分成本」同区块：上面 12 项消耗积分的功能与成本表是同一批 op，
+    // 与「AI 积分成本」同区块：上面这些消耗积分的功能与成本表是同一批 op，
     // 拆开放会让管理员来回对照。区块内顺序：首次体验开关 → 积分成本表 → 免费额度。
     const fqBox = () => $('adminFreeQuotaBox');
     let _freeQuota = null;
@@ -29032,7 +29035,7 @@ el.dwVidPlayer.hidden = true;
         </div>`;
       });
 
-      h += '<div class="fq-sub">② 消耗积分的功能（按次扣积分，上方成本表定单价）</div>';
+      h += '<div class="fq-sub">② 消耗积分的功能（按次或按量扣积分，上方成本表定单价）</div>';
       h += '<p class="admin-hint">下面就是上方「AI 积分成本」里的同一批功能。勾选 = 允许它参与「首次体验」免费名额；取消 = 该功能不给免费机会。</p>';
       // 🔴 云端额度（终身 / 每日 auto）此前只是提示文字里的两个数字，看得到改不了
       // （真值是 quota.py 的模块常量）。用户 2026-10-06 要求「后台能不能改」——
@@ -33288,7 +33291,14 @@ el.dwVidPlayer.hidden = true;
           if (j.status === 'preparing') {
             renderMsg('正在准备素材（读懂画面 / 拼接素材带，约数分钟）… 已等 ' + (ticks * 2) + ' 秒');
           } else if (j.status === 'completed') {
-            renderMsg('出片完成 · 用时约 ' + (ticks * 2) + ' 秒');
+            var _cb = j.billing || {};
+            var _cbTxt = '';
+            if (_cb.cost > 0) {
+              _cbTxt = (Array.isArray(_cb.charged_ops) && _cb.charged_ops.length)
+                ? ' · 已扣 ' + _cb.cost + ' 积分'
+                : ' · 本次计费 ' + _cb.cost + ' 积分（产出后扣）';
+            }
+            renderMsg('出片完成 · 用时约 ' + (ticks * 2) + ' 秒' + _cbTxt);
           } else if (j.status === 'error' || j.status === 'failed') {
             renderMsg('出片失败：' + (j.error || '未知错误'));
           } else {
@@ -33817,7 +33827,11 @@ el.dwVidPlayer.hidden = true;
         var _vm = (_vi.ok && _vi.by_llm != null)
           ? '，其中 ' + _vi.by_llm + '/' + (_vi.sentences || d.paragraphs || 0) + ' 句按画面内容配对'
           : '';
-        renderMsg('已提交：' + d.paragraphs + ' 段 · 参考视频 ' + d.video_duration + ' 秒' + _vm + '。');
+        var _rb = d.billing || {};
+        var _rbTxt = (_rb.cost > 0)
+          ? ' · 本次预计扣 ' + _rb.cost + ' 积分' + (_rb.units > 1 ? '（按 ' + _rb.units + ' 个半小时）' : '（不足半小时按半小时）')
+          : '';
+        renderMsg('已提交：' + d.paragraphs + ' 段 · 参考视频 ' + d.video_duration + ' 秒' + _vm + _rbTxt + '。成功后扣，失败不扣。');
         pollRender(d.job_id);
       }).catch(function (e) {
         if (_storyQuotaError(e && e.message)) return;
@@ -33932,7 +33946,11 @@ el.dwVidPlayer.hidden = true;
       cancel.type = 'button';
       cancel.className = 'btn btn-ghost btn-sm';
       cancel.textContent = '取消';
-      panel.appendChild(inp); panel.appendChild(go); panel.appendChild(cancel);
+      // 2026-12-23 费用明示：调一次 /api/story/polish 扣 5 积分（成功后扣，失败不扣）
+      var optCost = document.createElement('span');
+      optCost.className = 'story-opt-cost';
+      optCost.textContent = '5 积分/次 · 成功后扣';
+      panel.appendChild(inp); panel.appendChild(go); panel.appendChild(cancel); panel.appendChild(optCost);
 
       btn.addEventListener('click', function () {
         panel.hidden = !panel.hidden;
@@ -33955,6 +33973,9 @@ el.dwVidPlayer.hidden = true;
             panel.hidden = true;
             inp.value = '';
             if (typeof storyPronFillRow === 'function') storyPronFillRow(row);
+            if (res.d.billing && res.d.billing.cost > 0) {
+              try { showToast('已优化，扣 ' + res.d.billing.cost + ' 积分（AI 讲史 · 润色）'); } catch (_) {}
+            }
           } else {
             if (!_storyQuotaError(res.d && res.d.detail)) {
               alert('优化失败：' + ((res.d && res.d.detail) || '未知错误'));
@@ -34465,6 +34486,9 @@ el.dwVidPlayer.hidden = true;
         setStep(s2, 'done', '共 ' + (d.plan || []).length + ' 集方案 · 本集 ' + d.paragraphs.length + ' 段 · 用时 '
           + (Math.round((d.elapsed_ms || 0) / 100) / 10) + 's');
         addStep('落盘', d.saved_path || '', 'done');
+        if (d.billing && d.billing.cost > 0) {
+          addStep('扣积分', '已扣 ' + d.billing.cost + ' 积分（AI 讲史 · 写稿，成功后扣）', 'done');
+        }
         addStep('可进入审核', '正文可逐段编辑，或点「优化这段」让模型精修', 'done');
         reviewCard.hidden = false;
         renderDraft(d, name);
@@ -34546,6 +34570,13 @@ el.dwVidPlayer.hidden = true;
         setStep(step, 'done', '共 ' + (j.section_titles || []).length + ' 章 · ' + (j.paragraphs || []).length
           + ' 段 · ' + (j.words || 0) + ' 字 · 用时 ' + Math.round((j.elapsed_ms || 0) / 1000) + 's');
         addStep('落盘', j.saved_path || '', 'done');
+        if (j.billing && j.billing.cost > 0) {
+          var _fb = j.billing;
+          var _fbt = (Array.isArray(_fb.charged_ops) && _fb.charged_ops.length)
+            ? '已扣 ' + _fb.cost + ' 积分'
+            : '本次计费 ' + _fb.cost + ' 积分（成功后扣）';
+          addStep('扣积分', _fbt + '（AI 讲史 · 写稿，整本/一集均按一次计）', 'done');
+        }
         addStep(life ? '审完整本 → 再决定分集' : '可进入审核',
                 life ? '逐段可改；审完在下方「④ 决定分集」切成几集再做片' : '逐段可改，或点「优化这段」让模型精修', 'done');
         if (j.sources && j.sources.length) {
@@ -34709,9 +34740,12 @@ el.dwVidPlayer.hidden = true;
           var BATCH = 50;
           var done = 0;
           var failed = 0;
-          hint.textContent = '全文润色：0/' + src.length + ' 段（分 '
-            + Math.ceil(src.length / BATCH) + ' 批，段数/史实/悬念开头不变）…';
+          var aborted = false;
+          var _nBatch = Math.ceil(src.length / BATCH);
+          hint.textContent = '全文润色：0/' + src.length + ' 段（分 ' + _nBatch
+            + ' 批，每批 5 积分、约 ' + (_nBatch * 5) + ' 积分；仅成功批次扣，失败不扣；段数/史实/悬念开头不变）…';
           function polishNext() {
+            if (aborted) return;
             if (done >= src.length) {
               b.disabled = false; b.textContent = label0;
               var tail = failed ? '（' + failed + ' 段保留原文）' : '';
@@ -34736,6 +34770,17 @@ el.dwVidPlayer.hidden = true;
                 var arr = d.texts || [];
                 var rows1 = parasBox.querySelectorAll('.story-para-text');
                 var j = 0;
+                if (!res.ok && _storyQuotaError(d.detail)) {
+                  // 2026-12-23：积分不足（402）必须停住并明确告知，不能静默当「失败批次」
+                  // 继续刷余下批次；未处理批次不会再发请求、也不扣分。
+                  aborted = true;
+                  b.disabled = false; b.textContent = label0;
+                  hint.textContent = '积分不足，全文润色已停止：已处理 ' + (done - failed) + '/' + src.length
+                    + ' 段，余下未处理（未扣积分）。充值或开通会员后可再点一次。';
+                  clearTimeout(reviewCard._hintTimer);
+                  reviewCard._hintTimer = setTimeout(function () { hint.textContent = ''; }, 20000);
+                  return;
+                }
                 if (!res.ok || arr.length !== batch.length) {
                   // 这一批失败：原文不动，保住段数，继续下一批
                   failed += batch.length;
@@ -34787,11 +34832,14 @@ el.dwVidPlayer.hidden = true;
           // 一次 10 段：与润色同口径，单批输出约 900 字，段少更不容易被截断
           var BATCH_C = 10;
           var doneC = 0, failedC = 0;
+          var abortedC = false;   // 积分不足中止（余下批次不再发请求、不扣分）
           var changes = [];   // 两轮一致、已自动采用的 [{i, before, after, spans, confirm:'agree'}]
           var pending = [];   // 只有第一轮报的 / 两轮改法不同 → 待用户拍板
           var rejected = 0;   // 被判为「重写/删内容」而拒收的段数
-          hint.textContent = '🔎 查错：0/' + srcC.length + ' 段（分 '
-            + Math.ceil(srcC.length / BATCH_C) + ' 批，只报事实硬伤）…';
+          var _nBatchC = Math.ceil(srcC.length / BATCH_C);
+          hint.textContent = '🔎 查错：0/' + srcC.length + ' 段（分 ' + _nBatchC
+            + ' 批；每批首轮 5 积分，发现疑点再复核另 5 积分，最多约 ' + (_nBatchC * 10)
+            + ' 积分；失败不扣，只报事实硬伤）…';
           // 相似度：用最长公共子序列长度近似（段级比对足够，几十字量级开销可忽略）
           function lcsRatio(a, b) {
             var n = a.length, m = b.length;
@@ -34920,14 +34968,14 @@ el.dwVidPlayer.hidden = true;
               changes.forEach(function (ch) { applyFixToRow(ch); });
               if (!changes.length && !pending.length) {
                 hint.textContent = '✅ 查错完成：' + srcC.length + ' 段没查出事实硬伤'
-                  + (failedC ? '（' + failedC + ' 段因请求失败未检查，可再点一次）' : '')
+                  + (failedC ? '（' + failedC + ' 段未检查' + (abortedC ? '，积分不足已停止' : '，因请求失败可再点一次') + '）' : '')
                   + (rejected ? '（' + rejected + ' 段模型想整句改写，已拒绝，原文未动）' : '')
                   + '。注意：模型只认硬伤，野史与文风问题不会报。';
               } else {
                 hint.textContent = '✅ 查错完成（两轮复核）：'
                   + (changes.length ? '已确认并改好 ' + changes.length + ' 处' : '没有两轮一致的硬伤')
                   + (pending.length ? '；另有 ' + pending.length + ' 处只有一轮报出，正文未动，列在下方待你决定' : '')
-                  + (failedC ? '（' + failedC + ' 段未检查）' : '')
+                  + (failedC ? '（' + failedC + ' 段未检查' + (abortedC ? '，积分不足已停止' : '') + '）' : '')
                   + (rejected ? '（' + rejected + ' 段整句改写已拒绝）' : '')
                   + '。逐条核对后再点「💾 只保存修改」写回；写回前建议先「📋 一键复制全文」留底。';
               }
@@ -35049,6 +35097,14 @@ el.dwVidPlayer.hidden = true;
               .then(function (res) {
                 var dC = res.d || {};
                 var arrC = dC.texts || [];
+                if (!res.ok && _storyQuotaError(dC.detail)) {
+                  // 2026-12-23：积分不足（402）→ 中止余下批次并明确告知；未发出的批次不扣分
+                  abortedC = true;
+                  failedC += srcC.length - startC;
+                  doneC = srcC.length;
+                  checkNext();
+                  return;
+                }
                 if (!res.ok || arrC.length !== batchC.length) {
                   failedC += batchC.length;
                   doneC += batchC.length;
@@ -35074,7 +35130,7 @@ el.dwVidPlayer.hidden = true;
                 var verifyTexts = [];
                 r1.forEach(function (c) { verifyTexts.push(c.before); });
                 hint.textContent = '🔎 复核中：' + (startC + 1) + ' 段起 '
-                  + verifyTexts.length + ' 段再过一遍（第二遍独立判断）…';
+                  + verifyTexts.length + ' 段再过一遍（第二遍独立判断，5 积分）…';
                 storyFetchRetry('/api/story/polish', {
                   method: 'POST', headers: storyHeaders(),
                   body: JSON.stringify({
@@ -35092,6 +35148,19 @@ el.dwVidPlayer.hidden = true;
                 })
                   .then(function (r2) { return r2.json().then(function (d) { return { ok: r2.ok, d: d }; }); })
                   .then(function (res2) {
+                    if (res2 && res2.ok === false) {
+                      var d2 = res2.d || {};
+                      if (_storyQuotaError(d2.detail)) {
+                        // 首轮已扣 5 积分并给出疑点；复核因积分不足失败 → 疑点转待确认，
+                        // 余下批次不再发请求、不扣分。
+                        r1.forEach(function (c1) { c1.confirm = 'unconfirmed'; pending.push(c1); });
+                        abortedC = true;
+                        failedC += srcC.length - (startC + batchC.length);
+                        doneC = srcC.length;
+                        checkNext();
+                        return;
+                      }
+                    }
                     var arr2 = (res2.d && res2.d.texts) || [];
                     for (var w = 0; w < r1.length; w++) {
                       var c1 = r1[w];

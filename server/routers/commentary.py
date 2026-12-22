@@ -1141,6 +1141,17 @@ def commentary_status(job_id: str) -> dict:
         result["story_prep"] = job["story_prep"]
     if job.get("story"):
         result["story"] = job["story"]
+    # 2026-12-23：回传脱敏账单，讲史/解说前端可显示「本次消耗 X 积分」；
+    # 只暴露计费所需字段，不带 owner 等内部标识。
+    _bill = job.get("billing") or {}
+    if isinstance(_bill, dict) and _bill:
+        result["billing"] = {
+            "op": _bill.get("op") or "",
+            "units": _bill.get("units"),
+            "cost": _bill.get("cost"),
+            "charged": bool(_bill.get("charged")),
+            "charged_ops": list(_bill.get("charged_ops") or []),
+        }
     return result
 
 @router.get("/api/commentary/{job_id}/file")

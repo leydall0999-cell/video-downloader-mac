@@ -287,6 +287,7 @@ def migrate_legacy_usage(usage: dict[str, Any]) -> dict[str, Any]:
 #    也不得列出未经核实的功能 —— 加条目前先确认有对应路由。
 AI_FEATURES: list[str] = [
     "自动解说：写解说词 + 配音 + 出片",
+    "讲史成片：写稿 50 积分/次、润色 5 积分/次、出片 50 积分/半小时，成功后扣",
     "高质量抠图：50 积分/次，效果更好",
     "赠送积分 5500 / 15000，30 天有效",
     "包含VIP会员全部权益",
@@ -373,6 +374,14 @@ FEATURE_USAGE_DEFS: list[dict[str, Any]] = [
 # 且「积分单价」列不得显示「免费」——用户 2026-10-12 截图反馈的正是这点。
 # ops: 该功能的计费 op；多个 = 按模式分价，单价列显示「N 起」。
 PURE_CREDIT_FEATURES: list[dict[str, Any]] = [
+    # 2026-12-23 用户截图：讲史写完/润色/出片都扣 AI 积分，但「使用统计」表里没有
+    # 讲史这一项 ⇒ 用户不知道它怎么收费。三项独立计费、单价同源 credit_cost(op)：
+    #   story_write 50/次（快样/完整一集/完整一生均按一次计，写稿成功落盘后扣）
+    #   story_polish 5/次（单段优化或一批润色/查错各算一次；整篇润色按批多次扣）
+    #   story_render 50/半小时（按成片时长向上取整；仅出片成功后扣）
+    {"key": "credit_story_write",  "name": "AI 讲史 · 写稿", "unit": "次", "ops": ("story_write",)},
+    {"key": "credit_story_polish", "name": "AI 讲史 · 润色", "unit": "次", "ops": ("story_polish",)},
+    {"key": "credit_story_render", "name": "AI 讲史 · 出片", "unit": "次", "credit_unit": "半小时", "ops": ("story_render",)},
     {"key": "credit_matting",  "name": "一键抠图",   "unit": "次", "ops": ("local_matting_ai", "matting_cloud")},
     {"key": "credit_dw_video", "name": "视频去水印", "unit": "次", "ops": ("dewatermark_video_ai",)},
     {"key": "credit_voice",    "name": "声音克隆",   "unit": "次", "ops": ("voice_clone",)},
@@ -2619,5 +2628,8 @@ def feature_usage_status(store: MembershipStore, period: str = "today") -> list[
             "balance": None,
             "credit_cost": (min(prices) if prices else 0),
             "credit_cost_label": label,
+            # 按时间计费的功能（讲史出片 50 积分/半小时）单独带计价单位，
+            # 与解说行同口径：前端「积分单价」列优先用 credit_unit。
+            "credit_unit": p.get("credit_unit"),
         })
     return rows

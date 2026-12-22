@@ -192,9 +192,85 @@ def test_e_override_layer() -> None:
         mem._PLAN_OVERRIDE_CACHE = None
 
 
+def test_f_usage_table_and_admin_gate() -> None:
+    """2026-12-23：讲史必须在使用统计表、后台扣费点登记、状态账单里都看得见。"""
+    print("\n[F] 讲史在使用统计 / 后台扣费登记 / 任务账单中可见")
+    import membership as mem2
+    st = _new_store(0)
+    rows = {r["key"]: r for r in mem2.feature_usage_status(st)}
+    for key, name, cost, unit in (
+        ("credit_story_write", "AI 讲史 · 写稿", 50, None),
+        ("credit_story_polish", "AI 讲史 · 润色", 5, None),
+        ("credit_story_render", "AI 讲史 · 出片", 50, "半小时"),
+    ):
+        r = rows.get(key)
+        check(f"[使用统计] {key} 行存在", r is not None)
+        if r:
+            check(f"[使用统计] {name} 名称正确", r.get("name") == name, str(r.get("name")))
+            check(f"[使用统计] {name} 单价={cost}", int(r.get("credit_cost") or 0) == cost,
+                  str(r.get("credit_cost")))
+            check(f"[使用统计] {name} 计价单位={unit}", r.get("credit_unit") == unit,
+                  str(r.get("credit_unit")))
+            check(f"[使用统计] {name} 无日配额（体验剩余显示 —）", r.get("daily_limit") is None)
+
+    # 后台成本表：三个讲史 op 都必须判为「已接入扣费」，不能误标未接入
+    try:
+        sys.path.insert(0, os.path.join(_SERVER_DIR, "routers"))
+        import admin as admin_mod
+        for op in ("story_write", "story_polish", "story_render"):
+            check(f"[后台] {op} _has_cost_gate=True", admin_mod._has_cost_gate(op) is True)
+    except Exception as exc:  # noqa: BLE001
+        check("[后台] 可导入 admin 并校验扣费点", False, str(exc))
+
+    # 任务状态接口回传脱敏账单（出片完成时前端才能显示本次扣费）
+    fake_job = {
+        "status": "completed", "error": "", "output_path": "/tmp/x.mp4",
+        "progress": [], "steps": [], "logs": [],
+        "billing": {"op": "story_render", "units": 2, "cost": 100,
+                    "charged": True, "charged_ops": ["story_render"],
+                    "owner": "u:secret-should-not-leak"},
+    }
+    server_app.commentary_jobs["test_story_bill_job"] = fake_job
+    try:
+        from routers import commentary as cmon_router
+        st_res = cmon_router.commentary_status("test_story_bill_job")
+        bill = (st_res or {}).get("billing") or {}
+        check("[账单] commentary_status 回传 billing", bill.get("cost") == 100 and bill.get("op") == "story_render")
+        check("[账单] charged_ops 回传", bill.get("charged_ops") == ["story_render"])
+        check("[账单] 不泄漏 owner 等内部字段", "owner" not in bill)
+    finally:
+        server_app.commentary_jobs.pop("test_story_bill_job", None)
+
+    # story_full_status 同样回传写稿账单
+    story_router.STORY_JOBS["test_full_bill"] = {
+        "status": "done", "name": "测试", "episode": 1, "done": 2, "total": 2,
+        "paragraphs": ["a"], "sources": [], "words": 1, "saved_path": "",
+        "billing": {"op": "story_write", "units": 1, "cost": 50,
+                    "charged": True, "charged_ops": ["story_write"]},
+    }
+    try:
+        fs = story_router.story_full_status("test_full_bill")
+        b2 = fs.get("billing") or {}
+        check("[账单] story_full_status 回传写稿账单 50", b2.get("cost") == 50 and b2.get("op") == "story_write")
+        check("[账单] story_full_status charged 状态", b2.get("charged") is True and b2.get("charged_ops") == ["story_write"])
+    finally:
+        story_router.STORY_JOBS.pop("test_full_bill", None)
+
+    # 前端静态守卫：流水 op 中文名 + 润色/查错 402 停止 + 实扣展示
+    js = pathlib.Path(_SERVER_DIR).parent.joinpath("web", "app.js").read_text(encoding="utf-8")
+    for op, label in (("story_write", "AI 讲史 · 写稿"), ("story_polish", "AI 讲史 · 润色"),
+                      ("story_render", "AI 讲史 · 出片")):
+        check(f"[流水] _CREDIT_OP_NAMES 映射 {op}", f"{op}: '{label}'" in js)
+    check("[前端] 全文润色 402 会停止并提示", "积分不足，全文润色已停止" in js)
+    check("[前端] 查错 402 会停止（abortedC）", "abortedC = true" in js and "未检查' + (abortedC" in js)
+    check("[前端] 优化这段显示 5 积分/次", "5 积分/次 · 成功后扣" in js)
+    check("[前端] 出片完成显示实扣积分", "已扣 ' + _cb.cost + ' 积分" in js)
+
+
 if __name__ == "__main__":
     for fn in (test_a_price_table, test_b_render_units, test_c_precheck_readonly,
-               test_d_charge_on_success, test_e_override_layer):
+               test_d_charge_on_success, test_e_override_layer,
+               test_f_usage_table_and_admin_gate):
         fn()
     for d in _TMPS:
         import shutil
