@@ -1347,7 +1347,9 @@ def admin_ai_set_deepseek(
     """
     require_super(request)
     from gateway_config import get_gateway_config, save_managed_gateway
-    cur = get_gateway_config()
+    # 必须读原始下发令牌：默认 get_gateway_config() 会把共享 key 换成当前用户账号 token，
+    # 若拿它做 _pick 的旧值，管理员只改 URL 就会把个人账号 token 写进全局受管文件。
+    cur = get_gateway_config(prefer_user_token=False)
 
     def _pick(new: str, old: str) -> str:
         new = str(new or "").strip()

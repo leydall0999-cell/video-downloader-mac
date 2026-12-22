@@ -268,6 +268,7 @@ run_one test_member_store_isolation.py
 run_one test_llm_config_save.py
 run_one test_vision_managed_config.py
 run_one test_gateway_config.py
+run_one test_gateway_user_token.py
 run_one test_quota_refund.py
 # 跨端云端额度守卫（per-resource 记账 / 中心权威 / fail-open / Keychain 影子 /
 # 旧数据迁移 / daily_auto per-resource）—— 🔴 此前**漏登记**，17 项从未进过

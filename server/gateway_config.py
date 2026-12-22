@@ -114,12 +114,33 @@ def _opener_for(url: str):
     return None
 
 
-def get_gateway_config() -> dict[str, Any]:
+def _cloud_user_token() -> str:
+    """取当前登录用户的云端账号 token（按用户鉴权，不落受管文件）。
+
+    2026-12-22 安全加固：公网网关不再接受全端共享的 `vdlt_` key，
+    改用云端账号 token（ECS 侧走 license /whoami 校验 + 按账号限流）。
+    与 routers/story.py 的 _story_recipe_token() 同源，懒导入避免循环依赖。
+    """
+    try:
+        import app  # 懒导入，避免与 app 初始化循环依赖
+        g = getattr(app, "member_store", None)
+        if g is None:
+            return ""
+        if hasattr(g, "_ensure_loaded"):
+            g._ensure_loaded()
+        return str(g._cloud_token() or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def get_gateway_config(prefer_user_token: bool = True) -> dict[str, Any]:
     """读取网关配置。
 
-    返回 {enabled, url, token, source}；`enabled` 为 False 时调用方应回退到直连凭据。
+    返回 {enabled, url, token, source, auth}；`enabled` 为 False 时调用方应回退到直连凭据。
+    `prefer_user_token=False` 仅供受管配置写入路径读取**原始**下发令牌，
+    避免把当前用户的账号 token 回写进全局 `gateway_managed.json` 造成串号。
     """
-    cfg: dict[str, Any] = {"enabled": False, "url": "", "token": "", "source": ""}
+    cfg: dict[str, Any] = {"enabled": False, "url": "", "token": "", "source": "", "auth": "shared"}
 
     # 1) 用户文件（最低优先级）
     saved = _read_json(_user_path())
@@ -156,6 +177,16 @@ def get_gateway_config() -> dict[str, Any]:
     # 缺 url 或 token 都视为未接入（半配置比不配置更危险：会让人以为在走网关）
     if not cfg["url"] or not cfg["token"]:
         cfg["enabled"] = False
+        return cfg
+
+    # 2026-12-22 安全加固：受管下发的 `vdlt_` 是全端共享 key，公网网关已拒收。
+    # 登录态下改用当前账号 token（按用户校验/限流）；未登录时保留原值仅供离线/测试，
+    # 公网调用会被网关 401 拒绝，不会把共享 key 发去网关冒充他人账号。
+    if prefer_user_token and cfg["token"].startswith("vdlt_"):
+        user_tok = _cloud_user_token()
+        if user_tok:
+            cfg["token"] = user_tok
+            cfg["auth"] = "user"
     return cfg
 
 
