@@ -288,7 +288,14 @@ def test_mark_matches_pipeline():
     _pipe = "/Users/suixindelang/WorkBuddy/问问题/commentary-pipeline/scripts/edit_ffmpeg.py"
     if os.path.exists(_pipe):
         psrc = open(_pipe, encoding="utf-8").read()
-        assert "_BOTTOM_ANCHOR_TOL = 0.04" in psrc, "管线侧底边锚定容差必须与 App 同值 0.04"
+        # 2026-12-22 起管线侧可被云端 tuning 覆盖，但回退默认值必须仍与 App 同值 0.04
+        _anchor_lines = [ln for ln in psrc.splitlines()
+                         if ln.startswith("_BOTTOM_ANCHOR_TOL =")]
+        assert _anchor_lines, "管线侧必须有 _BOTTOM_ANCHOR_TOL 常量"
+        assert "0.04" in _anchor_lines[0], "管线侧底边锚定容差默认值必须与 App 同值 0.04"
+        assert ('"_BOTTOM_ANCHOR_TOL", 0.04' in psrc
+                or "_BOTTOM_ANCHOR_TOL = 0.04" in psrc), \
+            "管线侧底边锚定容差默认值 0.04 必须显式写死，供 App 对照同源"
         assert '"feather_version": 33' in psrc, "feather_version 必须递增到 33 作废旧缓存"
 
 
