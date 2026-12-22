@@ -18,6 +18,13 @@ from typing import Any
 # 版本降序。每项：version / date / items（面向用户的白话说明，一条一件事）
 CHANGELOG: list[dict[str, Any]] = [
     {
+        "version": "1.2.14",
+        "date": "2026-12-22",
+        "items": [
+            "视觉与讲史备用模型链路同步改用个人账号凭据，消除全端共享令牌",
+        ],
+    },
+    {
         "version": "1.2.13",
         "date": "2026-12-22",
         "items": [

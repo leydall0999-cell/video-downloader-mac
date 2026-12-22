@@ -95,8 +95,23 @@ def test_no_login_keeps_offline_compatibility():
             os.environ["VDL_HOME"] = saved
 
 
+def test_replace_shared_token_in_managed_configs():
+    """视觉/讲史等受管配置里的共享 key 也必须换成用户 token。"""
+    orig = gateway_config._cloud_user_token
+    try:
+        gateway_config._cloud_user_token = lambda: _USER
+        assert gateway_config.replace_shared_token(_SHARED) == _USER
+        assert gateway_config.replace_shared_token("sk-real-upstream-key") == "sk-real-upstream-key"
+        assert gateway_config.replace_shared_token("tok-test-stub") == "tok-test-stub"
+        gateway_config._cloud_user_token = lambda: ""
+        assert gateway_config.replace_shared_token(_SHARED) == _SHARED
+    finally:
+        gateway_config._cloud_user_token = orig
+
+
 if __name__ == "__main__":
     test_logged_in_uses_user_cloud_token()
     test_managed_write_path_keeps_original_shared_key()
     test_no_login_keeps_offline_compatibility()
-    print("✅ 3/3 通过")
+    test_replace_shared_token_in_managed_configs()
+    print("✅ 4/4 通过")

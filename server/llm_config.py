@@ -384,6 +384,13 @@ def inject_llm_env(env: dict[str, str]) -> None:
     base = (cfg.get("base_url", "") or "").strip()
     model = (cfg.get("model", "") or "").strip()
     key = (cfg.get("api_key", "") or "").strip()
+    # 2026-12-22：受管配置里的全端共享 vdlt_ key 已被公网网关拒收，
+    # 登录态下统一改用当前用户账号 token（视觉/讲史等链路同口径）。
+    try:
+        from gateway_config import replace_shared_token as _replace_shared_token
+        key = _replace_shared_token(key)
+    except Exception:  # noqa: BLE001
+        pass
     ollama = "11434" in base
     engine = (cfg.get("engine") or "auto").strip().lower()
     need_local = engine in ("auto", "mlx")

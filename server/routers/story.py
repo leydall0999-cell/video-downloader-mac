@@ -314,6 +314,11 @@ def _llm_config():
     model = (cfg.get("model") or "").strip()
     if not base or not key:
         raise app.HTTPException(status_code=503, detail="云端模型未就绪（管理员受管配置缺失）")
+    try:
+        from gateway_config import replace_shared_token as _replace_shared_token
+        key = _replace_shared_token(key)
+    except Exception:  # noqa: BLE001
+        pass
     return base, key, model
 
 
@@ -356,6 +361,11 @@ def _llm_profiles():
         fb_base = str(fb.get("base_url") or "").strip().rstrip("/")
         fb_key = str(fb.get("api_key") or "").strip()
         fb_model = str(fb.get("model") or "").strip()
+        try:
+            from gateway_config import replace_shared_token as _replace_shared_token
+            fb_key = _replace_shared_token(fb_key)
+        except Exception:  # noqa: BLE001
+            pass
         if fb_base and fb_key and fb_model:
             fb_extra = fb.get("extra_body")
             profiles.append({

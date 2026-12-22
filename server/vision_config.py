@@ -261,6 +261,12 @@ def inject_vision_env(env: dict[str, str]) -> None:
     base_url = cfg.get("base_url", "").strip().rstrip("/")
     model = cfg.get("model", "").strip()
     key = cfg.get("api_key", "").strip()
+    # 2026-12-22：受管视觉配置里的全端共享 vdlt_ key 已被公网网关拒收
+    try:
+        from gateway_config import replace_shared_token as _replace_shared_token
+        key = _replace_shared_token(key)
+    except Exception:  # noqa: BLE001
+        pass
 
     # 至少要有 base_url + model 才能构造一次有效请求
     if not base_url or not model:

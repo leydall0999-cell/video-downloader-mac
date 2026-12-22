@@ -133,6 +133,19 @@ def _cloud_user_token() -> str:
         return ""
 
 
+def replace_shared_token(token: str) -> str:
+    """把受管配置里的全端共享 `vdlt_` key 换成当前用户账号 token。
+
+    2026-12-22：网关公网入口已拒收共享 key。视觉 / 讲史主备模型等受管配置
+    各自保存了 `vdlt_`，统一经此函数替换，避免漏改某条链路导致 401。
+    非共享 key（真实上游凭据、测试桩）原样返回。
+    """
+    t = str(token or "").strip()
+    if not t.startswith("vdlt_"):
+        return t
+    return _cloud_user_token() or t
+
+
 def get_gateway_config(prefer_user_token: bool = True) -> dict[str, Any]:
     """读取网关配置。
 
