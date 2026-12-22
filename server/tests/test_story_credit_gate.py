@@ -108,8 +108,14 @@ def test_c_precheck_readonly() -> None:
     print("\n[C] 入口预检只读：不足 402，不扣分、不烧试用名额")
     d = tempfile.mkdtemp(prefix="vdl_story_trial_")
     _TMPS.append(d)
-    old_home = os.environ.get("VDL_HOME")
-    os.environ["VDL_HOME"] = d
+    # 🔴 必须隔离 VDL_DATA_DIR（不是 VDL_HOME）：membership._base_dir() 只看
+    #   VDL_DATA_DIR。跑全量套件时它被运行器固定成共用目录，这里一旦直接
+    #   save_plan_overrides(free_trial.enabled=false) 就会把共用 plans.json 写脏，
+    #   后面依赖「默认试用开」的套件全红（test_matting_credit_gate /
+    #   test_commentary_precheck 实测被污染）。
+    old_data_dir = os.environ.get("VDL_DATA_DIR")
+    os.environ["VDL_DATA_DIR"] = d
+    mem._PLAN_OVERRIDE_CACHE = None
     st = _new_store(0)
     try:
         mem.save_plan_overrides({"free_trial": {"enabled": False}})
@@ -129,10 +135,10 @@ def test_c_precheck_readonly() -> None:
             check("50 积分放行并产出账单", bill["cost"] == 50 and bill["op"] == "story_write")
             check("放行预检余额不变（只读）", _balance(st) == before)
     finally:
-        if old_home is None:
-            os.environ.pop("VDL_HOME", None)
+        if old_data_dir is None:
+            os.environ.pop("VDL_DATA_DIR", None)
         else:
-            os.environ["VDL_HOME"] = old_home
+            os.environ["VDL_DATA_DIR"] = old_data_dir
         mem._PLAN_OVERRIDE_CACHE = None
 
 
