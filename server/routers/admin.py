@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -262,10 +263,20 @@ def _has_cost_gate(op: str) -> bool:
     查 `_COST_GATE_SITES` 登记表，并**顺带校验**登记的文件里确实出现了该 op 的
     字面量 —— 双重保险：登记表过期（功能挪了文件）会退化成 False，而不是继续
     报一个假的「在扣费」。
+
+    🔴 冻结包（PyInstaller）例外：防源码泄露策略下正式 App 不随包分发
+    `server/*.py`（包内 .py 数为 0），`_SERVER_DIR` 下根本没有源码可读。此时若
+    仍要求「源码里出现 op 字面量」才判 True，打包后的后台会把**全部**计费项
+    （含已真实扣费的讲史三项）误标成「⚠ 未接入扣费」（2026-12-23 正式包实测
+    15 项全误标）。源码核对是开发期防登记表腐烂的二次保险，登记表本身由
+    `tests/test_ai_credit_costs.py` / `test_free_quota_admin.py` 在构建自验证里
+    双向校验 ⇒ 冻结环境读不到源码时信任登记表，而不是退化成 False。
     """
     sites = _COST_GATE_SITES.get(op)
     if not sites:
         return False
+    if getattr(sys, "frozen", False):
+        return True
     for rel in sites:
         p = os.path.join(_SERVER_DIR, rel)
         try:

@@ -219,6 +219,23 @@ def test_f_usage_table_and_admin_gate() -> None:
         import admin as admin_mod
         for op in ("story_write", "story_polish", "story_render"):
             check(f"[后台] {op} _has_cost_gate=True", admin_mod._has_cost_gate(op) is True)
+
+        # 冻结包（正式 App）不随包分发 server/*.py ⇒ 读不到源码时必须退回信任
+        # 登记表，否则后台把全部计费项（含讲史三项）误标「⚠ 未接入扣费」。
+        _had_frozen = hasattr(sys, "frozen")
+        _old_frozen = getattr(sys, "frozen", None)
+        try:
+            sys.frozen = True
+            for op in ("story_write", "story_polish", "story_render", "commentary_llm"):
+                check(f"[后台/冻结包] {op} 仍判已接入（信任登记表）",
+                      admin_mod._has_cost_gate(op) is True)
+            check("[后台/冻结包] 未登记项仍为 False（不多报）",
+                  admin_mod._has_cost_gate("matting_cloud_enhance") is False)
+        finally:
+            if _had_frozen:
+                sys.frozen = _old_frozen
+            else:
+                delattr(sys, "frozen")
     except Exception as exc:  # noqa: BLE001
         check("[后台] 可导入 admin 并校验扣费点", False, str(exc))
 
