@@ -3412,7 +3412,7 @@
       const progressHtml = (it.status === 'running' || it.status === 'uploading')
         ? `<div class="progress"><div class="progress-fill" style="width:${(it.progress||0).toFixed(2)}%"></div></div>` : '';
       const downloadHtml = it.status === 'completed' && it.downloadUrl
-        ? `<a class="uc-item-download" href="${it.downloadUrl}" download="${it.outputName||'converted'}">下载</a>${it.libraryId ? ' · 已存媒体库' : ''}`
+        ? `<a class="uc-item-download" href="${escHtml(it.downloadUrl)}" download="${escHtml(it.outputName||'converted')}">下载</a>${it.libraryId ? ' · 已存媒体库' : ''}`
         : '';
       // 待转码 / 失败行：独立「开始转码 / 重新转码」按钮（用该行格式单独开始）
       const startHtml = it.status === 'uploaded'
@@ -3425,7 +3425,7 @@
       const targetTitle = it.status === 'completed' ? '已完成：格式已固定，如需其他格式请移除后重新添加'
                          : it.status === 'running' ? '转码中不可修改'
                          : '修改此行的目标格式（开始转码时生效）';
-      const displayName = it.name || (it.file && it.file.name) || '未命名';
+      const displayName = escHtml(it.name || (it.file && it.file.name) || '未命名');
       const metaSpans = it.localPath
         ? `<span class="uc-local-badge" style="color:var(--brand);font-size:12px;">本地文件 · 免上传</span><span>→ ${it.target.toUpperCase()}</span>`
         : (it.file
@@ -3441,7 +3441,7 @@
               ${it.remux ? '<span>仅换容器</span>' : ''}
             </div>
             ${progressHtml}
-            <div class="uc-item-status">${statusText}</div>
+            <div class="uc-item-status">${escHtml(statusText)}</div>
             ${it.isResult ? '' : `
             <div class="mc-trim" title="只把这一段选取的时间范围参与合并；留空=整段">
               <span class="mc-trim-ic">✂</span>
@@ -4007,7 +4007,7 @@
     mcMergeBtn.disabled = ready < 2 || anyMerging;   // 拼接进行中禁用，防重复点出多个「合并结果」
     if (!mcState.list.length) { mcListEl.innerHTML = ''; return; }
     mcListEl.innerHTML = mcState.list.map((it, idx) => {
-      const name = it.name || it.outputName || it.label || (it.isResult ? '合并结果' : '未命名文件');
+      const name = escHtml(it.name || it.outputName || it.label || (it.isResult ? '合并结果' : '未命名文件'));
       const statusText = it.isResult
         ? (it.status === 'running'
              ? (it.stage === '拼接中' ? '拼接中…' : (it.progress ? `拼接中 ${it.progress}%` : '拼接中…'))
@@ -4020,7 +4020,7 @@
       const progressHtml = (it.status === 'running' || it.status === 'uploading')
         ? `<div class="progress"><div class="progress-fill" style="width:${(it.progress || 0).toFixed(2)}%"></div></div>` : '';
       const downloadHtml = it.status === 'completed' && it.downloadUrl
-        ? `<a class="uc-item-download" href="${it.downloadUrl}" download="${it.outputName || 'merged'}">下载</a>${it.libraryId ? ' · 已存媒体库' : ''}` : '';
+        ? `<a class="uc-item-download" href="${escHtml(it.downloadUrl)}" download="${escHtml(it.outputName || 'merged')}">下载</a>${it.libraryId ? ' · 已存媒体库' : ''}` : '';
       const upDisabled = (it.isResult || idx === 0) ? 'disabled' : '';
       const downDisabled = (it.isResult || idx === mcState.list.length - 1) ? 'disabled' : '';
       return `
@@ -4030,7 +4030,7 @@
             ${it.file ? `<div class="uc-item-meta"><span>${mcFormatSize(it.file.size)}</span></div>`
         : (it.localPath ? `<div class="uc-item-meta"><span class="uc-local-badge" style="color:var(--brand);font-size:12px;">本地文件 · 免上传</span></div>` : '')}
             ${progressHtml}
-            <div class="uc-item-status">${statusText}</div>
+            <div class="uc-item-status">${escHtml(statusText)}</div>
           </div>
           <div class="uc-item-side">
             ${it.isResult ? '' : `<button type="button" class="uc-item-start" data-act="up" ${upDisabled} title="上移">↑</button><button type="button" class="uc-item-start" data-act="down" ${downDisabled} title="下移">↓</button>`}
@@ -4594,7 +4594,7 @@
       const progressHtml = (it.status === 'running' || it.status === 'uploading')
         ? `<div class="progress"><div class="progress-fill" style="width:${it.progress || 0}%"></div></div>` : '';
       const downloadHtml = it.downloadUrl && !['running', 'uploading'].includes(it.status)
-        ? `<a class="uc-item-download" href="${it.downloadUrl}" download="${it.outputName || 'converted'}">下载</a>${it.libraryId ? ' · 已存媒体库' : ''}`
+        ? `<a class="uc-item-download" href="${escHtml(it.downloadUrl)}" download="${escHtml(it.outputName || 'converted')}">下载</a>${it.libraryId ? ' · 已存媒体库' : ''}`
         : '';
       const reeditHtml = it.status === 'completed'
         ? `<button type="button" class="uc-item-start" data-act="reedit" title="恢复该行为可编辑状态：可改格式、重新转码（旧结果在重新转码前仍可下载）">重新编辑</button>`
@@ -4607,7 +4607,7 @@
             ? `<button type="button" class="uc-item-start" data-act="start" title="先上传该文件，再按当前格式转码">开始转码</button>`
             : '';
       const targetDisabled = (it.status === 'running' || it.status === 'completed') ? 'disabled' : '';
-      const displayName = it.name || (it.file && it.file.name) || '未命名';
+      const displayName = escHtml(it.name || (it.file && it.file.name) || '未命名');
       const metaSpans = it.localPath
         ? `<span style="color:var(--brand);font-size:12px;">本地文件 · 免上传</span><span>→ ${it.target.toUpperCase()}</span>`
         : (it.file ? `<span>${musFormatSize(it.file.size)}</span><span>→ ${it.target.toUpperCase()}</span>` : `<span>→ ${it.target.toUpperCase()}</span>`);
@@ -4617,7 +4617,7 @@
           <div class="uc-item-name" title="${displayName}">${displayName}</div>
           <div class="uc-item-meta">${metaSpans}</div>
           ${progressHtml}
-          <div class="uc-item-status">${statusText}</div>
+          <div class="uc-item-status">${escHtml(statusText)}</div>
         </div>
         <div class="uc-item-side">
           <label class="sr-only" for="musItemTarget-${it.id}">输出格式</label>
@@ -4960,7 +4960,7 @@
       const progressHtml = (it.status === 'running' || it.status === 'uploading')
         ? `<div class="progress"><div class="progress-fill" style="width:${it.progress || 0}%"></div></div>` : '';
       const downloadHtml = it.status === 'completed' && it.downloadUrl
-        ? `<a class="uc-item-download" href="${it.downloadUrl}" download="${it.outputName || 'converted'}">下载</a>${it.libraryId ? ' · 已存媒体库' : ''}`
+        ? `<a class="uc-item-download" href="${escHtml(it.downloadUrl)}" download="${escHtml(it.outputName || 'converted')}">下载</a>${it.libraryId ? ' · 已存媒体库' : ''}`
         : '';
       const startHtml = it.status === 'uploaded'
         ? `<button type="button" class="uc-item-start" data-act="start" title="用该行已设置的格式开始转换">开始转换</button>`
@@ -4968,7 +4968,7 @@
           ? `<button type="button" class="uc-item-start" data-act="start" title="清除错误状态，按当前格式重新转换">重新转换</button>`
           : '';
       const targetDisabled = (it.status === 'running' || it.status === 'completed') ? 'disabled' : '';
-      const displayName = it.name || (it.file && it.file.name) || '未命名';
+      const displayName = escHtml(it.name || (it.file && it.file.name) || '未命名');
       const ctrl = [];
       if (it.resize) ctrl.push(`≤${it.resize}px`);
       if (it.quality) ctrl.push(`Q${it.quality}`);
@@ -4982,7 +4982,7 @@
           <div class="uc-item-name" title="${displayName}">${displayName}</div>
           <div class="uc-item-meta">${metaSpans}</div>
           ${progressHtml}
-          <div class="uc-item-status">${statusText}</div>
+          <div class="uc-item-status">${escHtml(statusText)}</div>
         </div>
         <div class="uc-item-side">
           <label class="sr-only" for="imgItemTarget-${it.id}">输出格式</label>
@@ -5316,7 +5316,7 @@
       const progressHtml = it.status === 'running'
         ? `<div class="progress"><div class="progress-fill" style="width:${it.progress || 0}%"></div></div>` : '';
       const downloadHtml = it.status === 'completed' && it.jobId
-        ? `<a class="uc-item-download" href="/api/compress/${it.jobId}/file" download="${it.outputName || 'compressed'}">下载</a>`
+        ? `<a class="uc-item-download" href="/api/compress/${it.jobId}/file" download="${escHtml(it.outputName || 'compressed')}">下载</a>`
         : '';
       // ★ 已完成的行也给「重新压缩」（2026-09-24，用户要求「不满意 / 压错了不用重新上传」）：
       //   行内参数改完点一下即可；本机文件直接复用路径重压，网页文件复用浏览器里已选的
@@ -5350,7 +5350,7 @@
           + CP_FMT_LIST.map(v =>
               `<option value="${v}"${v === it.outputFormat ? ' selected' : ''} title="${CP_FMT_DESC[v]}">${CP_FMT_SHORT[v]}</option>`).join('')
           + `</select>`;
-      const displayName = it.name || '未命名';
+      const displayName = escHtml(it.name || '未命名');
       const levelText = { high: '轻度', balanced: '推荐', strong: '极致·有损' }[it.level] || it.level;
       const codecText = it.kind === 'video' ? ({ h264: 'H.264', hevc: 'HEVC' }[it.codec] || 'H.264') : '';
       const fmtText = it.kind === 'image' ? (CP_FMT_SHORT[it.outputFormat] || '原格式') : '';
@@ -5363,7 +5363,7 @@
           <div class="uc-item-name" title="${displayName}">${displayName}</div>
           <div class="uc-item-meta">${metaSpans}</div>
           ${progressHtml}
-          <div class="uc-item-status">${statusText}</div>
+          <div class="uc-item-status">${escHtml(statusText)}</div>
         </div>
         <div class="uc-item-side">
           ${levelSel}
@@ -5714,7 +5714,7 @@
           <div class="uc-item-name" title="${safeName}">${safeName}</div>
           <div class="uc-item-meta"><span>${modeText} · ×${it.scale}</span></div>
           ${progressHtml}
-          <div class="uc-item-status">${statusText}</div>
+          <div class="uc-item-status">${escHtml(statusText)}</div>
         </div>
         <div class="uc-item-side">
           ${modeSel}

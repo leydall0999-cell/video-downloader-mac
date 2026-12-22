@@ -9,8 +9,8 @@
 返回 mp3 二进制，前端与渲染脚本都可直接消费。
 
 安全（2026-12-22 安全审计 P1）：
-  · 默认要求 `X-VDL-Bridge-Token`（token 文件 0600，由 App 后端生成并只发给
-    已登录的官方前端）；token 文件尚未建立时仅允许本机回环 Origin 的旧版兼容。
+  · 强制要求 `X-VDL-Bridge-Token`（token 文件 0600，由 App 启动/登录时生成，
+    只发给已登录的官方前端）；token 文件未建立时一律 401，不留匿名兼容口。
   · CORS 仅回显本机回环 Origin（127.0.0.1/localhost/[::1]），不再 `*`。
   · 文本长度（MAX_TEXT）、请求体大小（MAX_BODY）与每分钟频率（RATE_MAX）限制。
   · /health 只回 {"ok": true}，不暴露凭据是否配置/模型名。
@@ -61,7 +61,7 @@ def _key():
 
 
 def _token() -> str:
-    """桥接访问令牌；空串 = token 文件尚未初始化（仅回环兼容模式）。"""
+    """桥接访问令牌；空串 = 令牌未就绪，此时一律拒绝请求（fail-closed）。"""
     env = os.environ.get("VDL_SPEECHIFY_BRIDGE_TOKEN", "").strip()
     if env:
         return env
@@ -193,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
     def _auth_ok(self):
         tok = _token()
         if not tok:
-            return True  # 旧版兼容：token 文件未初始化
+            return False  # 令牌未就绪 ⇒ 拒绝一切 /tts，绝不留无鉴权兼容口
         got = (self.headers.get("X-VDL-Bridge-Token") or "").strip()
         return bool(got) and hmac.compare_digest(got, tok)
 

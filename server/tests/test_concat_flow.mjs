@@ -93,6 +93,9 @@ function runScenario() {
     console,
     performance,
     Date,
+    // 与 web/app.js:166 同口径：P3 文件名转义后 mcRender 依赖它
+    escHtml: (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
+      (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
     ucFormatSize: (b) => `${b}B`,
     ucFormatSpeed: (b) => `${b}B/s`,
     ucChStats: () => ({ total: 0, add() {} }),
@@ -141,12 +144,12 @@ function runScenario() {
     setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout,
   };
   // eslint-disable-next-line no-new-func
-  new Function('document', 'console', 'performance', 'Date', 'ucFormatSize', 'ucFormatSpeed', 'ucChStats',
+  new Function('document', 'console', 'performance', 'Date', 'escHtml', 'ucFormatSize', 'ucFormatSpeed', 'ucChStats',
     'ucPickEndpoint', 'ucUploadChunk', 'ucLastProgressByItem', 'UC_UPLOAD_ENDPOINTS', 'UC_CHUNK_SIZE',
     'UC_BIG_CHUNK_SIZE', 'UC_CHUNK_CONCURRENCY', 'UC_CHUNK_RETRIES', 'UC_POLL_INTERVAL', 'UC_EXT_OF',
     'deviceId', 'window', 'FormData', 'fetch', 'XMLHttpRequest', 'request', 'authBearerToken',
     'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', `"use strict";\n${mcBlock}`)(
-    sandbox.document, sandbox.console, sandbox.performance, sandbox.Date, sandbox.ucFormatSize,
+    sandbox.document, sandbox.console, sandbox.performance, sandbox.Date, sandbox.escHtml, sandbox.ucFormatSize,
     sandbox.ucFormatSpeed, sandbox.ucChStats, sandbox.ucPickEndpoint, sandbox.ucUploadChunk,
     sandbox.ucLastProgressByItem, sandbox.UC_UPLOAD_ENDPOINTS, sandbox.UC_CHUNK_SIZE, sandbox.UC_BIG_CHUNK_SIZE,
     sandbox.UC_CHUNK_CONCURRENCY, sandbox.UC_CHUNK_RETRIES, sandbox.UC_POLL_INTERVAL, sandbox.UC_EXT_OF,

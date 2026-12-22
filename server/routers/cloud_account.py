@@ -415,6 +415,15 @@ def _after_login(store, email: str, resp: dict[str, Any], fp: str, name: str) ->
         QuotaManager(token_fn=lambda: str(store._cloud_token() or "")).sync_from_cloud()
     except Exception:
         pass
+    # 登录即落盘 Speechify 桥接令牌（安全审计 2026-12-22 P2）：不再等用户点语音预览，
+    # 避免 7873 桥接在令牌生成前处于匿名兼容模式。仅桌面版需要本机桥接。
+    try:
+        import platform_model as plat
+        if plat.is_desktop():
+            from routers.commentary import _speechify_bridge_token
+            _speechify_bridge_token()
+    except Exception:
+        pass
 
 
 # ---- 积分扣减上云（防破解：本地余额只是缓存，消耗流水以云端为准）------------

@@ -94,6 +94,9 @@ async function runScenario({ uploadMs, finishMs }) {
 
   const sandbox = {
     el: elProxy,
+    // 与 web/app.js:166 同口径：P3 文件名转义后 musRender 依赖它
+    escHtml: (s) => String(s == null ? '' : s).replace(/[&<>"']/g,
+      (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])),
     UC_POLL_INTERVAL: 1500,
     deviceId: () => 'test-device',
     window: { VDL_API_BASE: '', VDL: {}, confirm: () => true },
@@ -132,10 +135,10 @@ async function runScenario({ uploadMs, finishMs }) {
   };
 
   // eslint-disable-next-line no-new-func
-  new Function('el', 'UC_POLL_INTERVAL', 'deviceId', 'window', 'FormData', 'fetch',
+  new Function('el', 'escHtml', 'UC_POLL_INTERVAL', 'deviceId', 'window', 'FormData', 'fetch',
     'XMLHttpRequest', 'ucUploadChunk', 'request', 'authBearerToken', 'setInterval', 'clearInterval',
     'setTimeout', 'clearTimeout', 'console', `"use strict";\n${musBlock}`)(
-    sandbox.el, sandbox.UC_POLL_INTERVAL, sandbox.deviceId, sandbox.window, sandbox.FormData,
+    sandbox.el, sandbox.escHtml, sandbox.UC_POLL_INTERVAL, sandbox.deviceId, sandbox.window, sandbox.FormData,
     sandbox.fetch, sandbox.XMLHttpRequest, sandbox.ucUploadChunk, sandbox.request,
     sandbox.authBearerToken,
     sandbox.setInterval, sandbox.clearInterval, sandbox.setTimeout, sandbox.clearTimeout,

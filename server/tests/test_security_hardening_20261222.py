@@ -172,3 +172,73 @@ def test_speechify_bridge_auth_limits():
             proc.wait(timeout=3)
         except Exception:  # noqa: BLE001
             proc.kill()
+
+
+def test_bridge_fails_closed_when_token_missing():
+    """令牌文件未初始化时必须 401，绝不留匿名兼容口（2026-12-22 P2）。"""
+    port = 17874
+    env = dict(os.environ,
+               VDL_SPEECHIFY_PORT=str(port),
+               VDL_SPEECHIFY_BRIDGE_TOKEN="",
+               VDL_SPEECHIFY_TOKEN_PATH="/tmp/vdl_no_such_bridge_token_file")
+    # 桥接读固定 TOKEN_PATH；把进程 HOME 指向空目录模拟「令牌未落盘」
+    env["HOME"] = tempfile.mkdtemp(prefix="vdl_bridge_empty_home_")
+    proc = subprocess.Popen([sys.executable, str(BRIDGE)], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    base = "http://127.0.0.1:%d" % port
+    try:
+        for _ in range(40):
+            try:
+                code, _, _ = _http(opener, "GET", base + "/health")
+                if code == 200:
+                    break
+            except Exception:  # noqa: BLE001
+                time.sleep(0.05)
+        loop = {"Origin": "http://127.0.0.1:8322", "Content-Type": "application/json"}
+        data = json.dumps({"text": "", "voice": "speechify:nanxu"}).encode()
+        code, _h, _b = _http(opener, "POST", base + "/tts", data, loop)
+        assert code == 401, ("令牌未就绪时不得匿名放行", code)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+
+
+def test_local_secret_permissions_hardening(monkeypatch):
+    """桌面启动收紧顶层凭据文件到 0600（只紧不放，不动子目录）。"""
+    tmp_path = pathlib.Path(tempfile.mkdtemp(prefix="vdl_secret_perm_"))
+    secret = tmp_path / "llm_config.json.bak-old"
+    secret.write_text('{"api_key": "sk-test-123456"}', encoding="utf-8")
+    os.chmod(secret, 0o644)
+    ro = tmp_path / "readonly.json"
+    ro.write_text("{}", encoding="utf-8")
+    os.chmod(ro, 0o400)
+    sub = tmp_path / "sub"
+    sub.mkdir()
+    inner = sub / "keep.json"
+    inner.write_text("{}", encoding="utf-8")
+    os.chmod(inner, 0o644)
+    server_app._harden_local_secret_permissions(str(tmp_path))
+    assert stat.S_IMODE(secret.stat().st_mode) == 0o600
+    assert stat.S_IMODE(ro.stat().st_mode) == 0o400
+    assert stat.S_IMODE(inner.stat().st_mode) == 0o644
+
+
+def test_p3_read_endpoints_login_gated():
+    """P3：本机信息泄漏型 GET 端点纳入全方法登录门禁。"""
+    src = (REPO / "server" / "app.py").read_text(encoding="utf-8")
+    for p in ("/api/userdata/status", "/api/share/history", "/api/llm/config"):
+        assert '"%s"' % p in src, p
+    assert "_p in _LOGIN_GATED_ALL_METHOD_EXACT" in src
+
+
+def test_p3_upload_convert_list_escaped():
+    """P3：上传转换列表文件名/下载属性/状态文本全部走 escHtml。"""
+    js = (REPO / "web" / "app.js").read_text(encoding="utf-8")
+    assert 'download="${it.outputName' not in js
+    assert 'const displayName = it.name' not in js
+    assert 'const name = it.name || it.outputName' not in js
+    assert '<div class="uc-item-status">${statusText}</div>' not in js

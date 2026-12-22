@@ -22,6 +22,7 @@ import json
 import socket
 import logging
 import os
+import stat
 import re
 import sys
 import shutil
@@ -2769,6 +2770,28 @@ async def _cleanup_loop() -> None:
             except Exception:
                 logger.exception("解说缓存清理失败：%s", getattr(_purge, "__name__", "?"))
 
+def _harden_local_secret_permissions(base: str | None = None) -> None:
+    """桌面版启动收紧 ~/.video-downloader 顶层凭据文件到 0600（幂等、只紧不放）。
+
+    历史备份（*.bak-*）里常残留旧 API Key，且旧版本写盘时受 umask 影响落成 644。
+    这里只处理顶层普通文件，不碰子目录；对已 0600/0400 的文件不放宽权限。
+    """
+    base = base or os.path.expanduser("~/.video-downloader")
+    if not os.path.isdir(base):
+        return
+    for name in os.listdir(base):
+        p = os.path.join(base, name)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        # 只收紧世界/组可读，不改可执行位
+        if st.st_mode & 0o077:
+            os.chmod(p, st.st_mode & ~0o077)
+
+
 @contextlib.asynccontextmanager
 async def lifespan(_: FastAPI):
     # ⚠️ 启动期目录清理必须放后台线程（2026-09-24 第四次踩 TCC 坑）：
@@ -2795,6 +2818,19 @@ async def lifespan(_: FastAPI):
 
     threading.Thread(target=_deferred_startup_cleanup,
                      name="vdl-startup-cleanup", daemon=True).start()
+    # 桌面版启动即加固本机凭据 + 生成 Speechify 桥接令牌（安全审计 2026-12-22 P2）：
+    # 此前令牌要等用户点语音预览才落盘，7873 在空窗期处于「旧版匿名兼容」模式；
+    # 同时历史备份里残留 644 密钥文件。启动即收紧权限并落盘令牌，不留空窗。
+    if plat.is_desktop():
+        try:
+            _harden_local_secret_permissions()
+        except Exception:
+            logger.exception("本机凭据权限加固失败")
+        try:
+            from routers.commentary import _speechify_bridge_token
+            _speechify_bridge_token()
+        except Exception:
+            logger.exception("语音桥接令牌初始化失败")
     # 桌面版种子下载：启动 libtorrent session（libtorrent 缺失时内部为空操作）
     if TORRENT_ENABLED and torrent_mod.available():
         try:
@@ -2993,6 +3029,13 @@ _LOGIN_GATE_EXEMPT_EXACT = frozenset({
 # 🔴 安全审计 2026-12-22 P0：讲史模块同样整体纳入登录门禁 ——
 #    此前 GET /api/story/latest 未登录可读走整本讲史稿（含路径），且 CORS * 放给了任意网页。
 _LOGIN_GATED_ALL_METHOD_PREFIXES = ("/api/commentary", "/api/story")
+# 🔴 安全审计 2026-12-22 P3：这三处 GET 此前未登录可读（同步了哪些平台/Cookie 数、
+#    分享文件名、掩码密钥），收进全方法门禁；仅本机进程可触达但仍是信息泄漏面。
+_LOGIN_GATED_ALL_METHOD_EXACT = frozenset({
+    "/api/userdata/status",
+    "/api/share/history",
+    "/api/llm/config",
+})
 
 
 def _login_exempt(path: str) -> bool:
@@ -3028,7 +3071,8 @@ async def _login_gate(request: Request, call_next):
         # POST：按「产出结果」清单拦；解说模块：不分方法整套拦（2026-12-06）
         _need = (_login_gated_path(_p) if request.method == "POST" else False)
         if not _need and not _login_exempt(_p):
-            _need = any(_p.startswith(_x) for _x in _LOGIN_GATED_ALL_METHOD_PREFIXES)
+            _need = (_p in _LOGIN_GATED_ALL_METHOD_EXACT
+                     or any(_p.startswith(_x) for _x in _LOGIN_GATED_ALL_METHOD_PREFIXES))
         if _need:
             from user_membership import get_current_user_id   # 局部导入，避免循环依赖
             if not get_current_user_id(request):
