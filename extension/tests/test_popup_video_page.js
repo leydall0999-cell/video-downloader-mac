@@ -59,7 +59,7 @@ const selBlock = (html.match(/<select id="sendQuality"[\s\S]*?<\/select>/) || ['
 const selOptions = (selBlock.match(/<option value="([^"]*)"/g) || []).length;
 check('popup.html 含 #sendQuality 下拉', selBlock.length > 0);
 check('清晰度下拉含 8 档（best/2160/1440/1080/720/480/360/audio）', selOptions === 8, selOptions);
-check('发送时上报 quality（qualityForItem）', /quality: qualityForItem\(it\),/.test(js));
+check('发送时上报 quality（qualityForItem）', /quality: qualityForItem\(target\),/.test(js));
 check('只对「页面 / 清单」上报（直链本身就是单一流）',
   /if \(k !== 'page' && k !== 'playlist'\) return '';/.test(js));
 check('改选落 chrome.storage.local（下次打开还记得）',

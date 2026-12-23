@@ -30,6 +30,44 @@ var currentTabId = -1;
 var QUALITY_OPTIONS = ['best', '2160', '1440', '1080', '720', '480', '360', 'audio'];
 var QUALITY_STORE_KEY = 'sendQuality';
 
+/** 需要桌面端「本机重签」的站点（2026-12-23 实测）。
+ *  金牌影院（nmwchxx.com 及同族域名）的 CDN m3u8 带 whip=<请求方IP>，IP 绑定：
+ *  浏览器嗅探到的直链交给桌面端直下 44/44 全部 403；改发播放页地址，桌面端走
+ *  nmw 专用提取器本机自签 API 重签（解析与下载同一 IP），实测 7/8 成功。
+ *  域名判定与 server/downloader.py::_is_nmw_host 对齐（含换域前缀兜底）。 */
+var LOCAL_RESIGN_KNOWN_HOSTS = { 'nmwchxx.com': true, 'chrqj.com': true };
+var LOCAL_RESIGN_HOST_RE = /^nmw[a-z0-9]{1,8}\.(?:com|net|cc|tv|top|xyz|vip|site|club|info|pro)$/;
+
+function isLocalResignPage(url) {
+  var u;
+  try { u = new URL(url); } catch (e) { return false; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  var host = u.hostname.toLowerCase();
+  var known = false;
+  for (var k in LOCAL_RESIGN_KNOWN_HOSTS) {
+    if (host === k || host.endsWith('.' + k)) { known = true; break; }
+  }
+  if (!known && !LOCAL_RESIGN_HOST_RE.test(host)) return false;
+  // 必须是播放页（与 _nmw_parse_ids 对齐），避免把首页/列表页误当播放页
+  return /^\/vod\/play\//i.test(u.pathname);
+}
+
+/** 下载按钮实际投递的条目：金牌影院改发播放页地址，其余站点原样。
+ *  保留媒体原名 title；kind 标成 page 使桌面端按解析类条目带 quality，
+ *  任务名仍是「传奇皇帝朱元璋 第X集」而不是一串 URL basename。 */
+function downloadTargetOf(it) {
+  var page = (it && it.pageUrl) || '';
+  if (it && it.url && isLocalResignPage(page) && page !== it.url) {
+    return {
+      url: page, mime: '', kind: 'page', referer: page,
+      pageUrl: page, pageTitle: it.pageTitle || '',
+      title: it.title || '', cookie: it.cookie || '',
+      size: 0, duration: it.duration || 0
+    };
+  }
+  return it;
+}
+
 /** 取下拉里该档的显示文案（用于回显，options 是 popup.html 里的静态项）。 */
 function qualityLabel(k) {
   var sel = $('sendQuality');
@@ -342,27 +380,29 @@ function loadState() {
 
 // ---- 发送到桌面端 ----
 function postSend(base, it, carry) {
+  // 金牌影院族站点：把 CDN 直链换成播放页地址，让桌面端本机重签（见 downloadTargetOf）。
+  var target = downloadTargetOf(it);
   var payload = {
-    url: it.url,
-    mime: it.mime || '',
-    referer: it.referer || '',
-    page_url: it.pageUrl || it.pageTitle || '',
-    page_title: it.pageTitle || '',
+    url: target.url,
+    mime: target.mime || '',
+    referer: target.referer || '',
+    page_url: target.pageUrl || target.pageTitle || '',
+    page_title: target.pageTitle || '',
     // 媒体原名（2026-11-13）：走 /api/sniffer/send → add_manual → 桌面端建任务，
     // 服务端据此做列表标题与落盘文件名，避免 URL basename 把任务名变成一串数字。
-    title: it.title || '',
-    cookie: carry ? (it.cookie || '') : '',
+    title: target.title || '',
+    cookie: carry ? (target.cookie || '') : '',
     // 条目类型：必须随包上报。页面 URL（YouTube 等）没有媒体后缀，服务端判不出类型，
     // 少这一项就会被当成「直链」，进而丢弃上面的 quality（2026-10-02 真机实测发现）。
-    kind: it.kind || '',
+    kind: target.kind || '',
     // 清晰度：只对「视频页 / HLS 清单」上报（见 qualityForItem）。空串=让桌面端用它的默认值。
-    quality: qualityForItem(it),
+    quality: qualityForItem(target),
     // 标题/时长/大小（2026-10-02 用户「把标题、时长、大小也加上」）：
     //   大小 = 响应头 Content-Length（item.size，直链/清单才有）；
     //   时长 = 页面侧 <video>.duration —— 「页面」条目本身没有，取 state.videoDuration
     //         （后台按 tab 记在 pagePushed 里随 getState 带回）。缺省 0 = 未知，服务端据此不展示。
-    size: it.size || 0,
-    duration: it.duration || ((it.kind === 'page') ? (state.videoDuration || 0) : 0),
+    size: target.size || 0,
+    duration: target.duration || ((target.kind === 'page') ? (state.videoDuration || 0) : 0),
     source: 'extension'
   };
   return fetch(base + '/api/sniffer/send', {
