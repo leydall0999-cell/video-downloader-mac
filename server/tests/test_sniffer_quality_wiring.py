@@ -163,7 +163,7 @@ def main():
 
     # 扩展：随发送上报 + 记住选择 + 即时回显
     check("postSend 上报 quality（qualityForItem）",
-          "quality: qualityForItem(it)," in pjs)
+          bool(re.search(r"quality:\s*qualityForItem\(\w+\)", pjs)))
     check("扩展只对「页面 / 清单」上报（直链不带）",
           "if (k !== 'page' && k !== 'playlist') return '';" in pjs)
     check("扩展改选落 chrome.storage.local",
@@ -174,7 +174,7 @@ def main():
           "chrome.storage.local.get([QUALITY_STORE_KEY]" in pjs)
     # 只上报 quality 不够：kind 不随包走的话，后端判不出「页面」→ 上一条白上报
     check("popup postSend 随包上报 kind（页面 URL 判不出类型）",
-          "kind: it.kind || ''" in pjs)
+          bool(re.search(r"kind:\s*\w+\.kind \|\| ''", pjs)))
 
     # 扩展改了 popup → 版本必须 bump，用户才看得出「我 reload 成功了」
     ver = json.loads(MANIFEST.read_text(encoding="utf-8")).get("version", "")
