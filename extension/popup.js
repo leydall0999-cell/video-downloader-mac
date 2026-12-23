@@ -513,25 +513,76 @@ function sendItem(it, btn, okLabel) {
     });
 }
 
-/** 发送当前标签页的页面地址（2026-09-27）。
+/** 发送当前标签页的页面地址（2026-09-27；2026-12-23 修「发送当前页 app 没收到」）。
  *  作用：YouTube 等站点用 MSE 播放，扩展嗅不到可下载的媒体直链（能嗅到的往往
- *  只是站点自己的 UI 音效），把页面地址交给桌面端走 yt-dlp 解析才是正解。 */
+ *  只是站点自己的 UI 音效），把页面地址交给桌面端解析才是正解。
+ *
+ *  这版修掉三条静默失败：
+ *  ① 目标标签页优先用 state.tabId（面板当前展示嗅探结果的那一个 tab），与列表同源；
+ *     再退回 tabs.query，并在任何一步失败时把原因写进 #sendNote。
+ *     旧代码在 chrome.runtime.lastError 时直接 return，且 failSend 写的是 .item-msg
+ *     （工具栏按钮没有这个节点）→ 用户只看到「没反应」。
+ *  ② 金牌影院这类本机重签站点，优先复用同页嗅探条目的播放页地址与媒体原名，
+ *     让「发送当前页」与点条目「下载」投递完全一致，绝不把 CDN 直链送出去。
+ *  ③ 发送前显示明确进度，失败显示具体原因，不再出现「看似点了但没投递」。 */
+function sameTabUrl(a, b) {
+  if (!a || !b) return false;
+  return String(a).split('#')[0] === String(b).split('#')[0];
+}
+
 function sendCurrentPage(btn) {
-  chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
-    if (chrome.runtime.lastError) return;
-    var tab = tabs && tabs[0];
+  var deliver = function (tab) {
     var url = (tab && tab.url) || '';
     if (!/^https?:/i.test(url)) {
-      failSend(btn, '当前标签页不是网页地址，无法发送');
+      note(btn, '当前标签页不是网页地址，无法发送（请先切到视频播放页再点）', true);
+      btn.disabled = false;
+      btn.textContent = '发送当前页';
       return;
+    }
+    var title = (tab && tab.title) || '';
+    // 同页嗅探条目：本机重签站点沿用它的播放页 + 媒体原名（与「下载」按钮同一口径）
+    var items = state.items || [];
+    var matched = null;
+    for (var i = 0; i < items.length; i++) {
+      var pu = (items[i] && items[i].pageUrl) || '';
+      if (pu && sameTabUrl(pu, url)) { matched = items[i]; break; }
     }
     var it = {
       url: url, mime: '', kind: 'page', referer: url,
-      pageUrl: url, pageTitle: (tab && tab.title) || '', cookie: ''
+      pageUrl: url, pageTitle: title, title: (matched && matched.title) || title,
+      cookie: ''
     };
+    if (matched) {
+      var target = downloadTargetOf(matched);
+      if (isLocalResignPage(target.url)) {
+        it.url = target.url;
+        it.referer = target.url;
+        it.pageUrl = target.url;
+        it.title = target.title || title;
+      }
+    }
     // 页面项不进嗅探列表，结果写在工具栏下方的提示行里
     sendItemWithNote(it, btn, '页面已发送 ✓');
-  });
+  };
+  var fallbackQuery = function () {
+    chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
+      if (chrome.runtime.lastError) {
+        note(btn, '读取当前标签页失败：' + (chrome.runtime.lastError.message || '未知错误'), true);
+        btn.disabled = false;
+        btn.textContent = '发送当前页';
+        return;
+      }
+      deliver(tabs && tabs[0]);
+    });
+  };
+  if (typeof state.tabId === 'number' && state.tabId >= 0 && chrome.tabs && chrome.tabs.get) {
+    chrome.tabs.get(state.tabId, function (tab) {
+      if (chrome.runtime.lastError || !tab) { fallbackQuery(); return; }
+      deliver(tab);
+    });
+  } else {
+    fallbackQuery();
+  }
 }
 
 /** 复制当前标签页地址（视频页空状态用）。扩展 popup 是安全上下文 + 用户手势，
@@ -744,7 +795,18 @@ function refreshDesktopAuth(cb) {
       refresh();
       cb();
     })
-    .catch(function () { desktopLoggedIn = null; refresh(); cb(); });
+    .catch(function () {
+      desktopLoggedIn = null;
+      refresh();
+      // 状态探测失败通常是 App 重启换了端口 → 顺手重探一次，避免顶部一直亮着假的「已连接桌面端」
+      try {
+        chrome.runtime.sendMessage({ type: 'detectEndpoint' }, function (r) {
+          if (chrome.runtime.lastError || !r || !r.endpoint) return;
+          if (r.endpoint !== state.endpoint) { state.endpoint = r.endpoint; refresh(); }
+        });
+      } catch (e) { /* 静默 */ }
+      cb();
+    });
 }
 
 // 初始化：先取背景状态，再取桌面端登录态
