@@ -637,7 +637,7 @@ if [ -n "$NODE_BIN" ]; then
   if "$NODE_BIN" "$REPO/extension/tests/test_sniff_meta.js"; then
     PASS=$((PASS+1))
   else
-    FAIL=$((FAIL+1)); FAILED_LIST="$FAILED_LIST $f"
+    FAIL=$((FAIL+1)); FAILED_LIST="$FAILED_LIST test_sniff_meta.js"
   fi
 else
   echo "⚠️ 跳过（无 node）"
@@ -653,7 +653,7 @@ if [ -n "$NODE_BIN" ]; then
   if "$NODE_BIN" "$REPO/extension/tests/test_media_name.js"; then
     PASS=$((PASS+1))
   else
-    FAIL=$((FAIL+1)); FAILED_LIST="$FAILED_LIST $f"
+    FAIL=$((FAIL+1)); FAILED_LIST="$FAILED_LIST test_media_name.js"
   fi
 else
   echo "⚠️ 跳过（无 node）"

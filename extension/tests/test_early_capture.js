@@ -52,7 +52,7 @@ globalThis.chrome = {
   },
   runtime: {
     lastError: null,
-    getManifest: () => ({ version: '1.0.60' }),
+    getManifest: () => ({ version: '1.0.61' }),
     onMessage: { addListener: (fn) => { L.message = fn; } },
     onInstalled: { addListener: () => {} },
     onStartup: { addListener: () => {} },
