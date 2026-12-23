@@ -484,3 +484,26 @@ def test_pay_server_empty_secret_and_body_limit():
     assert src.count("if ln < 0 or ln > MAX_NOTIFY_BYTES:") == 2
     assert "if not secret:\n        return \"\"" in src
 
+
+def test_license_handler_no_undefined_self_methods():
+    """Handler 内 self.<method>() 必须真实存在（_client_ip 是模块级函数，禁止 self._client_ip）。"""
+    import ast
+
+    tree = ast.parse((_REPO / "deploy" / "license_server.py").read_text(encoding="utf-8"))
+    handler = next(n for n in tree.body
+                   if isinstance(n, ast.ClassDef) and n.name == "Handler")
+    defined = {n.name for n in handler.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    inherited = {"address_string", "log_error", "log_message", "send_response",
+                 "send_header", "end_headers", "handle", "handle_one_request",
+                 "parse_request", "send_error", "close_connection"}
+    called = set()
+    for node in ast.walk(handler):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name) and node.func.value.id == "self"
+                and node.func.attr.startswith("_")):
+            called.add(node.func.attr)
+    assert "_client_ip" not in called, "模块级 _client_ip 被误写成 self._client_ip"
+    assert called <= defined | inherited, "Handler 调用了不存在的方法: %s" % (called - defined - inherited)
+    assert "self._client_ip(" not in ast.get_source_segment(
+        (_REPO / "deploy" / "license_server.py").read_text(encoding="utf-8"), handler)
+

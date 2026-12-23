@@ -3722,7 +3722,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"ok": False, "error": "not found"})
             if not path.startswith("/api/license/"):
                 return self._json(404, {"ok": False, "error": "not found"})
-            ip = self._client_ip(self.headers, self.client_address[0])
+            ip = _client_ip(self.headers, self.client_address[0])
             now = time.time()
             action = path.rsplit("/", 1)[-1]
 
