@@ -334,16 +334,48 @@ def _prune_loop():
         time.sleep(12 * 3600)
 
 
+def _url_is_safe(url: str) -> bool:
+    """SSRF 纵深防御（红队 2026-12-23）：/v1/resolve 的 url 会被 Playwright 型
+    resolver 真正 goto 打开，若不加校验，持令牌者可让 VPS 浏览器访问内网/云元数据。
+    仅放行 http/https 且非私网/环回/链路本地/云元数据的地址，作为 resolver 各自
+    域名白名单之外的兜底（正常平台链接均为公网 https，不受影响）。
+    """
+    if not url:
+        return False
+    p = urlparse(url)
+    if p.scheme.lower() not in ("http", "https"):
+        return False
+    host = (p.hostname or "").lower()
+    if not host:
+        return False
+    # 环回 / 链路本地 / 私网 / 云元数据 / 保留段
+    if host in ("localhost", "0.0.0.0", "::1", "169.254.169.254", "metadata.google.internal"):
+        return False
+    if host.startswith("127.") or host == "::1" or host.startswith("10.") \
+            or host.startswith("192.168.") or host.startswith("169.254."):
+        return False
+    if host.startswith("172."):
+        try:
+            second = int(host.split(".")[1])
+            if 16 <= second <= 31:
+                return False
+        except (ValueError, IndexError):
+            pass
+    return True
+
+
 def do_resolve(platform, url, cookie=""):
     """用 Playwright 解析指定平台视频。用 _resolve_lock 串行化 Chromium，
     与推送锁独立，避免被云端推送的网络抖动饿死。
 
-    ``cookie``：可选登录态 Cookie，仅透传给支持该参数的平台（如 finder 微信
+    ``cookie``：可选登录态 Cookie，仅透传给支持该平台的平台（如 finder 微信
     视频号 worker 用其注入浏览器会话）；其余平台 resolver 不接受该参数，传空串。
     """
     resolver = _RESOLVERS.get(platform)
     if resolver is None:
         return False, "不支持的平台: %s" % platform
+    if not _url_is_safe(url):
+        return False, "非法的链接（协议或地址不允许）"
     # 抖音快路：a_bogus 签名纯 HTTP 直连（免 Chromium、不占 _resolve_lock，
     # 实测 ~0.7s/条 vs Playwright 20s+）。签名被抖音风控升级打掉或链接
     # 非视频页时才回落 Playwright 浏览器方案，快路失败对用户透明。
@@ -415,6 +447,50 @@ def _loop():
         time.sleep(INTERVAL)
 
 
+# ── 运行时自检（红队 2026-12-23 深挖：cookie daemon /healthz 级联自检）──────── #
+# 旧 /healthz 只回 ok:true + ts，掩盖「SESSDATA 未配 / cookie 缓存失效」等失明状态。
+# 本 daemon 是 B 站 Cookie 采集与各平台 Playwright 解析的唯一真源，失明 = 下游
+# 全部 B 站解析失效、多平台 resolve 挂掉。
+def _self_check() -> dict:
+    checks = []
+
+    def _add(name, level, ok, detail=""):
+        checks.append({"name": name, "level": level, "ok": ok, "detail": detail})
+
+    # 1) B 站 SESSDATA：未配 = Cookie 采集无从谈起，B 站解析全挂。
+    if SESSDATA:
+        _add("sessdata", "ok", True, "configured")
+    else:
+        _add("sessdata", "error", False, "VDL_BILI_SESSDATA 未配置（B 站 Cookie 采集失效）")
+
+    # 2) 鉴权令牌：API_TOKEN / SYNC_TOKEN 全空 = 端点无人可鉴权。
+    #    _check_token 对空 token 是 fail-closed（return False），故为 warn 而非 error。
+    if API_TOKEN or SYNC_TOKEN:
+        _add("auth_token", "ok", True, "configured")
+    else:
+        _add("auth_token", "warn", False, "API/SYNC 令牌均未配置")
+
+    # 3) Cookie 缓存新鲜度：空或过期 = /v1/pull-cookie 返回空，B 站解析降级。
+    try:
+        cookie = _cached.get("cookie", "")
+        ts = int(_cached.get("ts") or 0)
+        fresh = bool(cookie) and (time.time() - ts) < COOKIE_TTL
+        _add("cookie_fresh", "ok" if fresh else "warn", fresh,
+             "新鲜" if fresh else ("缓存过期/为空" if cookie else "尚无缓存"))
+    except Exception as e:  # noqa: BLE001
+        _add("cookie_fresh", "warn", False, f"缓存状态读取失败: {e}")
+
+    # 4) 平台解析器注册数（能力面）。
+    try:
+        _add("resolvers", "ok", True, f"{len(_RESOLVERS)} 个平台解析器")
+    except Exception:  # noqa: BLE001
+        _add("resolvers", "warn", False, "解析器表不可用")
+
+    errors = [c for c in checks if c["level"] == "error"]
+    return {"status": "degraded" if errors else "ok", "service": "vdl-cookie",
+            "checks": checks, "error_count": len(errors)}
+
+
 class _Handler(BaseHTTPRequestHandler):
     def _send(self, code, obj):
         body = json.dumps(obj).encode()
@@ -470,7 +546,8 @@ class _Handler(BaseHTTPRequestHandler):
         q = parse_qs(p.query)
         headers = self.headers
         if path == "/healthz":
-            self._send(200, {"ok": True, "ts": int(time.time())})
+            report = _self_check()
+            self._send(200 if report["status"] == "ok" else 503, report)
             return
         # 供 Railway 经反向隧道主动拉取本地缓存的 B站 Cookie（替代 VPS 主动推送，
         # 规避 VPS→Railway 跨境公网链路抖动）。Railway 经本机隧道代理 127.0.0.1:18889
@@ -554,8 +631,13 @@ def main():
     # profile 缓存清理（12h 周期）：防持久 profile 的 Chromium 缓存无限膨胀撑爆 VPS 磁盘
     tp = threading.Thread(target=_prune_loop, daemon=True, name="prune-loop")
     tp.start()
-    srv = ThreadingHTTPServer(("0.0.0.0", API_PORT), _Handler)
-    print(f"✅ cookie daemon up: loop={INTERVAL}s api=0.0.0.0:{API_PORT}", flush=True)
+    # 红队 2026-12-23 收口：仅监听本机回环。本服务持有 B 站 SESSDATA（登录态明文）
+    # 与 17 个平台的 Playwright 解析器（可被滥用为 SSRF/免费代理），且设计上只被
+    # Railway 经本机隧道（127.0.0.1:18889 → 127.0.0.1:18731）访问，无任何公网直连
+    # 需求。原来监听 0.0.0.0 会把「令牌一旦泄露」的后果从内网放大到公网可直达。
+    host = os.environ.get("VDL_COOKIE_BIND_HOST", "127.0.0.1")
+    srv = ThreadingHTTPServer((host, API_PORT), _Handler)
+    print(f"✅ cookie daemon up: loop={INTERVAL}s api={host}:{API_PORT}", flush=True)
     logger.info("cookie daemon 启动: loop=%ss api=0.0.0.0:%s pid=%s", INTERVAL, API_PORT, os.getpid())
     atexit.register(lambda: logger.info("cookie daemon 正常退出 pid=%s", os.getpid()))
     try:

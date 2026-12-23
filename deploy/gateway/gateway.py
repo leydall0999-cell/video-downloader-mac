@@ -28,8 +28,10 @@ import hmac
 import json
 import logging
 import os
+import threading
 import time
 import urllib.parse
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +48,43 @@ MATTING_FILE = BASE / "matting.json"      # 火山抠图凭据（0600），永�
 # 上游读取超时给足：长稿分段生成单请求可能跑几十秒
 UPSTREAM_TIMEOUT = httpx.Timeout(connect=10.0, read=600.0, write=30.0, pool=15.0)
 MAX_BODY_BYTES = 4 * 1024 * 1024  # 4MB，超出直接拒绝（nginx 层还有一道）
+
+# ── 每令牌限流（红队 2026-12-23 第七轮）────────────────────────────────────── #
+# 背景：本网关此前**没有任何限流** —— 只校验令牌「有效/已吊销」，从不限「用了多少」。
+#   而桌面 App 把令牌明文放在 `llm_managed.json`（本机可读），一旦分发/泄露，任何
+#   拿到令牌者都能以**运营方的真实成本**无限刷 LLM / 抠图（DeepSeek 按 token 计费、
+#   火山抠图按张计费），usage.jsonl 只能事后对账、拦不住实时烧钱。
+#   这里补一层「每令牌滑动窗口限流」：默认每分钟 60 次（长稿分段 + 解说/抠图混合
+#   场景远够用），超限回 429；可用环境变量放宽/收紧，也可 per-token 在 tokens.json
+#   里用 "rpm" 字段覆盖（运营给某个内部工具 token 更高配额）。
+RATE_WINDOW_SECONDS = 60.0
+RATE_DEFAULT_RPM = int(os.environ.get("VDL_GW_RATE_RPM") or 60)
+MAX_TOKENS_CAP_DEFAULT = int(os.environ.get("VDL_GW_MAX_TOKENS_CAP") or 8192)
+_rate_lock = threading.Lock()
+_rate_hits: dict[str, deque] = {}
+
+
+def _token_rate_ok(token: str, meta: dict[str, Any]) -> bool:
+    """每令牌滑动窗口限流。meta 里可选 "rpm" 覆盖默认上限。"""
+    try:
+        rpm = int(meta.get("rpm") or 0)
+    except (TypeError, ValueError):
+        rpm = 0
+    if rpm <= 0:
+        rpm = RATE_DEFAULT_RPM
+    now = time.time()
+    with _rate_lock:
+        dq = _rate_hits.get(token)
+        if dq is None:
+            dq = _rate_hits[token] = deque()
+        while dq and now - dq[0] > RATE_WINDOW_SECONDS:
+            dq.popleft()
+        if len(dq) >= rpm:
+            return False
+        dq.append(now)
+        if len(_rate_hits) > 20000:      # 防令牌表膨胀（长期不用的令牌残留）
+            _rate_hits.clear()
+        return True
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("vdl-gateway")
@@ -82,7 +121,11 @@ def _client_token(auth: str | None) -> str:
 
 
 def _authenticate(auth: str | None) -> dict[str, Any]:
-    """校验 Bearer token，返回该令牌的元信息；失败抛 401。"""
+    """校验 Bearer token，返回该令牌的元信息；失败抛 401。
+
+    校验通过后再做每令牌限流（超限 429）—— 令牌有效只是「能进」，限流才是
+    「不会被人拿令牌烧钱」的闸（红队 2026-12-23 第七轮）。
+    """
     token = _client_token(auth)
     if not token:
         raise HTTPException(status_code=401, detail="missing bearer token")
@@ -91,6 +134,8 @@ def _authenticate(auth: str | None) -> dict[str, Any]:
         if hmac.compare_digest(token, known):
             if not meta.get("enabled", True):
                 raise HTTPException(status_code=403, detail="token disabled")
+            if not _token_rate_ok(token, meta):
+                raise HTTPException(status_code=429, detail="rate limit exceeded")
             return {"name": meta.get("name", "unknown"), **meta}
     raise HTTPException(status_code=401, detail="invalid token")
 
@@ -114,15 +159,82 @@ def _record_usage(meta: dict[str, Any], model: str, usage: dict[str, Any] | None
 
 # ── 端点 ────────────────────────────────────────────────────────────────────
 @app.get("/gw/health")
-def health() -> dict:
-    """无需鉴权：只回「是否就绪 + 可用模型 + 可代做的能力位」，绝不回上游 Key。"""
+def health(deep: str | None = None) -> dict:
+    """无需鉴权：回「配置是否就绪 + 可用模型 + 可代做能力位 + 自检明细」，绝不回上游 Key。
+
+    红队 2026-12-23：原实现只回 `ok = bool(key && base_url)`，掩盖「配置在、但
+    token 表损坏 / matting 凭据缺失 / 用量写不进」这类半瘫。这里补 checks 明细，
+    但**保持 `ok` 字段语义不变**（客户端靠它做连通探测，不能破坏兼容）。
+
+    上游「配置正确但 key 失效/上游挂」属动态态，实测会碰上游（可能计费/限流），
+    故默认不做。加 `?deep=1` 时真调上游 `/models`（多数 OpenAI 兼容服务免费、不计
+    token），把结果写进 checks.upstream_live，供运维手动诊断；不做主动告警。
+    """
     up = _upstream()
     key = (up.get("api_key") or "").strip()
+    checks: list[dict[str, Any]] = []
+
+    def _add(name: str, level: str, ok: bool, detail: str = "") -> None:
+        checks.append({"name": name, "level": level, "ok": ok, "detail": detail})
+
+    # 上游 key + base_url（静态就绪）
+    if key and up.get("base_url"):
+        _add("upstream", "ok", True, "key + base_url 就绪")
+    else:
+        _add("upstream", "error", False,
+             "缺 api_key" if not key else "缺 base_url")
+
+    # 客户端令牌表可读
+    try:
+        toks = _tokens()
+        _add("tokens", "ok", True, f"{len(toks)} 个令牌")
+    except Exception as e:  # noqa: BLE001
+        _add("tokens", "error", False, f"令牌表不可读: {e}")
+
+    # 用量流水可写（审计与计费统计的唯一落点）
+    try:
+        USAGE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with USAGE_FILE.open("a", encoding="utf-8"):
+            pass
+        _add("usage_log", "ok", True, "writable")
+    except Exception as e:  # noqa: BLE001
+        _add("usage_log", "error", False, f"用量流水不可写: {e}")
+
+    # 抠图凭据就绪（能力位：有 matting.json 才算可代做抠图）
+    try:
+        mc = _read_json(MATTING_FILE)
+        ready = bool(mc.get("api_key") or mc.get("ak") or mc.get("app_key"))
+        _add("matting", "ok" if ready else "warn", ready,
+             "就绪" if ready else "matting 凭据缺失（抠图不可用）")
+    except Exception as e:  # noqa: BLE001
+        _add("matting", "error", False, f"抠图凭据读取失败: {e}")
+
+    # 深度探测（仅 ?deep=1）：真调上游 /models 验证 key 有效性与可达性。
+    if (deep or "").strip().lower() in ("1", "true", "yes") and key and up.get("base_url"):
+        try:
+            base = (up.get("base_url") or "").rstrip("/")
+            with httpx.Client(timeout=httpx.Timeout(10.0, connect=5.0)) as c:
+                r = c.get(base + "/models",
+                          headers={"Authorization": f"Bearer {key}"})
+            if r.status_code == 200:
+                _add("upstream_live", "ok", True, "上游 /models 可达且 key 有效")
+            elif r.status_code in (401, 403):
+                _add("upstream_live", "error", False,
+                     f"上游 key 无效（HTTP {r.status_code}）")
+            else:
+                _add("upstream_live", "warn", False,
+                     f"上游 /models 返回 {r.status_code}（可达性待确认）")
+        except Exception as e:  # noqa: BLE001
+            _add("upstream_live", "error", False, f"上游不可达: {e}")
+
+    errors = [c for c in checks if c["level"] == "error"]
     return {
         "ok": bool(key and up.get("base_url")),
         "provider": up.get("provider", ""),
         "models": up.get("models", []) or [],
         "matting": _matting_caps(),
+        "checks": checks,
+        "error_count": len(errors),
     }
 
 
@@ -161,6 +273,19 @@ async def chat_completions(
     model = str(payload.get("model") or "").strip()
     if allow and model not in allow:
         raise HTTPException(status_code=403, detail=f"model not allowed: {model}")
+    # 🔴 红队 2026-12-23 第七轮：单请求 max_tokens 上限 —— 客户端若被改包/抓包，
+    #   可把 max_tokens 拉到 32768，一次请求就把上游 token 配额烧掉一大截
+    #   （DeepSeek 按生成 token 计费）。默认封顶 8192（业务最大用到 8000，够解说/
+    #   长稿用），可由 upstream.json 的 `max_tokens_cap` 或环境变量覆盖（填 0 关闭）。
+    _raw_cap = up.get("max_tokens_cap")
+    _cap = MAX_TOKENS_CAP_DEFAULT if _raw_cap is None else int(_raw_cap or 0)
+    if _cap > 0:
+        try:
+            _mt = int(payload.get("max_tokens") or 0)
+        except (TypeError, ValueError):
+            _mt = 0
+        if _mt > _cap:
+            raise HTTPException(status_code=400, detail=f"max_tokens too large (max {_cap})")
     # 强制关闭客户端侧的流式计费统计，避免与服务端语义不一致
     payload.pop("stream_options", None)
     stream = bool(payload.get("stream"))

@@ -34,7 +34,7 @@ import time
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 from urllib.parse import unquote, urlparse
 
 try:                      # POSIX 才有；Windows 下降级为不加跨进程锁
@@ -213,6 +213,57 @@ def record(bucket: str, platform: str, n: int = 1) -> dict:
 
 # ---------- HTTP ----------
 
+# ── 运行时自检（红队 2026-12-23：更新分发 /healthz 级联自检）────────────────── #
+# 背景：本服务原无 healthz，运维探活只能靠「TCP 能连上」—— 掩盖「更新目录被删/
+#   latest.json 损坏 / 统计写不进 / 全量包缺失」等升级链整段失明的状态。
+#   更新是客户端自更新+安全补丁分发的唯一入口，失明 = 所有客户端升级静默失败。
+def _self_check() -> dict[str, Any]:
+    checks: list[dict[str, Any]] = []
+
+    def _add(name: str, level: str, ok: bool, detail: str = "") -> None:
+        checks.append({"name": name, "level": level, "ok": ok, "detail": detail})
+
+    # 1) 更新目录存在
+    if UPDATE_DIR.is_dir():
+        _add("update_dir", "ok", True, "present")
+    else:
+        _add("update_dir", "error", False, f"更新目录不存在 {UPDATE_DIR}")
+        return {"status": "degraded", "service": "vdl-update", "checks": checks,
+                "error_count": 1}
+
+    # 2) latest.json 可读且版本合法（客户端升级真源）
+    latest = UPDATE_DIR / "latest.json"
+    try:
+        d = json.loads(latest.read_text(encoding="utf-8"))
+        ver = d.get("version", "")
+        _add("latest_json", "ok", True, f"version={ver}")
+    except FileNotFoundError:
+        _add("latest_json", "error", False, "latest.json 缺失")
+    except Exception as e:  # noqa: BLE001
+        _add("latest_json", "error", False, f"latest.json 解析失败: {e}")
+
+    # 3) 统计文件目录可写（下载计数落盘）
+    try:
+        STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        probe = STATS_PATH.with_name(f".healthz-write{os.getpid()}")
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        _add("stats_writable", "ok", True, "atomic write ok")
+    except Exception as e:  # noqa: BLE001
+        _add("stats_writable", "warn", False, f"统计目录不可写: {e}")
+
+    # 4) 全量包 / 增量补丁在（任一存在即视为可分发的升级物）
+    pkgs = list(UPDATE_DIR.glob("*.zip")) + list(UPDATE_DIR.glob("*.delta"))
+    if pkgs:
+        _add("packages", "ok", True, f"{len(pkgs)} 个包/补丁")
+    else:
+        _add("packages", "warn", False, "无 .zip/.delta（仅元数据可分发）")
+
+    errors = [c for c in checks if c["level"] == "error"]
+    return {"status": "degraded" if errors else "ok", "service": "vdl-update",
+            "checks": checks, "error_count": len(errors)}
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "VDL-Update/1.0"
 
@@ -277,6 +328,18 @@ class _Handler(BaseHTTPRequestHandler):
         return "application/octet-stream"
 
     def do_GET(self):       # noqa: N802
+        # 🔴 红队 2026-12-23：/healthz 须在 _serve 之前拦截，否则会被当作「更新
+        #    目录里的文件」走 _resolve → 404，运维探活拿到的是假失败/假成功。
+        p = urlparse(str(self.path or "")).path.rstrip("/") or "/"
+        if p in ("/healthz", "/api/healthz"):
+            report = _self_check()
+            body = json.dumps(report, ensure_ascii=False).encode("utf-8")
+            self.send_response(200 if report["status"] == "ok" else 503)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         self._serve(with_body=True)
 
     def do_HEAD(self):      # noqa: N802
@@ -286,6 +349,9 @@ class _Handler(BaseHTTPRequestHandler):
 def main() -> int:
     ap = argparse.ArgumentParser(description="VDL 更新分发服务（8765）")
     ap.add_argument("--port", type=int, default=int(os.environ.get("VDL_UPDATE_PORT") or 8765))
+    # 注意：线上更新分发是 App 直链访问 8765（非经 nginx 反代），故默认保持 0.0.0.0。
+    # 若后续确认已改为 nginx 反代（/updates/ → 127.0.0.1:8765），可收紧为 127.0.0.1，
+    # 减少「更新分发端口直接暴露公网」的面。当前不改默认，避免误伤线上自更新。
     ap.add_argument("--host", default=os.environ.get("VDL_UPDATE_HOST") or "0.0.0.0")
     args = ap.parse_args()
     if not UPDATE_DIR.is_dir():

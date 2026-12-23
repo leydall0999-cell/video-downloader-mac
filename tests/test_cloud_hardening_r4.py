@@ -219,7 +219,13 @@ def test_license_client_ip_from_reverse_proxy():
     m = _license()
     assert m._client_ip({"X-Real-IP": "203.0.113.7"}, "127.0.0.1") == "203.0.113.7"
     assert m._client_ip({"CF-Connecting-IP": "1.2.3.4"}, "127.0.0.1") == "1.2.3.4"
-    assert m._client_ip({"X-Forwarded-For": "5.6.7.8, 127.0.0.1"},
+    # X-Forwarded-For 是 nginx `$proxy_add_x_forwarded_for` 追加链：最左是客户端
+    # 可伪造的，最右才是 nginx 追加的真实对端。必须取最右，否则攻击者伪造头即可
+    # 轮换 IP 绕过 IP 维度限流（红队 2026-12-23 第四轮收口）。
+    assert m._client_ip({"X-Forwarded-For": "5.6.7.8, 203.0.113.7"},
+                        "127.0.0.1") == "203.0.113.7"
+    # 最右为非法值时向前回溯取到合法 IP
+    assert m._client_ip({"X-Forwarded-For": "5.6.7.8, garbage"},
                         "127.0.0.1") == "5.6.7.8"
     # 伪造头不得被信任（非本机直连）
     assert m._client_ip({"X-Real-IP": "203.0.113.7"}, "10.0.0.2") == "10.0.0.2"

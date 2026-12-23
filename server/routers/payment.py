@@ -220,9 +220,13 @@ def pay_gateway_query(payload: dict[str, Any] = Body(...), request: Request = No
     order_id = str(payload.get("order_id") or "").strip()
     if not order_id:
         return {"ok": False, "error": "缺少订单号", "code": "NO_ORDER"}
+    # 🔴 红队 2026-12-23：云端 /api/pay/query 已补鉴权（token + email 归属），本转发层
+    # 须像 /api/pay/create 一样带上当前账号云端令牌，否则网页版订单轮询会全部 401。
+    token = _cloud_token_of(request)
     try:
         import license_client
-        r = license_client.pay_query_remote(order_id, base_url=PAY_GATEWAY_BASE)
+        r = license_client.pay_query_remote(order_id, token=token,
+                                            base_url=PAY_GATEWAY_BASE)
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": f"支付服务不可用：{e}", "code": "PAY_GATEWAY_ERROR"}
     if not isinstance(r, dict):

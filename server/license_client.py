@@ -551,9 +551,16 @@ def pay_create_remote(token: str, plan_code: str, client: str = "",
     return _post("/api/pay/create", payload, base_url, timeout, opener)
 
 
-def pay_query_remote(order_id: str, base_url: str = PAY_BASE,
+def pay_query_remote(order_id: str, token: str = "", base_url: str = PAY_BASE,
                      timeout: float = 8.0,
                      opener: Optional[Callable] = None) -> dict[str, Any]:
-    """订单状态轮询。返回 {ok, order_id, status: PENDING|PAID|GRANT_FAILED}。"""
-    return _post("/api/pay/query", {"order_id": order_id},
-                 base_url, timeout, opener)
+    """订单状态轮询。返回 {ok, order_id, status: PENDING|PAID|GRANT_FAILED}。
+
+    🔴 红队 2026-12-23：云端 /api/pay/query 已补鉴权（须 token 且 email 归属匹配），
+    故这里透传云端令牌。token 为空时云端回 401 BAD_TOKEN（向后兼容：老调用方若
+    未传 token 会拿到明确错误，而非静默读到他人订单）。
+    """
+    payload: dict[str, Any] = {"order_id": order_id}
+    if token:
+        payload["token"] = token
+    return _post("/api/pay/query", payload, base_url, timeout, opener)

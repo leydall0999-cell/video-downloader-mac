@@ -247,15 +247,32 @@ class ApiError(Exception):
 # ── 存储原子写 ─────────────────────────────────────────────────────────────── #
 _LOCK = threading.Lock()
 
+# 🔴 深挖 2026-12-23：数据文件「存在但 JSON 损坏」被 _load_state 静默吞成 {} 后，
+#    业务按空表跑，紧接着的 _save_state 会用空表**覆盖**原损坏文件 → 账号/会员/卡密
+#    永久丢失（且 healthz 再也探不到「损坏」，只能看到合法的空表）。
+#    这里加「损坏守卫」：_load_state 检测到坏 JSON 时置位；_save_state 见置位即
+#    拒绝写入并抛错，保住原始损坏文件等人工恢复，同时 healthz 报 error 告警。
+#    首启（文件不存在）不受影响，仍正常以空表起步。
+_STATE_CORRUPT = threading.Event()
+
 
 def _load_state() -> dict[str, Any]:
     try:
         return json.loads(DATA_PATH.read_text(encoding="utf-8") or "{}")
     except (OSError, json.JSONDecodeError):
+        # 只有「文件存在却读不出/坏 JSON」才算损坏；文件不存在（FileNotFoundError）
+        # 是首启，不算。两者都要返回 {}（读路径不因此崩），但损坏要打标记阻止覆盖。
+        if DATA_PATH.exists():
+            _STATE_CORRUPT.set()
         return {}
 
 
 def _save_state(state: dict[str, Any]) -> None:
+    if _STATE_CORRUPT.is_set():
+        # 绝不覆盖疑似损坏的原文件：一旦覆盖，账号表就再也救不回来。
+        raise RuntimeError(
+            f"[license] 拒绝写入：数据文件疑似损坏 {DATA_PATH}，"
+            f"已停止落盘以免空表覆盖原数据，请人工检查并恢复后重启")
     DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
     tmp = DATA_PATH.with_name(DATA_PATH.name + f".tmp{os.getpid()}")
     tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -2085,7 +2102,14 @@ def password_impl(state: dict[str, Any], email: str, new_password: str, now: flo
         except ApiError:
             ok = False
     if not ok and admin_token and ADMIN_TOKEN:
-        ok = hmac.compare_digest(admin_token, ADMIN_TOKEN)
+        # 🔴 红队 2026-12-23 第六轮：原为裸 hmac.compare_digest(admin_token, ADMIN_TOKEN)，
+        #    R-07 锁定不生效 —— 用户面端点成了 ADMIN_TOKEN 的慢速爆破旁路。改用
+        #    _verify_admin_token（与 _check_admin_token 共用失败计数器），猜错一样计数锁定。
+        try:
+            _verify_admin_token(admin_token, ADMIN_TOKEN, label="admin token")
+            ok = True
+        except ApiError:
+            ok = False
     if not ok:
         raise ApiError(401, "BAD_CREDENTIALS", "云端校验未通过，密码未同步")
     salt, pw_hash = hash_password(new_password)
@@ -3572,12 +3596,16 @@ def _register_quota_ok(now: float, ip: str, fp: str) -> tuple[bool, str]:
 
 def _reset_abuse_state() -> None:
     """清空进程内限流/配额计数（仅供离线单测隔离，线上不调用）。"""
+    global _ADMIN_FAILS, _ADMIN_LOCK_UNTIL
     with _THROTTLE_GUARD:
         _THROTTLE.clear()
     with _CHECK_THROTTLE_GUARD:
         _CHECK_THROTTLE.clear()
     with _REGISTER_QUOTA_GUARD:
         _REGISTER_QUOTA.clear()
+    with _ADMIN_GUARD_LOCK:
+        _ADMIN_FAILS = 0
+        _ADMIN_LOCK_UNTIL = 0.0
 
 
 def _client_ip(headers: Any, peer: str) -> str:
@@ -3600,14 +3628,25 @@ def _client_ip(headers: Any, peer: str) -> str:
     try:
         # 兼容 email.message.Message（大小写不敏感）与普通 dict
         lower = {str(k).lower(): v for k, v in headers.items()} if headers is not None else {}
-        for key in ("cf-connecting-ip", "x-real-ip", "x-forwarded-for"):
+        # 优先级：CF-Connecting-IP（Cloudflare 覆盖，最可信）→ X-Real-IP（nginx 覆盖）
+        # → X-Forwarded-For（nginx `$proxy_add_x_forwarded_for` 追加链）。
+        for key in ("cf-connecting-ip", "x-real-ip"):
             raw = str(lower.get(key) or "").strip()
             if not raw:
                 continue
-            first = raw.split(",")[0].strip()
-            ip = _valid_ip(first)
+            ip = _valid_ip(raw.split(",")[0].strip())
             if ip:
                 return ip
+        # X-Forwarded-For 是追加链，**最右**才是 nginx 刚追加的 `$remote_addr`（真实对端）；
+        # 最左是客户端可控、可伪造的（攻击者带 `X-Forwarded-For: 1.2.3.4` 就能让最左
+        # 变成任意 IP，轮换伪造头即绕过 IP 维度限流）。故取最右的合法 IP，而非最左。
+        raw = str(lower.get("x-forwarded-for") or "").strip()
+        if raw:
+            parts = [p.strip() for p in raw.split(",") if p.strip()]
+            for p in reversed(parts):
+                ip = _valid_ip(p)
+                if ip:
+                    return ip
     except Exception:  # noqa: BLE001
         pass
     return peer
@@ -3683,6 +3722,154 @@ def prompts_impl(state: dict[str, Any], token: str, now: float,
     }
 
 
+# ── 运行时自检（红队 2026-12-23：授权中心 /healthz 级联自检）────────────────── #
+# 背景：旧 /healthz 只回 `{"status":"ok"}` —— 只要进程活着、HTTP 能应，就永远是 ok。
+# 但这掩盖了一大类「服务活着、却已失明/半瘫」的状态，运维探活根本探不出来：
+#   · VDL_LICENSE_SECRET 没配 → 所有登录 token 验签失效 / 空 secret 可被伪造令牌；
+#   · license_data.json 被删/损坏/只读 → 读写静默落空，账号表归零或永不落盘；
+#   · 数据目录不可写 → 充值/注册只活在内存，一重启全丢；
+#   · PAY_ORDERS_PATH 缺失 → 收款链路整段失明，paid_no_grant 永不告警；
+#   · GRANT_TOKEN 未独立 → 公网 pay_server 仍握有超管级令牌（分权未落地）。
+# 这里把「进程活着」升级为「真健康」：逐项探测依赖链，任一 error 级即 503，
+# 监控探针据此告警，而不是等用户充值失败 / 收款丢单才事后发现。
+def _self_check() -> dict[str, Any]:
+    """运行时级联自检：返回 {status, checks:[{name, level, ok, detail}]}。
+
+    level ∈ ok / warn / error。error 级项使整体 status=degraded（HTTP 503）。
+    所有探测都吞异常、绝不抛 —— 自检本身不能把 healthz 打死。
+    """
+    checks: list[dict[str, Any]] = []
+
+    def _add(name: str, level: str, ok: bool, detail: str = "") -> None:
+        checks.append({"name": name, "level": level, "ok": ok, "detail": detail})
+
+    # 1) 密钥就绪：空 secret = 登录验签全线失效，且可被伪造任意账号令牌。
+    if SECRET:
+        _add("secret", "ok", True, "configured")
+    else:
+        _add("secret", "error", False, "VDL_LICENSE_SECRET 未配置（登录验签失效/可伪造）")
+
+    # 2) 数据文件可读且合法 JSON：账号表是唯一真源，读不出 = 全站失明。
+    #    🔴 深挖 2026-12-23：`_load_state()` 会把「坏 JSON」静默吞成 {}（首启语义），
+    #    于是损坏的账号表会被当成「空表」继续运行，且下一次写操作会用空表
+    #    **覆盖**原坏文件 → 用户账号/会员/卡密永久丢失。这里**直接读文件**区分：
+    #      · 文件不存在 → 首次部署，ok（空表）
+    #      · 文件存在且合法 dict → ok
+    #      · 文件存在但解析失败/非对象 → error（致命：数据已损坏，须人工介入）
+    try:
+        if DATA_PATH.exists():
+            raw = DATA_PATH.read_text(encoding="utf-8")
+            st = json.loads(raw or "{}")
+            if isinstance(st, dict):
+                n_users = len(st.get("users") or {})
+                n_cards = len(st.get("cards") or {})
+                _add("data_load", "ok", True, f"users={n_users} cards={n_cards}")
+            else:
+                _add("data_load", "error", False, "数据文件内容不是对象（已损坏）")
+        else:
+            _add("data_load", "ok", True, "首次部署（空表）")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        _add("data_load", "error", False, "数据文件 JSON 损坏（勿写入覆盖，先人工恢复）")
+    except OSError as e:
+        _add("data_load", "error", False, f"数据文件读取失败: {e}")
+
+    # 3) 数据目录可写（原子写探测）：不可写 = 充值/注册只活内存，重启即丢。
+    #    与 main() 一致：目录缺失时先尝试创建（能建出来即视为可写），
+    #    避免「首次部署目录还没建」被误判成致命。
+    try:
+        DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
+        probe = DATA_PATH.with_name(f".healthz-write{os.getpid()}")
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        _add("data_writable", "ok", True, "atomic write ok")
+    except Exception as e:  # noqa: BLE001
+        _add("data_writable", "error", False, f"目录不可写: {e}")
+
+    # 4) 对账入账侧订单文件：缺失 = 收入恒 0 且「已收款未发货」永不告警。
+    #    🔴 深挖 2026-12-23：存在但损坏 = 对账读空表、收入恒 0，同样致命。须区分。
+    try:
+        if PAY_ORDERS_PATH.exists():
+            po = json.loads(PAY_ORDERS_PATH.read_text(encoding="utf-8") or "{}")
+            if isinstance(po, dict):
+                _add("pay_orders", "ok", True, "present")
+            else:
+                _add("pay_orders", "error", False, "订单文件内容不是对象（已损坏）")
+        else:
+            _add("pay_orders", "error", False,
+                 f"订单文件缺失 {PAY_ORDERS_PATH}（收款对账失明）")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        _add("pay_orders", "error", False, "订单文件 JSON 损坏（收款对账失明）")
+    except OSError as e:
+        _add("pay_orders", "error", False, f"订单文件读取失败: {e}")
+
+    # 5) 事件/告警流水文件可写：审计与告警是唯一的事后证据链。
+    try:
+        _ = EVENT_LOG_PATH
+        with open(EVENT_LOG_PATH, "ab") as _f:
+            pass
+        _add("event_log", "ok", True, "writable")
+    except Exception as e:  # noqa: BLE001
+        _add("event_log", "warn", False, f"事件流水不可写: {e}")
+
+    # 6) 发货令牌分权：GRANT_TOKEN 独立于 ADMIN_TOKEN = 支付服务被攻破也拿不到超管。
+    if GRANT_TOKEN and GRANT_TOKEN != ADMIN_TOKEN:
+        _add("grant_isolation", "ok", True, "grant token 独立")
+    elif GRANT_TOKEN:
+        _add("grant_isolation", "warn", False,
+             "GRANT_TOKEN 与 ADMIN_TOKEN 相同（分权未真正隔离）")
+    else:
+        _add("grant_isolation", "warn", False,
+             "未配置 VDL_LICENSE_GRANT_TOKEN（pay_server 持超管级令牌）")
+
+    # 7) 提示词包就绪：解说功能依赖，缺失则解说全部回落极简兜底。
+    try:
+        _prompts_pack()
+        _add("prompts", "ok", True, "pack loaded")
+    except ApiError as e:
+        _add("prompts", "warn", False, str(e.msg))
+
+    errors = [c for c in checks if c["level"] == "error"]
+    warns = [c for c in checks if c["level"] == "warn"]
+    return {
+        "status": "degraded" if errors else "ok",
+        "service": "vdl-license",
+        "max_devices": MAX_DEVICES,
+        "checks": checks,
+        "error_count": len(errors),
+        "warn_count": len(warns),
+    }
+
+
+def _verify_admin_token(tok: str, expect: str, label: str = "token") -> None:
+    """模块级管理员令牌校验（带 R-07 失败锁定），供所有「比对 ADMIN_TOKEN/GRANT_TOKEN」
+    的路径复用，杜绝「某个端点绕过锁定的裸 compare_digest」。
+
+    🔴 红队 2026-12-23 第六轮：`password_impl` 的 `admin_token` 分支原为裸
+    `hmac.compare_digest(admin_token, ADMIN_TOKEN)`，发生在**用户面** `/api/license/password`
+    端点（不走 `_require_admin`）上 —— R-07 的「10 次失败锁定 5 分钟」完全不生效，
+    攻击者可绕开锁定通道对 ADMIN_TOKEN 慢速爆破（原通道锁死后，这里仍是敞开的门）。
+    抽成模块级函数后，`_check_admin_token` 与 `password_impl` 共用同一把失败计数器，
+    任何一处连续失败都会触发全局锁定。
+    """
+    global _ADMIN_FAILS, _ADMIN_LOCK_UNTIL
+    if not expect:
+        raise ApiError(500, "NO_ADMIN_TOKEN", "服务端未配置管理员令牌")
+    now = time.time()
+    with _ADMIN_GUARD_LOCK:
+        if now < _ADMIN_LOCK_UNTIL:
+            raise ApiError(429, "RATE_LIMITED",
+                           f"管理员鉴权失败次数过多，请 {int(_ADMIN_LOCK_UNTIL - now) + 1} 秒后再试")
+    if not hmac.compare_digest(str(tok or ""), expect):
+        with _ADMIN_GUARD_LOCK:
+            _ADMIN_FAILS += 1
+            if _ADMIN_FAILS >= _ADMIN_MAX_FAILS:
+                _ADMIN_LOCK_UNTIL = time.time() + _ADMIN_LOCK_SECONDS
+                _ADMIN_FAILS = 0
+        raise ApiError(403, "FORBIDDEN", f"{label} 不正确")
+    with _ADMIN_GUARD_LOCK:
+        _ADMIN_FAILS = 0
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "VDLLicense/2.0"
 
@@ -3717,8 +3904,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if method == "GET":
                 if path.endswith("healthz"):
-                    return self._json(200, {"status": "ok", "service": "vdl-license",
-                                            "max_devices": MAX_DEVICES})
+                    # 运行时级联自检（2026-12-23）：任一 error 级即 503，探针据此告警。
+                    report = _self_check()
+                    code = 200 if report["status"] == "ok" else 503
+                    return self._json(code, report)
                 return self._json(404, {"ok": False, "error": "not found"})
             if not path.startswith("/api/license/"):
                 return self._json(404, {"ok": False, "error": "not found"})
@@ -4133,25 +4322,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _check_admin_token(self, data: dict[str, Any], expect: str,
                            label: str = "token") -> None:
-        global _ADMIN_FAILS, _ADMIN_LOCK_UNTIL
-        if not expect:
-            raise ApiError(500, "NO_ADMIN_TOKEN", "服务端未配置管理员令牌")
-        now = time.time()
-        with _ADMIN_GUARD_LOCK:
-            if now < _ADMIN_LOCK_UNTIL:
-                raise ApiError(429, "RATE_LIMITED",
-                               f"管理员鉴权失败次数过多，请 {int(_ADMIN_LOCK_UNTIL - now) + 1} 秒后再试")
-        tok = str(data.get("token") or "")
-        if not hmac.compare_digest(tok, expect):
-            # 安全审计 2026-10-11（R-07）：登记失败；连续超限则锁定一段时间。
-            with _ADMIN_GUARD_LOCK:
-                _ADMIN_FAILS += 1
-                if _ADMIN_FAILS >= _ADMIN_MAX_FAILS:
-                    _ADMIN_LOCK_UNTIL = time.time() + _ADMIN_LOCK_SECONDS
-                    _ADMIN_FAILS = 0
-            raise ApiError(403, "FORBIDDEN", "管理员 token 不正确")
-        with _ADMIN_GUARD_LOCK:
-            _ADMIN_FAILS = 0
+        # 红队 2026-12-23 第六轮：收敛到模块级 _verify_admin_token，与 password_impl
+        # 共用同一把失败锁定计数器（R-07），消除「用户面端点裸比对 ADMIN_TOKEN」的旁路。
+        _verify_admin_token(str(data.get("token") or ""), expect, label=label)
 
     def _require_secret(self) -> None:
         if not SECRET:

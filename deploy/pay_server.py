@@ -833,6 +833,80 @@ def _place_order(alipay, subject: str, order_id: str, price: str, client: str) -
 
 
 # ── HTTP Handler ──────────────────────────────────────────────────────────── #
+# ── 运行时自检（红队 2026-12-23：支付服务 /healthz 级联自检）────────────────── #
+# 背景：旧 /healthz 只回 ok:true + 渠道名 —— 只要进程活着就永远 ok，掩盖
+# 「付了钱却发不了货」这类最痛的状态。本服务公网可达、直接碰钱，失明后果最重。
+# 逐项探测依赖链，任一 error 级即 503，监控探针据此告警。
+def _self_check() -> dict[str, Any]:
+    checks: list[dict[str, Any]] = []
+
+    def _add(name: str, level: str, ok: bool, detail: str = "") -> None:
+        checks.append({"name": name, "level": level, "ok": ok, "detail": detail})
+
+    # 1) 共享 secret：空 = 登录 token 验签失效，且可伪造任意账号 token 下单。
+    if SECRET:
+        _add("secret", "ok", True, "configured")
+    else:
+        _add("secret", "error", False, "VDL_LICENSE_SECRET 未配置（token 验签失效/可伪造）")
+
+    # 2) 支付渠道密钥就绪：复用懒加载，渠道缺失/密钥不完整 = 下单直接失败。
+    if PAY_CHANNEL == "xunhupay":
+        try:
+            cfg = get_xunhu()
+            if isinstance(cfg, tuple):
+                _add("pay_channel", "ok", True, "xunhupay 就绪")
+            else:
+                _add("pay_channel", "error", False, str(cfg))
+        except Exception as e:  # noqa: BLE001
+            _add("pay_channel", "error", False, f"xunhupay 初始化失败: {e}")
+    else:
+        try:
+            cli, err = get_alipay()
+            if cli is not None:
+                _add("pay_channel", "ok", True, "alipay 就绪")
+            else:
+                _add("pay_channel", "error", False, err or "alipay 未就绪")
+        except Exception as e:  # noqa: BLE001
+            _add("pay_channel", "error", False, f"alipay 初始化失败: {e}")
+
+    # 3) 发货令牌：空 = 付款后 grant 必失败，用户花钱拿不到权益。
+    if GRANT_TOKEN:
+        _add("grant_token", "ok", True, "configured")
+    else:
+        _add("grant_token", "error", False, "发货令牌为空（付款后无法发货）")
+
+    # 4) 订单文件目录可写：下单落盘失败 = 订单凭空消失，付了钱查无此单。
+    try:
+        ORDERS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        probe = ORDERS_PATH.with_name(f".healthz-write{os.getpid()}")
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        _add("orders_writable", "ok", True, "atomic write ok")
+    except Exception as e:  # noqa: BLE001
+        _add("orders_writable", "error", False, f"订单目录不可写: {e}")
+
+    # 5) 授权中心可达（同机 8902）：发货/取价/限购全走这条链，断了 = 全站失明。
+    try:
+        import urllib.request
+        with urllib.request.urlopen(GRANT_URL.rsplit("/api/", 1)[0] + "/healthz",
+                                     timeout=3) as r:
+            ok = r.status == 200
+        _add("grant_upstream", "ok" if ok else "error", ok,
+             f"{GRANT_URL.rsplit('/api/', 1)[0]} 可达" if ok else "授权中心 healthz 非 200")
+    except Exception as e:  # noqa: BLE001
+        _add("grant_upstream", "error", False, f"授权中心不可达: {e}")
+
+    errors = [c for c in checks if c["level"] == "error"]
+    return {
+        "status": "degraded" if errors else "ok",
+        "service": "vdl-pay",
+        "channel": PAY_CHANNEL,
+        "mode": PAY_MODE,
+        "checks": checks,
+        "error_count": len(errors),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a) -> None:  # 静默
         pass
@@ -904,8 +978,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split("?")[0]
         if p in ("/healthz", "/api/pay/healthz"):
-            self._json(200, {"ok": True, "service": "vdl-pay",
-                             "channel": PAY_CHANNEL, "mode": PAY_MODE})
+            report = _self_check()
+            code = 200 if report["status"] == "ok" else 503
+            self._json(code, report)
         elif p == "/api/pay/return":
             # 网页支付同步回跳落地页（付完回 App 的提示）
             self._html(200, _pay_return_html())
@@ -1016,6 +1091,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._text(500, "failure")
         sign = params.pop("sign", "")
         params.pop("sign_type", None)
+        # 🔴 深挖 2026-12-23：sign 为空必须**显式**拒绝，不依赖 alipay SDK 的 verify
+        #    对空签名的行为。若 SDK 对空 sign 返回 True（部分版本会），等于「不带签名
+        #    的伪造回调也能通过验签」，配合可预测的 out_trade_no 即可白嫖整档权益。
+        #    空 sign 直接 fail-closed，SDK 行为如何都无所谓。
+        if not sign:
+            logger.warning("[pay] 支付宝通知缺 sign 拒收")
+            return self._text(400, "failure")
         try:
             ok = alipay.verify(params, sign)
         except Exception:
@@ -1097,6 +1179,12 @@ class Handler(BaseHTTPRequestHandler):
         appid, appsecret, gateway, notify_base = cfg
         recv_hash = params.pop("hash", "")
         params.pop("sign", None)  # 兼容字段
+        # 🔴 深挖 2026-12-23：与支付宝同款 —— hash 为空显式拒绝，不依赖后续 compare_digest
+        #    （空 hash 与空 calc 的 compare_digest 结果取决于 appsecret 是否为空，若
+        #    appsecret 也空则 md5("")==md5("") 恒等，直接放行伪造通知）。空 hash 先拒。
+        if not recv_hash:
+            logger.warning("[pay] 虎皮椒通知缺 hash 拒收")
+            return self._text(400, "failure")
         calc = _xunhu_sign(params, appsecret)
         if not hmac.compare_digest(calc, recv_hash):
             return self._text(400, "failure")
@@ -1159,10 +1247,22 @@ class Handler(BaseHTTPRequestHandler):
         if data is None:
             return self._json(413, {"ok": False, "error": "请求体过大", "code": "BODY_TOO_LARGE"})
         order_id = str(data.get("order_id") or "")
+        # 🔴 红队 2026-12-23：原 /api/pay/query 无鉴权，凭 order_id 即可读他人订单的
+        # status / plan_code / amount（用户隐私 + 可被社会工程）。order_id 熵已从
+        # 4 位提到 10 位十六进制（40bit）降低枚举面，但「靠熵硬扛」不如直接鉴权。
+        # 这里补：必须带 token，且 token 解析出的 email 必须等于订单落库 email。
+        token = str(data.get("token") or "")
+        email = parse_token(token, SECRET)
+        if not email:
+            return self._json(401, {"ok": False, "error": "登录态失效，请重新登录",
+                                    "code": "BAD_TOKEN"})
         with _LOCK:
             o = _load_orders()
             ordr = o.get(order_id)
         if not ordr:
+            # 订单不存在与「非本人订单」统一回 404，避免用 403 差异暴露订单存在性。
+            return self._json(404, {"ok": False, "error": "订单不存在", "code": "NO_ORDER"})
+        if str(ordr.get("email") or "") != email:
             return self._json(404, {"ok": False, "error": "订单不存在", "code": "NO_ORDER"})
         self._json(200, {"ok": True, "order_id": order_id, "status": ordr.get("status"),
                          "plan_code": ordr.get("plan_code"), "amount": ordr.get("amount")})
