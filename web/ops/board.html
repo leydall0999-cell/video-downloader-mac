@@ -136,7 +136,7 @@ function authHeaders(){
   try{ tok = localStorage.getItem('vdl_auth_token') || sessionStorage.getItem('vdl_auth_token') || ''; }catch(_){}
   return tok ? {'Authorization':'Bearer '+tok} : {};
 }
-function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function fmtTime(t){
   // nginx 时间格式: 25/Sep/2026:12:43:01 +0800
   try{const d=new Date(t.replace(' ','T').replace(/\+0800$/,'+08:00'));return d.toLocaleString('zh-CN',{hour12:false});}catch(e){return t;}
@@ -157,14 +157,14 @@ async function loadVisits(){
     el.innerHTML=
       `<div class="stat"><div class="n">${d.total}</div><div class="l">总请求</div></div>`+
       `<div class="stat"><div class="n">${d.unique_ips}</div><div class="l">独立 IP</div></div>`;
-    const bs=Object.entries(d.by_status||{}).map(([k,v])=>`<span class="chip"><b class="${statusClass(+k)}">${k}</b> · ${v}</span>`).join('');
+    const bs=Object.entries(d.by_status||{}).map(([k,v])=>`<span class="chip"><b class="${statusClass(+k)}">${esc(String(k))}</b> · ${v}</span>`).join('');
     $('#visitsStatus').innerHTML='状态码：'+bs;
     $('#visitsPaths').innerHTML='<h3 style="font-size:13px;color:var(--muted);margin:12px 0 6px">热点路径</h3>'+
       (d.top_paths&&d.top_paths.length?('<table><tr><th>路径</th><th>次数</th></tr>'+
         d.top_paths.map(p=>`<tr><td>${esc(p.path)}</td><td>${p.count}</td></tr>`).join('')+'</table>'):'<div class="empty">无</div>');
     const rec=(d.recent||[]).slice().reverse();
     $('#visitsRecent').innerHTML=rec.length?rec.map(x=>
-      `<div class="row"><span class="t">${esc(fmtTime(x.t))}</span> · <b>${esc(x.ip)}</b> · <span class="${statusClass(x.s)}">${x.s}</span> · ${esc(x.p)}<br><span class="t">${esc(x.ua)}</span></div>`
+      `<div class="row"><span class="t">${esc(fmtTime(x.t))}</span> · <b>${esc(x.ip)}</b> · <span class="${statusClass(x.s)}">${esc(String(x.s))}</span> · ${esc(x.p)}<br><span class="t">${esc(x.ua)}</span></div>`
     ).join(''):'<div class="empty">无最近访问</div>';
   }catch(e){
     el.innerHTML=''; $('#visitsRecent').innerHTML=`<div class="err">${isAdminErr(e)?esc(adminNeededMsg()):(isKeyErr(e)?esc(keyNeededMsg()):('访客加载失败：'+esc(e.message)))}</div>`;
@@ -341,7 +341,7 @@ async function loadRecon(){
     $('#reconMismatches').innerHTML=ms.length?
       ms.map(m=>{const kk=MISMATCH_KINDS[m.kind]||[m.kind,'var(--amber)'];
         return `<div class="row" style="border:1px solid var(--line);border-radius:8px;margin-bottom:6px">`+
-        `<span class="lv" style="color:${kk[1]}">${kk[0]}</span>`+
+        `<span class="lv" style="color:${kk[1]}">${esc(kk[0])}</span>`+
         (m.email?` · 账号 <b>${esc(m.email)}</b>`:'')+
         `<br><span class="msg">${esc(m.detail||'')}</span></div>`;}).join('')
       :'';

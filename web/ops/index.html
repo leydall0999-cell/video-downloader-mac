@@ -76,7 +76,7 @@ function toast(msg, isErr){ const t=$('toast'); t.textContent=msg; t.style.displ
 function getKey(){ return sessionStorage.getItem('vdl_ops_key') || ''; }
 function setKey(k){ if(k) sessionStorage.setItem('vdl_ops_key', k); else sessionStorage.removeItem('vdl_ops_key'); }
 function statusBadge(s){ const c = s>=500?'b5xx':s>=400?'b4xx':s>=300?'b3xx':'b2xx'; return `<span class="badge ${c}">${s}</span>`; }
-function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
 async function load(){
   const key = $('key').value.trim() || getKey();

@@ -2,7 +2,8 @@
 
 覆盖三轮报告云端侧全部收口，任何一处被改回旧行为即红：
   1. pool-admin 读写分离：get（返回 Cookie 明文）只认 VDL_COOKIE_READ_TOKEN，
-     写令牌不得读、读令牌不得写（fail-closed + 恒定时间比较）；
+     写令牌不得读、读令牌不得写（恒定时间比较）；未配置读令牌时才回退同步令牌
+     并告警（现网兼容），两者皆无一律 403；
   2. vdl_cookie_daemon：Bearer 头令牌 + hmac.compare_digest + pull-cookie 限频；
   3. license_server：登录文案统一（防账号枚举）、check 按 code 维度限频、
      注册多维配额（IP/设备指纹/全局突发）、PoW 挑战签发与校验、反代真实 IP 提取；
@@ -56,14 +57,25 @@ def test_pool_admin_read_write_split(tmp_path, monkeypatch):
                               "token": "write-secret"})
     assert getattr(e.value, "status_code", None) == 403
 
-    # 未配置读令牌时 get fail-closed
+    # 未配置读令牌：回退到同步令牌（兼容已发布客户端没有 read_token 的现网，
+    # 直接 fail-closed 会让云端池回读全挂）。回退必须只认写令牌，乱令牌仍 403。
     monkeypatch.delenv("VDL_COOKIE_READ_TOKEN")
     with pytest.raises(Exception) as e:
         ac.cookie_pool_admin({"action": "get", "domain": "douyin.com",
-                              "token": "write-secret"})
+                              "token": "not-a-token"})
+    assert getattr(e.value, "status_code", None) == 403
+    assert ac.cookie_pool_admin({"action": "get", "domain": "douyin.com",
+                                 "token": "write-secret"})["ok"] is True
+
+    # 写令牌与读令牌都未配置：绝不「没配就放行」，一律 403（fail-closed）
+    monkeypatch.delenv("VDL_COOKIE_SYNC_TOKEN")
+    with pytest.raises(Exception) as e:
+        ac.cookie_pool_admin({"action": "get", "domain": "douyin.com",
+                              "token": ""})
     assert getattr(e.value, "status_code", None) == 403
 
     # 读令牌不得调写动作
+    monkeypatch.setenv("VDL_COOKIE_SYNC_TOKEN", "write-secret")
     monkeypatch.setenv("VDL_COOKIE_READ_TOKEN", "read-secret")
     with pytest.raises(Exception) as e:
         ac.cookie_pool_admin({"action": "overview", "token": "read-secret"})

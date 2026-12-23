@@ -3370,7 +3370,7 @@
       ? AUDIO_MODE_FMTS
       : (node.convertTargets && node.convertTargets.length ? node.convertTargets : ['mp4','mov','mkv','webm','avi','flv','ts','m4v','wmv','3gp','mpeg','hevc','mp3','m4a','wav','flac','aac','opus','wma','mp2','gif']);
     return base
-      .map(v => `<option value="${v}"${v===val?' selected':''}>${v.toUpperCase()}${AUDIO_ONLY_FMTS.includes(v)?'（仅音频）':''}${v==='gif'?'（前5秒）':''}${v==='hevc'?'（H.265 省空间）':''}</option>`)
+      .map(v => `<option value="${escHtml(v)}"${v===val?' selected':''}>${escHtml(v.toUpperCase())}${AUDIO_ONLY_FMTS.includes(v)?'（仅音频）':''}${v==='gif'?'（前5秒）':''}${v==='hevc'?'（H.265 省空间）':''}</option>`)
       .join('');
   };
 
@@ -22569,7 +22569,7 @@ el.dwVidPlayer.hidden = true;
       return;
     }
     if (j.status === 'failed') {
-      row.innerHTML = '⚠️ 专业引擎下载失败：' + (j.error || '未知原因')
+      row.innerHTML = '⚠️ 专业引擎下载失败：' + esc(j.error || '未知原因')
         + '　<a href="#" data-doc-engine-install>重试</a>';
     } else {
       row.innerHTML = '未安装专业引擎（约 286MB）。<a href="#" data-doc-engine-install>点此下载</a>'
@@ -23736,9 +23736,9 @@ el.dwVidPlayer.hidden = true;
     overlay.innerHTML = `
       <div class="vdl-pay-modal">
         <div class="vdl-pay-title">扫码支付开通会员</div>
-        <div class="vdl-pay-amt">¥${(Number(amount) || 0).toFixed(2)} · ${planCode}</div>
+        <div class="vdl-pay-amt">¥${(Number(amount) || 0).toFixed(2)} · ${escHtml(planCode)}</div>
         ${payChanBadge}
-        ${qrPng ? `<img class="vdl-pay-qr${_chan === 'wechat' ? ' vdl-pay-qr-wechat' : ''}" src="${qrPng}" alt="${payQrAlt}"/>` : ''}
+        ${qrPng ? `<img class="vdl-pay-qr${_chan === 'wechat' ? ' vdl-pay-qr-wechat' : ''}" src="${escHtml(qrPng)}" alt="${escHtml(payQrAlt)}"/>` : ''}
         <div class="vdl-pay-tip vdl-pay-tip-${_chan}">${payTipText}</div>
         ${payUrl ? `<button type="button" class="btn btn-primary vdl-pay-openbrowser" id="vdlPayOpenBrowser">扫码不便？在浏览器中打开收银台</button>` : ''}
         <div class="vdl-pay-status" id="vdlPayStatus">等待支付…</div>
@@ -27458,7 +27458,8 @@ el.dwVidPlayer.hidden = true;
     el.queueEmpty.hidden = data.jobs.length > 0;
     data.jobs.forEach((j) => {
       const li = document.createElement('li');
-      li.className = `queue-item st-${j.status}`;
+      const _jSt = ['running', 'completed', 'failed', 'pending'].includes(j.status) ? j.status : 'pending';
+      li.className = `queue-item st-${_jSt}`;
       const steps = Array.isArray(j.steps) ? j.steps : [];
       const stepsHtml = steps.length ? `<div class="task-steps queue-item-steps">${steps.map((s) => {
         const statusClass = s.status === 'running' ? 'task-step--running' :
@@ -27480,7 +27481,7 @@ el.dwVidPlayer.hidden = true;
       li.innerHTML = `
         <span class="queue-item-name">${escHtml(j.op || '加工')} · ${escHtml(j.name || j.job_id)}</span>
         ${j.error ? `<span class="queue-item-err">${escHtml(j.error)}</span>` : ''}
-        <span class="queue-item-badge ${j.status}">${labels[j.status] || j.status}</span>
+        <span class="queue-item-badge ${j.status}">${escHtml(labels[j.status] || j.status)}</span>
         ${stepsHtml}
       `;
       el.queueList.appendChild(li);
@@ -28131,7 +28132,7 @@ el.dwVidPlayer.hidden = true;
           (dayRows.length ? '<table class="admin-table"><thead><tr><th>日期</th><th>线上入账</th><th>订单数</th><th>发货失败</th><th>自动发货</th><th>卡密核销</th><th>差异</th></tr></thead><tbody>' + rows + '</tbody></table>' : '<div class="admin-empty">' + _reconRangeLabel(_reconDays) + '暂无账目</div>');
         if (mis) mis.innerHTML = mismatches.map((m) => {
           const kk = _MON_MISMATCH_KINDS[m.kind] || [m.kind, 'is-warn'];
-          return `<div class="admin-msg is-err" style="display:block;margin-top:6px"><b>${kk[0]}</b>` +
+          return `<div class="admin-msg is-err" style="display:block;margin-top:6px"><b>${esc(kk[0])}</b>` +
             (m.email ? ` · 账号 ${esc(m.email)}` : '') + `：${esc(m.detail || '')}</div>`;
         }).join('');
       } catch (e) {
@@ -28669,7 +28670,7 @@ el.dwVidPlayer.hidden = true;
         }
         st.innerHTML = `全部请求 <b>${d.total || 0}</b> · 独立 IP <b>${d.unique_ips || 0}</b> · 状态码 ` +
           Object.entries(d.by_status || {}).map(([k, v]) =>
-            `<span style="color:${_monStatusClass(+k) === 'is-err' ? '#e5484d' : _monStatusClass(+k) === 'is-warn' ? '#f5a623' : '#30a46c'}">${k}×${v}</span>`).join(' ') || '无';
+            `<span style="color:${_monStatusClass(+k) === 'is-err' ? '#e5484d' : _monStatusClass(+k) === 'is-warn' ? '#f5a623' : '#30a46c'}">${esc(String(k))}×${v}</span>`).join(' ') || '无';
         paths.innerHTML = (d.top_paths && d.top_paths.length)
           ? '<table class="admin-table"><thead><tr><th>热点路径</th><th>次数</th></tr></thead><tbody>' +
             d.top_paths.map((p) => `<tr><td title="${esc(p.path)}">${esc(_monPathLabel(p.path))}</td><td>${p.count}</td></tr>`).join('') + '</tbody></table>'

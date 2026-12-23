@@ -100,4 +100,52 @@ for (const f of userFields) {
     `${f} 疑似裸拼进 innerHTML 模板（${bare.length} 行）：${bare[0] ? bare[0].trim().slice(0, 120) : ''}`);
 }
 
+// ---------- ⑦ 红队第四轮（2026-12-23）：innerHTML 全量复查补漏 ----------
+// 逐条钉住本轮补的裸拼点：旧形态必须消失、新形态必须是 esc/escHtml 包裹。
+ok(!/'专业引擎下载失败：'\s*\+\s*\(?j\.error/.test(appJs) ||
+   /'专业引擎下载失败：'\s*\+\s*esc\(j\.error/.test(appJs),
+  'docEngine 失败信息 j.error 又回到裸拼');
+ok(/专业引擎下载失败：'\s*\+\s*esc\(j\.error \|\| '未知原因'\)/.test(appJs),
+  'docEngine 失败信息未走 esc(j.error)');
+
+ok(!/src="\$\{qrPng\}"/.test(appJs),
+  '支付弹层二维码 src 裸拼 qrPng（属性逃逸 XSS）');
+ok(/src="\$\{escHtml\(qrPng\)\}"/.test(appJs),
+  '支付弹层二维码 src 未走 escHtml');
+ok(!/· \$\{planCode\}</.test(appJs),
+  '支付弹层 planCode 裸拼');
+ok(/· \$\{escHtml\(planCode\)\}/.test(appJs),
+  '支付弹层 planCode 未走 escHtml');
+
+ok(!/\$\{labels\[j\.status\] \|\| j\.status\}/.test(appJs),
+  '队列徽标 j.status 未转义兜底又裸拼');
+ok(/\$\{escHtml\(labels\[j\.status\] \|\| j\.status\)\}/.test(appJs),
+  '队列徽标 j.status 未走 escHtml');
+ok(/const _jSt = \['running', 'completed', 'failed', 'pending'\]\.includes\(j\.status\)/.test(appJs),
+  '队列项 className 又直接拼 j.status（应白名单）');
+
+ok(!/<b>\$\{kk\[0\]\}<\/b>/.test(appJs),
+  '对账差异 kind 兜底又裸拼 kk[0]');
+ok(/<b>\$\{esc\(kk\[0\]\)\}<\/b>/.test(appJs),
+  '对账差异 kind 未走 esc');
+
+ok(!/>\$\{k\}×\$\{v\}</.test(appJs),
+  '监控状态码键 k 又裸拼');
+ok(/esc\(String\(k\)\)\}×\$\{v\}/.test(appJs),
+  '监控状态码键未走 esc');
+
+// ops 面板两页：esc 必须转义单引号（属性逃逸），board 的对账 kind 走 esc
+const boardHtml = readFileSync(join(repoRoot, 'web', 'ops', 'board.html'), 'utf8');
+const opsIndex = readFileSync(join(repoRoot, 'web', 'ops', 'index.html'), 'utf8');
+for (const [nm, txt] of [['ops/board.html', boardHtml], ['ops/index.html', opsIndex]]) {
+  ok(/\{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'\}/.test(txt),
+    `${nm} 的 esc 未转义单引号`);
+}
+ok(!/<span class="lv" style="color:\$\{kk\[1\]\}">\$\{kk\[0\]\}<\/span>/.test(boardHtml),
+  'ops/board.html 对账 kind 又裸拼 kk[0]');
+ok(/<span class="lv" style="color:\$\{kk\[1\]\}">\$\{esc\(kk\[0\]\)\}<\/span>/.test(boardHtml),
+  'ops/board.html 对账 kind 未走 esc');
+ok(!/>\$\{x\.s\}<\/span>/.test(boardHtml), 'ops/board.html 状态码 x.s 又裸拼');
+ok(!/">\$\{k\}<\/b>/.test(boardHtml), 'ops/board.html 状态码键 k 又裸拼');
+
 console.log(`  ✓ HTML 转义真转义守卫：${n} 项断言通过（esc 定义 ${defs.length} 处、调用点 ${callSites} 处）`);

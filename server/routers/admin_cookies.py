@@ -64,6 +64,7 @@ import cookie_pool as cp
 from routers.admin import require_admin, require_super
 
 router = APIRouter()
+logger = logging.getLogger("vdl.pool_admin")
 
 # 验真结果缓存：站点结论变化不快，没必要每次开页面都打一遍。
 # 30 分钟与 Cookie 池自动推送同节奏，够新鲜也不会把平台打到风控。
@@ -913,8 +914,12 @@ def cookie_pool_admin(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """云端池的管理入口，仅服务桌面 App 后台代理 / 解析回读。
 
     鉴权（红队 2026-12-23 收口，读写分离）：
-      - `get`（回读 Cookie 明文，最高危）→ 独立读令牌 `VDL_COOKIE_READ_TOKEN`，
-        未配置或令牌不符一律 403（fail-closed）。
+      - `get`（回读 Cookie 明文，最高危）→ 独立读令牌 `VDL_COOKIE_READ_TOKEN`。
+        **配置了就只认它**；未配置时回退 `VDL_COOKIE_SYNC_TOKEN`（兼容现网：
+        已发布客户端的 `cloud_sync.json` 里没有 read_token，直接 fail-closed
+        会让所有老客户端的云端池回读瞬间失效 —— 那是可用性事故，不是加固）。
+        切换步骤见 docs：先给客户端下发 read_token，再在云端配 READ_TOKEN。
+        两者都未配置时仍一律 403（绝不「没配就放行」）。
       - `overview / verify / inject / delete` → 写/管理令牌 `VDL_COOKIE_SYNC_TOKEN`。
     除 get 外，返回体里没有任何 Cookie 明文。
     """
@@ -922,6 +927,12 @@ def cookie_pool_admin(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     given = str((payload or {}).get("token") or "")
     if action == "get":
         read_tok = (os.environ.get("VDL_COOKIE_READ_TOKEN") or "").strip()
+        if not read_tok:
+            # 回退：沿用写令牌（现网兼容），但这条路径是「待退役」的
+            read_tok = (os.environ.get("VDL_COOKIE_SYNC_TOKEN") or "").strip()
+            if read_tok:
+                logger.warning("[pool-admin] 未配置 VDL_COOKIE_READ_TOKEN，get 回退同步令牌；"
+                               "建议按 docs 切换到独立读令牌")
         if not read_tok or not hmac.compare_digest(given, read_tok):
             raise HTTPException(status_code=403, detail="无效令牌")
     else:
