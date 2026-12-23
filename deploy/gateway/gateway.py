@@ -122,7 +122,6 @@ def health() -> dict:
         "ok": bool(key and up.get("base_url")),
         "provider": up.get("provider", ""),
         "models": up.get("models", []) or [],
-        "tokens_issued": len(_tokens()),
         "matting": _matting_caps(),
     }
 
