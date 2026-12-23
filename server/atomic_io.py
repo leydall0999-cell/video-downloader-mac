@@ -40,6 +40,7 @@ __all__ = [
     "atomic_write_bytes",
     "atomic_write_text",
     "atomic_write_json",
+    "tighten_private_file",
 ]
 
 PathLike = Union[str, os.PathLike]
@@ -188,3 +189,27 @@ def atomic_write_json(
         mode=mode,
         chmod=chmod,
     )
+
+
+def tighten_private_file(path: PathLike, mode: int = 0o600) -> bool:
+    """事后自愈：把凭据文件收紧到 0600（红队 2026-12-23 收口）。
+
+    历史遗留的 `~/.videodownloader/cloud_sync.json` 是外部脚本用 0644 写的，
+    内含云端同步令牌。各读取点读到时顺手收紧，不依赖部署脚本记得 chmod，
+    避免「代码修了、线上文件仍是 644」。
+
+    仅当文件属主是当前用户且确实存在 group/other 位时才 chmod；
+    不覆盖更严格的权限，不动他人文件，任何异常静默忽略（读配置不应因权限失败）。
+    返回 True 表示本次执行了收紧。
+    """
+    try:
+        p = Path(path)
+        st = p.stat()
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            return False
+        if st.st_mode & 0o077:
+            os.chmod(p, mode)
+            return True
+    except (OSError, AttributeError):
+        pass
+    return False

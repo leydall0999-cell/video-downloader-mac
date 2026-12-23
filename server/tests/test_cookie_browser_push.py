@@ -53,11 +53,13 @@ def _env():
         yield d
 
 
-def _post(payload, origin=None, local=True):
-    c = TestClient(server_app.app)
+def _post(payload, origin=None, host=None, local=True):
+    c = TestClient(server_app.app, client=("127.0.0.1", 51234))
     headers = {}
     if origin is not None:
         headers["origin"] = origin
+    if host is not None:
+        headers["host"] = host
     with patch.object(server_app, "_is_local_direct", return_value=local):
         return c.post("/api/cookie/browser-push", json=payload, headers=headers)
 
@@ -77,10 +79,15 @@ def case_local_push_writes_cache() -> None:
 
 def case_origin_gate() -> None:
     with _env():
-        r = _post({"domain": "bilibili.com", "cookie": "SESSDATA=abc123def"}, origin="chrome-extension://abcdefghijklmnop")
-        check("扩展来源放行", r.status_code == 200, (r.status_code, r.text))
-        r2 = _post({"domain": "bilibili.com", "cookie": "SESSDATA=abc123def"}, origin="http://127.0.0.1:8321")
-        check("本机页面来源放行", r2.status_code == 200, (r2.status_code, r2.text))
+        r = _post({"domain": "bilibili.com", "cookie": "SESSDATA=abc123def"},
+                  origin="chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+        check("扩展来源放行（合法 32 位 ID）", r.status_code == 200, (r.status_code, r.text))
+        r2 = _post({"domain": "bilibili.com", "cookie": "SESSDATA=abc123def"},
+                   origin="http://127.0.0.1:8321", host="127.0.0.1:8321")
+        check("本机页面来源放行（自身 origin）", r2.status_code == 200, (r2.status_code, r2.text))
+        r2b = _post({"domain": "bilibili.com", "cookie": "SESSDATA=abc123def"},
+                    origin="http://localhost:7777", host="127.0.0.1:8321")
+        check("任意 localhost 端口来源 403（红队 2026-12-23 收口）", r2b.status_code == 403, (r2b.status_code, r2b.text))
         r3 = _post({"domain": "bilibili.com", "cookie": "SESSDATA=abc123def"}, origin="https://hanyuxz.top")
         check("外部站点来源 403", r3.status_code == 403, (r3.status_code, r3.text))
         r4 = _post({"domain": "bilibili.com", "cookie": "SESSDATA=abc123def"}, origin="null")

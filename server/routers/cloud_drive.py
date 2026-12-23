@@ -175,13 +175,14 @@ def _baidu_cloud_cookies() -> list:
 
     headers: list = []
     try:
-        from downloader import _cloud_pool_cfg
-        url, token = _cloud_pool_cfg()
-        if url and token:
+        from downloader import _cloud_pool_cfg, _cloud_pool_read_token
+        url, _token = _cloud_pool_cfg()
+        read_tok = _cloud_pool_read_token()
+        if url and read_tok:
             import json as _json
             import urllib.request as _url
             body = _json.dumps({"action": "get", "domain": "pan.baidu.com",
-                                "token": token}).encode("utf-8")
+                                "token": read_tok}).encode("utf-8")
             req = _url.Request(url.rstrip("/") + "/api/cookie/pool-admin", data=body,
                                headers={"Content-Type": "application/json",
                                         "User-Agent": "VDL-Desktop"},

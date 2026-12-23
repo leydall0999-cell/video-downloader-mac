@@ -299,6 +299,7 @@ def test_cloud_register_accepts_phone_and_email() -> None:
     ]
     m = _license_mod()
     for ident, should_pass in cases:
+        m._reset_abuse_state()      # 配额按用例隔离（同一 fp 只用于测试）
         st: dict = {}
         try:
             m.register_impl(st, ident, PW_GOOD, time.time(), "s" * 32,

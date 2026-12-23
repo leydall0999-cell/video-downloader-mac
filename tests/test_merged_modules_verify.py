@@ -28,7 +28,12 @@ if SERVER not in sys.path:
 from fastapi.testclient import TestClient  # noqa: E402
 import app as m  # noqa: E402
 
-client = TestClient(m.app)
+# 🔴 显式把 socket 对端设成环回：TestClient 默认 `client.host == "testclient"`，
+#    而红队 2026-12-23 起 /api/library/{id} 删除等**有副作用**的接口加了
+#    「本机直连」门禁（app._is_local_direct）—— 默认 host 会被判成非本机 → 403。
+#    这里模拟真实桌面壳调用（环回直连），门禁本身的拦截语义由
+#    server/tests/test_local_trust_p3_1.py 与本文件的 403 反例共同守卫。
+client = TestClient(m.app, client=("127.0.0.1", 51234))
 
 
 # --------------------------------------------------------------------------- #

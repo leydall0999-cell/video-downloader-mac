@@ -16,6 +16,23 @@ import cdp_sniffer  # noqa: E402 - 与 app.py 同级（server 目录在 sys.path
 router = APIRouter()
 
 
+def _local_only(request=None) -> None:
+    """嗅探接口门禁（红队 2026-12-23 收口）：要求 socket 对端环回且未带代理头。
+
+    挡公网经隧道打进来的请求与伪造代理头；本机进程/扩展/桌面壳前端（均环回直连）
+    不受影响。读响应侧的「恶意本地网页」另由全局 CORS 收窄拦截。
+
+    ⚠️ `import app` 必须**延迟到函数内**：本模块是被 app.py 在模块顶层
+    include_router 的，若在这里顶层 `import app`，则「测试先 import sniffer」
+    时 app 还没执行完 → 拿到半初始化的 app（甚至在 app.py 里读到尚未定义的
+    `router`）→ AttributeError / 循环导入。放到调用点既避开循环，也不影响性能
+    （门禁每请求命中一次，sys.modules 命中是 O(1)）。
+    """
+    import app  # 延迟导入：见上方说明（循环导入）
+    if not app._is_local_direct(request):
+        raise HTTPException(status_code=403, detail="仅允许本机调用")
+
+
 def _cloud_report(resource: str, title: str = "") -> None:
     """功能用量补上报授权中心（让云端用量榜能看到嗅探被多少人用过）。"""
     try:
@@ -57,7 +74,8 @@ def _record_ext_ua(request) -> None:
 
 
 @router.post('/api/sniffer/connect')
-def sniffer_connect(payload: dict = Body(default={})) -> dict:
+def sniffer_connect(payload: dict = Body(default={}), request: Request = None) -> dict:
+    _local_only(request)
     port = int(payload.get("port") or 9222)
     if not (1024 <= port <= 65535):
         raise HTTPException(status_code=400, detail="端口范围 1024-65535")
@@ -69,17 +87,20 @@ def sniffer_connect(payload: dict = Body(default={})) -> dict:
 
 
 @router.post('/api/sniffer/disconnect')
-def sniffer_disconnect() -> dict:
+def sniffer_disconnect(request: Request = None) -> dict:
+    _local_only(request)
     return cdp_sniffer.SNIFFER.stop()
 
 
 @router.get('/api/sniffer/status')
-def sniffer_status() -> dict:
+def sniffer_status(request: Request = None) -> dict:
+    _local_only(request)
     return cdp_sniffer.SNIFFER.status()
 
 
 @router.get('/api/sniffer/items')
-def sniffer_items(limit: int = 100) -> dict:
+def sniffer_items(request: Request = None, limit: int = 100) -> dict:
+    _local_only(request)
     return {"items": cdp_sniffer.SNIFFER.items(limit=max(1, min(limit, 200)))}
 
 

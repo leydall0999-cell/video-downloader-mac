@@ -24,7 +24,9 @@ from cdp_sniffer import SNIFFER  # noqa: E402
 
 
 def _client():
-    return TestClient(server_app.app)
+    # 嗅探接口加了 _is_local_direct 门禁，TestClient 默认 client.host="testclient"
+    # 会被判为「非本机」。这里显式声明环回对端，模拟桌面 webview 直连。
+    return TestClient(server_app.app, client=("127.0.0.1", 51234))
 
 
 def _clean_picked():

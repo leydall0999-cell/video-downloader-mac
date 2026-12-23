@@ -21,6 +21,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+import atomic_io
 from typing import Any
 
 # 内置默认：只写贡献令牌（占位符由发版脚本注入真实值，与云端 vdl-web 环境一致）
@@ -56,6 +58,7 @@ def contribution_cfg() -> tuple[str, str]:
     url = (os.environ.get("VDL_BAIDU_CONTRIBUTION_URL") or "").strip()
     token = (os.environ.get("VDL_BAIDU_CONTRIBUTION_TOKEN") or "").strip()
     if (not url or not token) and _CFG.exists():
+        atomic_io.tighten_private_file(_CFG)
         try:
             d = json.loads(_CFG.read_text(encoding="utf-8"))
             url = url or (d.get("contribution_url") or "").strip()

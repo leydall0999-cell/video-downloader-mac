@@ -596,10 +596,12 @@ def add_cookie(domain: str, header: str, source: str = "sync") -> bool:
     header = (header or "").strip()
     if not header:
         return False
-    # 入池前验真：明确无效（如 B 站未登录游客态）直接拒。
+    # 入池前验真（fail-closed，红队 2026-12-23 收口）：只有明确 True 才收入池；
+    # 明确无效(False)与无法判定(None，网络不可达/试解析不稳定)一律拒。共享池会被
+    # 其他用户取用，混入死 Cookie 会带崩整站解析，宁可少收不污染。
     # 2026-10-18 前这里没有验真，服务器每 20 分钟抓一次的死 Cookie 全进来了，
     # 而 get_cookie 取「最新一条」⇒ 永远拿到废的（实测 1905 条里 1902 条无效）。
-    if verify_cookie(domain, header) is False:
+    if verify_cookie(domain, header) is not True:
         logger.warning("[cookie_pool] reject-invalid domain=%s source=%s len=%s",
                        domain, source, len(header))
         return False
@@ -964,9 +966,9 @@ def get_ckey_utid(domain: str) -> str | None:
 def verify_cookie(domain: str, header: str) -> bool | None:
     """按域分发验真：金牌影院一族（chrqj/nmwchxx）走专属签名验真，其余优先结构校验、再 yt-dlp 通用验真。
 
-    口径统一为「仅明确无效(False)才拒，无法判定(None)放行」，与
-    verify_and_prune 对 None 保留的语义一致。这样 yt-dlp 试解析不稳定的站
-    （如优酷 -3007）不会因误判 False 而被拒之池外。
+    口径：True=有效 / False=明确无效 / None=无法判定。**入池侧**（add）fail-closed：
+    只有 True 才收，None 一律拒（红队 2026-12-23 收口，共享池不混死 Cookie）。
+    **剔除侧**（verify_and_prune）仍 fail-open：None 保留，不误删无法判定的旧条目。
     """
     d = _strip_sub(domain)
     # 金牌影院一族（老域名 chrqj.com + 新域名 nmwchxx.com，同一站）走签名验真

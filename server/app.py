@@ -1032,23 +1032,49 @@ def _is_local_direct(request) -> bool:
     return host in ("127.0.0.1", "::1", "localhost")
 
 
-# 安全审计 2026-10-11（R-02）：跨源 CSRF 兜底校验的来源白名单。
-# 仅放行「本机来源」与「浏览器扩展来源」；无 Origin（同源前端 / 本机直连）放行。
-_EXT_ORIGIN_RE = re.compile(r"^(chrome|moz|safari-web|ms-browser)-extension://[^\s]*$")
-_LOCAL_ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
+# 浏览器扩展来源白名单。
+# 红队 2026-12-23 收口：从「任意字符串」收窄为「合法扩展 ID 格式」——
+# Chrome/Edge 为 32 位 a-p，Firefox/Safari 为 UUID。避免把
+# chrome-extension://<随便写> 都当成可信扩展来源（见 cookie_browser_push）。
+_EXT_ORIGIN_RE = re.compile(
+    r"^(?:chrome|ms-browser)-extension://[a-p]{32}(?:/.*)?$"
+    r"|^(?:moz|safari-web)-extension://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+    r"-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?:/.*)?$"
+)
+
+
+def _origin_is_self(request, origin: str) -> bool:
+    """Origin 是否精确等于本服务自身 origin（桌面壳前端同源请求）。
+
+    桌面壳端口是 `_find_free_port()` 随机的，无法用静态正则固定；但同源 POST 的
+    Origin 必然等于 `scheme://{Host 头}`，据此精确比对即可。取不到 host/url 时
+    fail-closed（视为非同源）。
+    """
+    try:
+        host = (request.headers.get("host") or "").strip()
+        if not host:
+            return False
+        scheme = "http"
+        try:
+            if getattr(request, "url", None) is not None:
+                scheme = request.url.scheme or "http"
+        except Exception:
+            scheme = "http"
+        return origin == f"{scheme}://{host}"
+    except Exception:
+        return False
 
 
 def _cross_site_rejected(request) -> bool:
-    """安全审计 2026-10-11（R-02）：判断是否应拒绝该跨源请求（CSRF 兜底）。
+    """判断是否应拒绝该跨源请求（CSRF 兜底）。
 
-    全局 CORS 默认对任意 Origin 放行（浏览器扩展 content script 从任意 https
-    页面回传嗅探项所必需，见 routers/sniffer.py），因此对**仅前端同源使用**的
-    敏感端点（改配置类），必须额外做来源校验，防止恶意网页改写 base_url
-    劫持凭据 / 外传用户内容：
+    安全审计 2026-10-11（R-02）+ 红队 2026-12-23 收口：
+    对**仅前端同源使用**的敏感端点（改配置 / 读状态 / 副作用），凡带 Origin 头且
+    该 Origin 不等于本服务自身 origin 的一律拒绝——包括任意 localhost 端口网页、
+    恶意浏览器扩展、"null" 沙箱 iframe 与外部站点。放行两类：
 
-      - 无 Origin 头 → 放行（同源前端、本机直连 curl）；
-      - Origin 命中本机 / 扩展白名单 → 放行；
-      - 其余（含 "null" 的沙箱 iframe、任意外部站点）→ 拒绝。
+      - 无 Origin 头 → 放行（同源 GET、本机直连 curl）；
+      - Origin 精确等于本服务自身 origin → 放行（桌面壳前端同源 POST）。
     """
     try:
         origin = (request.headers.get("origin") or "").strip()
@@ -1056,7 +1082,7 @@ def _cross_site_rejected(request) -> bool:
         return False
     if not origin:
         return False
-    return not (_EXT_ORIGIN_RE.match(origin) or _LOCAL_ORIGIN_RE.match(origin))
+    return not _origin_is_self(request, origin)
 
 
 def _check_rate_limit(request: Request) -> None:
@@ -2886,13 +2912,16 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="视频下载站", version="1.0.0", lifespan=lifespan)
 
-# 跨域 CORS（安全审计 2026-12-22 P0）：
+# 跨域 CORS（安全审计 2026-12-22 P0 + 红队 2026-12-23 收口）：
 # 此前默认 allow_origins=["*"]，本机 8322 被任意网页带 Origin 即可读走讲史稿等接口。
-# 现在默认**只放行本机回环来源**（127.0.0.1 / localhost / [::1] 任意端口）；
+# 现在默认**只放行无端口本机回环来源**（127.0.0.1 / localhost / [::1]）——
+# 去掉 `:\d+` 全端口放行，阻断「任意 localhost 端口网页」跨源读本机接口响应；
+# 桌面壳前端为同源请求（不带 Origin），扩展有 host_permissions 不受 CORS 限制，
+# 嗅探接口由 handler 自身的 PNA 头处理，均不受影响。
 # 只有显式设置 VDL_ALLOW_ORIGINS（或双节点 PEER_ENDPOINT）才放行外部来源。
 # allow_credentials=False，不携 Cookie。
 _cors_origins = ALLOW_ORIGINS if ALLOW_ORIGINS else []
-_cors_origin_regex = None if ALLOW_ORIGINS else r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$"
+_cors_origin_regex = None if ALLOW_ORIGINS else r"^https?://(127\.0\.0\.1|localhost|\[::1\])$"
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
@@ -4994,6 +5023,8 @@ def _cloud_sync_config() -> tuple[str, str]:
     url = (os.environ.get("VDL_COOKIE_SYNC_URL") or "").strip()
     token = (os.environ.get("VDL_COOKIE_SYNC_TOKEN") or "").strip()
     cfg = Path.home() / ".videodownloader" / "cloud_sync.json"
+    if cfg.exists():
+        atomic_io.tighten_private_file(cfg)  # 红队 2026-12-23：历史 0644 凭据文件自愈
     if (not url or not token) and cfg.exists():
         try:
             d = json.loads(cfg.read_text(encoding="utf-8"))
@@ -5039,6 +5070,7 @@ def _ensure_vps_env() -> None:
     if not os.environ.get("VDL_PEER_ENDPOINT") and not os.environ.get("VDL_REGION"):
         cfg_file = Path.home() / ".videodownloader" / "cloud_sync.json"
         if cfg_file.exists():
+            atomic_io.tighten_private_file(cfg_file)
             try:
                 raw = json.loads(cfg_file.read_text(encoding="utf-8"))
             except Exception:  # noqa: BLE001
@@ -5352,8 +5384,8 @@ def cookie_browser_push(payload: dict, request: Request) -> dict:
     if not _is_local_direct(request):
         raise HTTPException(status_code=403, detail="仅允许本机调用")
     origin = (request.headers.get("origin") or "").strip()
-    if origin and not (_EXT_ORIGIN_RE.match(origin) or _LOCAL_ORIGIN_RE.match(origin)):
-        raise HTTPException(status_code=403, detail="仅允许浏览器扩展调用")
+    if origin and not _EXT_ORIGIN_RE.match(origin) and not _origin_is_self(request, origin):
+        raise HTTPException(status_code=403, detail="仅允许浏览器扩展或本机页面调用")
 
     from cookie_pool import _norm_domain
     domain = _norm_domain((payload or {}).get("domain") or "")

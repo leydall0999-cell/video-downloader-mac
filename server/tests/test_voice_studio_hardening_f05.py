@@ -67,21 +67,30 @@ def test_both_endpoints_have_cross_site_guard():
 
 
 def test_cross_site_rejected_behavior():
-    """单元级验证 `_cross_site_rejected`：外部拒、同源/本机/无头放行。"""
-    def fake_req(origin):
+    """单元级验证 `_cross_site_rejected`：外部/任意本地端口拒，同源(自身 origin)/无头放行。"""
+    def fake_req(origin, host=None):
         class _H:
             def get(self, k, d=None):
-                return origin if k == "origin" else d
+                if k == "origin":
+                    return origin
+                if k == "host":
+                    return host
+                return d
+        class _U:
+            scheme = "http"
         class _R:
             headers = _H()
+            url = _U()
         return _R()
 
     check(server_app._cross_site_rejected(fake_req("https://evil.example.com")) is True,
           "外部 Origin 被拒绝")
     check(server_app._cross_site_rejected(fake_req("")) is False,
           "无 Origin（同源 / 直连）放行")
-    check(server_app._cross_site_rejected(fake_req("http://127.0.0.1:51888")) is False,
-          "本机 Origin 放行")
+    check(server_app._cross_site_rejected(fake_req("http://localhost:7777")) is True,
+          "任意 localhost 端口 Origin 被拒绝（红队 2026-12-23 收口）")
+    check(server_app._cross_site_rejected(fake_req("http://127.0.0.1:8322", host="127.0.0.1:8322")) is False,
+          "Origin 精确等于自身 origin 放行（桌面壳同源 POST）")
 
 
 def main():

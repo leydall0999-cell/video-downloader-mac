@@ -84,3 +84,7 @@ docs/
 # 内嵌 Chromium（chrome-headless-shell，204MB）：不进 git，构建前由
 # desktop/fetch_chromium.sh 按钉死的版本+sha256 自动拉取
 /vendor/
+
+# 运行时素材/工作目录（本地素材与中间产物，不入库）
+input/
+work/

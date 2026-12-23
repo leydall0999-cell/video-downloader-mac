@@ -948,8 +948,8 @@ function ckScan(done) {
   if (btn) { btn.disabled = true; btn.textContent = '扫描中…'; }
   ckUpdateBtns();
   VDLCookie.harvest(chrome, function (res) {
-    // 「默认共享到云端」是产品策略（与桌面 App 每 30 分钟自动推一致）：
-    // 首次扫到已登录站点就直接推一次，不需要用户再点按钮；取消勾选才不推。
+    // 「共享到云端」需用户勾选同意（opt-in，红队 2026-12-23 收口）：
+    // 首次扫到已登录站点且已勾选才推一次；未勾选不推。
     // 30 分钟节流 —— popup 每打开都是新实例，不节流会每次开面板都重推，
     // 撞云端每域 30 秒的限流。
     var first = !ckScanned;
@@ -1031,17 +1031,18 @@ function ckPush(kind) {
   });
   if ($('ckScan')) $('ckScan').addEventListener('click', function () { ckScan(); });
   // 勾选状态持久化到 storage.local（background 的自动推送读同一个键）。
-  // HTML 默认 checked；只有用户显式取消过才落 false —— 别把「读不到」当成关闭。
+  // 默认不勾选（opt-in，红队 2026-12-23 收口）：只有显式 true 才勾选——
+  // 别把「读不到」当成已同意。
   if ($('ckAgree')) {
     try {
       var shareKey = VDLCookie.AUTO_KEY;
       chrome.storage.local.get([shareKey], function (d) {
-        if (d && d[shareKey] === false) {
-          $('ckAgree').checked = false;
+        if (d && d[shareKey] === true) {
+          $('ckAgree').checked = true;
           ckUpdateBtns();
         }
       });
-    } catch (e) { /* 读不到就按 HTML 默认（共享） */ }
+    } catch (e) { /* 读不到就按 HTML 默认（不勾选） */ }
     $('ckAgree').addEventListener('change', function () {
       var on = !!$('ckAgree').checked;
       try {

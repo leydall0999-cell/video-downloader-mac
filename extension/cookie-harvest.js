@@ -87,7 +87,7 @@
   var DEFAULT_READ_TIMEOUT_MS = 5000;
 
   /* 自动共享的存储键与节奏（与桌面 App 的 30 分钟一致）。
-   * AUTO_KEY 缺省视为开启，只有显式 false 才停 —— 见 autoPush 的注释。 */
+   * AUTO_KEY 默认关闭（opt-in），只有显式 true 才推 —— 见 autoPush 的注释。 */
   var AUTO_KEY = 'vdlCookieShare';
   var AUTO_TS_KEY = 'vdlCookieLastPush';
   var AUTO_MIN_GAP_MS = 30 * 60 * 1000;
@@ -253,8 +253,8 @@
   /**
    * 贡献到云端公共池（网页版靠它拿到登录态）。
    * ⚠️ 语义是**共享**：进池后其他用户解析同站也可能用到这份登录态。
-   *    产品策略＝默认共享（与桌面 App 每 30 分钟自动推一致）：
-   *    popup 的勾选框默认选中，取消才停；自动调度走下面的 autoPush。
+   *    产品策略＝默认关闭（opt-in，红队 2026-12-23 收口）：
+   *    popup 的勾选框默认不选，勾选同意后才推；自动调度走下面的 autoPush。
    */
   function pushCloud(platform, header, cb, base) {
     var root = String(base || CLOUD_BASE).replace(/\/+$/, '');
@@ -266,14 +266,15 @@
   }
 
   /**
-   * 默认自动共享（产品策略，2026-10-18 定）：按 30 分钟节流，把「已登录 + 在云端
-   * 白名单内」的站推到公共池。调用方三处共用同一节流戳，不会重复推：
+   * 默认关闭（opt-in，红队 2026-12-23 收口）：用户勾选同意后，按 30 分钟节流把
+   * 「已登录 + 在云端白名单内」的站推到公共池。调用方三处共用同一节流戳，不会重复推：
    *   · background 的 vdlCookieSync alarm（每 30 分钟，浏览器挂着就一直在跑）
    *   · background 的 onStartup / onInstalled（装完/开机立刻来一次）
    *   · popup 展开时补推（保证用户点开面板那一刻看到的池子是新数据）
    *
-   * 开关存 storage.local[AUTO_KEY]：**只有显式 false 才停**（undefined 视为开启），
-   * 这样老用户升级上来不会因为读不到新键就静默停止共享。
+   * 开关存 storage.local[AUTO_KEY]：**默认关闭（opt-in），只有显式 true 才推**。
+   * 红队 2026-12-23 收口：登录态是账号接管级凭据，静默上云风险过高，改为用户
+   * 明确勾选同意后才共享云端公共池（undefined/未设置一律视为关闭）。
    *
    * cb({ok, pushed, failed, total, skipped})
    *   skipped: 'off' 用户关了 / 'throttled' 30 分钟内推过 / 'empty' 没有可推的站
@@ -287,7 +288,7 @@
     }
     st.get([AUTO_KEY, AUTO_TS_KEY], function (d) {
       d = d || {};
-      if (d[AUTO_KEY] === false) {
+      if (d[AUTO_KEY] !== true) {
         if (cb) cb({ ok: true, skipped: 'off', pushed: 0 });
         return;
       }

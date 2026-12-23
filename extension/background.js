@@ -803,12 +803,12 @@ try {
   });
 } catch (e) { console.error('alarms 注册失败', e); }
 
-// ---- 默认自动共享登录态到云端公共池（产品策略，2026-10-18）----
-// 与桌面 App 的「启动推一次 + 每 30 分钟」同节奏。三个触发点共用 autoPush
-// 内部的节流戳（storage.local.vdlCookieLastPush），所以不会因为多重触发而连推：
+// ---- 共享登录态到云端公共池（默认关闭，opt-in，红队 2026-12-23 收口）----
+// 只有用户在 popup 明确勾选同意后（storage.local.vdlCookieShare === true）才推。
+// 三个触发点共用 autoPush 内部的节流戳（storage.local.vdlCookieLastPush），不会连推：
 //   · alarm 每 30 分钟（浏览器挂着不动也照跑，不依赖用户点扩展图标）
 //   · onInstalled / onStartup（装完、开机各补一次）
-// 用户在 popup 取消勾选 → storage.local.vdlCookieShare = false → 这里直接跳过。
+// 用户未勾选 / 取消勾选 → autoPush 内部直接跳过（opt-in，非 false 一律视为关闭）。
 function cookieAutoPush(why) {
   try {
     if (!globalThis.VDLCookie || typeof VDLCookie.autoPush !== 'function') return;

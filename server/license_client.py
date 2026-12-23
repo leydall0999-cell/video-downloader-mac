@@ -25,6 +25,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Optional
 
+import atomic_io
+
 DEFAULT_BASE = "https://hanyuxz.top"
 
 _BASE_CACHE: dict[str, str] = {}
@@ -55,6 +57,7 @@ def license_base() -> str:
     if not base:
         try:
             cfg_path = os.path.join(os.path.expanduser("~"), ".videodownloader", "cloud_sync.json")
+            atomic_io.tighten_private_file(cfg_path)
             with open(cfg_path, "r", encoding="utf-8") as fh:
                 cfg = json.load(fh) or {}
             base = str(cfg.get("url") or "").strip()

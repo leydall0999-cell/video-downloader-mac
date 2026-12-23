@@ -350,6 +350,12 @@ def ensure_managed(src_dir, expected_name: str) -> dict:
     d = managed_dir()
     try:
         d.mkdir(parents=True, exist_ok=True)
+        # 红队 2026-12-23 收口：受管目录写保护。目录 700（仅 owner 可读写执行），
+        # 防止同机其他用户篡改扩展——替换扩展代码即获得其全站读 Cookie/拦截请求权限。
+        try:
+            os.chmod(d, 0o700)
+        except OSError:
+            pass
     except OSError as exc:
         return {"ok": False, "error": f"无法创建扩展目录：{exc}", "dir": str(d),
                 "version": "", "written": 0, "unchanged": 0}

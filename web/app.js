@@ -3445,11 +3445,11 @@
             ${it.isResult ? '' : `
             <div class="mc-trim" title="只把这一段选取的时间范围参与合并；留空=整段">
               <span class="mc-trim-ic">✂</span>
-              <input type="text" class="mc-trim-in" data-act="trim-start" data-id="${it.id}"
-                     value="${it.trimStart || ''}" placeholder="0:00" inputmode="numeric" aria-label="裁剪起点" />
+              <input type="text" class="mc-trim-in" data-act="trim-start" data-id="${escHtml(it.id)}"
+                     value="${escHtml(it.trimStart || '')}" placeholder="0:00" inputmode="numeric" aria-label="裁剪起点" />
               <span class="mc-trim-sep">→</span>
-              <input type="text" class="mc-trim-in" data-act="trim-end" data-id="${it.id}"
-                     value="${it.trimEnd || ''}" placeholder="${it.dur > 0 ? mcFmtSec(it.dur) : '结束'}" inputmode="numeric" aria-label="裁剪终点" />
+              <input type="text" class="mc-trim-in" data-act="trim-end" data-id="${escHtml(it.id)}"
+                     value="${escHtml(it.trimEnd || '')}" placeholder="${it.dur > 0 ? mcFmtSec(it.dur) : '结束'}" inputmode="numeric" aria-label="裁剪终点" />
               <span class="mc-trim-dur">${it.dur > 0 ? '共 ' + mcFmtSec(it.dur) : ''}</span>
             </div>`}
           </div>

@@ -995,10 +995,18 @@ class VdlApi:
 
         pywebview 的 WKWebView 不支持 window.open() 弹窗（会被静默拦截），
         因此外部授权改由 Python 调系统浏览器打开。返回 "OK" 或 "ERROR: ..."。
+
+        红队 2026-12-23 收口：仅允许 http/https 且带主机名，拒绝 file://、javascript:、
+        自定义 scheme、畸形地址等，防止 XSS 借本桥打开任意本地文件或触发自定义协议。
         """
         import webbrowser
         try:
-            webbrowser.open(url)
+            u = (url or "").strip()
+            from urllib.parse import urlparse
+            parsed = urlparse(u)
+            if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+                return "ERROR: 仅支持打开 http/https 链接"
+            webbrowser.open(u)
             return "OK"
         except Exception as exc:  # 把错误回传前端展示
             return f"ERROR: {exc}"

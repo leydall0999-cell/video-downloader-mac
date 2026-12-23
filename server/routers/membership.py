@@ -35,10 +35,21 @@ def member_plans() -> dict[str, Any]:
 
 @router.get("/api/member/status")
 def member_status(request: Request) -> dict[str, Any]:
-    """当前会员状态：下载/AI 双轨、积分余额、今日配额用量。兼容匿名（返回免费态）。"""
+    """当前会员状态：下载/AI 双轨、积分余额、今日配额用量。兼容匿名（返回免费态）。
+
+    红队 2026-12-23 收口：匿名请求不吐账号快照（email/设备指纹/设备名/设备列表），
+    避免本机无鉴权接口把登录邮箱、真实主机名、第二台设备等信息泄露给任意本机进程
+    或 CORS 放行的恶意本地网页。
+    """
     _maybe_sync(_store(request))
     s = _store(request).status()
-    s["anonymous"] = _require_user(request) is None
+    uid = _require_user(request)
+    s["anonymous"] = uid is None
+    if uid is None:
+        s["account"] = {
+            "logged_in": False, "email": "", "device_fp": "", "device_name": "",
+            "devices": [], "max_devices": 2, "evicted": False, "last_sync": 0.0,
+        }
     return s
 
 

@@ -36,6 +36,7 @@ from tasks import DownloadTask, TaskStore
 import socket
 import urllib.request
 import tempfile
+import atomic_io
 
 try:
     import requests as _requests
@@ -1905,12 +1906,33 @@ def _cloud_pool_cfg() -> tuple[str, str]:
         try:
             cfg = Path.home() / ".videodownloader" / "cloud_sync.json"
             if cfg.exists():
+                atomic_io.tighten_private_file(cfg)
                 d = json.loads(cfg.read_text(encoding="utf-8"))
                 url = url or str(d.get("url") or "").strip()
                 token = token or str(d.get("token") or "").strip()
         except Exception:
             pass
     return url, token
+
+
+def _cloud_pool_read_token() -> str:
+    """回读 get 用的读令牌（读写分离，红队 2026-12-23 收口）。
+
+    get 返回 Cookie 明文，云端改用独立读令牌 `VDL_COOKIE_READ_TOKEN`（或
+    cloud_sync.json 的 read_token）；未配置则回读 get 不可用（fail-closed）。
+    """
+    t = (os.environ.get("VDL_COOKIE_READ_TOKEN") or "").strip()
+    if t:
+        return t
+    try:
+        cfg = Path.home() / ".videodownloader" / "cloud_sync.json"
+        if cfg.exists():
+            atomic_io.tighten_private_file(cfg)
+            d = json.loads(cfg.read_text(encoding="utf-8"))
+            return str(d.get("read_token") or "").strip()
+    except Exception:
+        pass
+    return ""
 
 
 def _cloud_pool_fetch(domain: str) -> tuple[str, str, str]:
@@ -1922,12 +1944,13 @@ def _cloud_pool_fetch(domain: str) -> tuple[str, str, str]:
     if time.time() < _cloud_pool_down_until:
         return "", "", ""
     url, token = _cloud_pool_cfg()
-    if not url or not token:
+    read_tok = _cloud_pool_read_token()
+    if not url or not read_tok:
         return "", "", ""
     try:
         r = _requests.post(
             url.rstrip("/") + "/api/cookie/pool-admin",
-            json={"action": "get", "domain": domain, "token": token},
+            json={"action": "get", "domain": domain, "token": read_tok},
             headers={"User-Agent": _CLOUD_POOL_UA},
             timeout=_CLOUD_POOL_TIMEOUT,
             proxies={"http": None, "https": None},
@@ -2975,6 +2998,7 @@ def _maybe_refresh_vps_token() -> str:
         cfg = Path.home() / ".videodownloader" / "cloud_sync.json"
         if not cfg.exists():
             return ""
+        atomic_io.tighten_private_file(cfg)
         d = json.loads(cfg.read_text(encoding="utf-8"))
         tok = (d.get("token") or "").strip()
         if tok and tok != os.environ.get("VDL_COOKIE_SYNC_TOKEN", ""):

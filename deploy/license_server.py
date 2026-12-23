@@ -68,6 +68,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
@@ -83,6 +84,22 @@ from typing import Any, Optional
 # ── 配置 ──────────────────────────────────────────────────────────────────── #
 SECRET = (os.environ.get("VDL_LICENSE_SECRET") or "").strip()
 ADMIN_TOKEN = (os.environ.get("VDL_LICENSE_ADMIN_TOKEN") or "").strip()
+# 🔴 红队 2026-12-23：把 payment 用的 `grant` 从 ADMIN_TOKEN 里摘出来。
+#
+# 原状：`grant` 与 `set-admin` / `import-account` / `gen` / `risk_clear` 等**全部**
+# 管理员动作共用同一把 `VDL_LICENSE_ADMIN_TOKEN`。而 pay_server（公网可达的支付
+# 服务）为了自动发货，必须把该令牌写在自己的环境里 —— 等于「一台只该能发货的
+# 机器，实际握有整个授权中心的超级权限」：一旦 pay_server 被拿下（或被人读到
+# 它的 /proc/self/environ、systemd unit、部署脚本），攻击者可以直接
+#   · import-account 写一个自己的账号进来（伪造 salt/pw_hash）
+#   · set-admin 把自己提成超管
+#   · gen 无限生成卡密
+# 这正是第三轮报告里 pool-admin「一把钥匙通吃」的同一类缺陷，只是换了个面。
+#
+# 现在：`grant` 优先认专用令牌 `VDL_LICENSE_GRANT_TOKEN`；未配置时**回退**
+# ADMIN_TOKEN 以保持现网不断（向后兼容），但一旦配置了就只认专用令牌 ——
+# 部署侧只要多设一个 env，就能把 pay_server 的权限收缩到"只能发货"。
+GRANT_TOKEN = (os.environ.get("VDL_LICENSE_GRANT_TOKEN") or "").strip()
 # 安全审计 2026-10-11（R-07）：管理员鉴权失败锁定。原实现只做 compare_digest、无失败
 # 计数 —— 一旦 ADMIN_TOKEN 被在线爆破即完整接管授权中心。此处用**模块级**状态
 # （BaseHTTPRequestHandler 每请求一个新实例，实例属性不跨请求）。
@@ -197,6 +214,28 @@ _THROTTLE: dict[str, deque] = {}
 _THROTTLE_GUARD = threading.Lock()
 _THROTTLE_LIMIT = 60
 _THROTTLE_WINDOW = 60.0
+
+# ── 注册滥用防护（红队 2026-12-23 收口）───────────────────────────────────────
+# 新账号自带 8 个云端功能 × 3 次终身免费额度，无验证码批量注册 = 批量白嫖。
+# 第一层（默认开启、零客户端改动）：IP / 设备指纹 / 全局突发三维注册配额；
+# 第二层（可选，客户端接入挑战后开 VDL_REGISTER_POW=1）：服务端签发一次性 PoW
+# 挑战（register_challenge），替代图形/短信验证码，无需第三方服务。
+_REGISTER_QUOTA: dict[str, deque] = {}
+_REGISTER_QUOTA_GUARD = threading.Lock()
+REGISTER_IP_HOUR_LIMIT = int(os.environ.get("VDL_REGISTER_IP_HOUR_LIMIT") or "3")
+REGISTER_IP_DAY_LIMIT = int(os.environ.get("VDL_REGISTER_IP_DAY_LIMIT") or "10")
+REGISTER_FP_DAY_LIMIT = int(os.environ.get("VDL_REGISTER_FP_DAY_LIMIT") or "2")
+REGISTER_GLOBAL_10M_LIMIT = int(os.environ.get("VDL_REGISTER_GLOBAL_LIMIT") or "20")
+REGISTER_POW = (os.environ.get("VDL_REGISTER_POW") or "").strip().lower() in ("1", "true", "yes")
+REGISTER_POW_BITS = int(os.environ.get("VDL_REGISTER_POW_BITS") or "16")
+REGISTER_POW_WINDOW = 300.0
+
+# check 卡密状态接口按 code 维度限频（无鉴权、返回卡密状态/套餐，须防轮询）
+_CHECK_THROTTLE: dict[str, deque] = {}
+_CHECK_THROTTLE_GUARD = threading.Lock()
+_CHECK_CODE_LIMIT = 8         # 同一卡密 / 60s（全 IP 合计）
+_CHECK_IP_CODE_LIMIT = 4      # 同一 IP × 同一卡密 / 60s
+_CHECK_WINDOW = 60.0
 
 
 class ApiError(Exception):
@@ -1746,8 +1785,47 @@ def userdata_meta_impl(state: dict[str, Any], token: str, now: float,
 
 
 # ── 账号 & 设备配额（纯函数，便于单测）───────────────────────────────────────── #
+def register_challenge_impl(now: float, secret: str) -> dict[str, Any]:
+    """签发一次性注册 PoW 挑战（可选第二层验证码，无第三方依赖）。
+
+    挑战格式 `ts|nonce|sig`，sig = HMAC-SHA256(secret, "regpow|ts|nonce")[:16]；
+    客户端求解 sha256(challenge + ":" + answer) 的前 `bits` 位为 0。
+    挑战 5 分钟过期，绑定服务端密钥不可伪造，无状态不占内存。
+    """
+    if not secret:
+        raise ApiError(500, "NO_SECRET", "服务端未配置 VDL_LICENSE_SECRET")
+    ts = int(now)
+    nonce = secrets.token_hex(8)
+    sig = hmac.new(secret.encode(), f"regpow|{ts}|{nonce}".encode(),
+                   hashlib.sha256).hexdigest()[:16]
+    return {"ok": True, "challenge": f"{ts}|{nonce}|{sig}",
+            "bits": REGISTER_POW_BITS, "window": int(REGISTER_POW_WINDOW)}
+
+
+def verify_register_pow(challenge: str, answer: str, now: float, secret: str) -> bool:
+    """校验注册 PoW 挑战（仅 REGISTER_POW 开启时强制）。"""
+    try:
+        parts = str(challenge or "").split("|")
+        if len(parts) != 3:
+            return False
+        ts, nonce, sig = parts
+        if abs(now - int(ts)) > REGISTER_POW_WINDOW:
+            return False
+        expect = hmac.new(secret.encode(), f"regpow|{ts}|{nonce}".encode(),
+                          hashlib.sha256).hexdigest()[:16]
+        if not hmac.compare_digest(sig, expect):
+            return False
+        digest = hashlib.sha256(f"{challenge}:{answer}".encode()).hexdigest()
+        zeros = REGISTER_POW_BITS // 4
+        return digest.startswith("0" * zeros)
+    except (ValueError, TypeError):
+        return False
+
+
 def register_impl(state: dict[str, Any], email: str, password: str, now: float,
-                  secret: str, device: Optional[dict] = None) -> dict[str, Any]:
+                  secret: str, device: Optional[dict] = None,
+                  ip: str = "", pow_challenge: str = "",
+                  pow_answer: str = "") -> dict[str, Any]:
     if not secret:
         raise ApiError(500, "NO_SECRET", "服务端未配置 VDL_LICENSE_SECRET")
     uid = _norm_id(email)
@@ -1755,6 +1833,13 @@ def register_impl(state: dict[str, Any], email: str, password: str, now: float,
         raise ApiError(400, "BAD_ACCOUNT", "请输入有效的邮箱或手机号")
     if len(password or "") < MIN_PASSWORD:
         raise ApiError(400, "WEAK_PASSWORD", f"密码至少 {MIN_PASSWORD} 位")
+    if REGISTER_POW and not verify_register_pow(pow_challenge, pow_answer, now, secret):
+        raise ApiError(400, "BAD_POW", "注册验证未通过，请刷新后重试")
+    fp = str((device or {}).get("fp") or "").strip()[:128]
+    ok, reason = _register_quota_ok(now, ip, fp)
+    if not ok:
+        _log_event(state, "register_blocked", now, email=uid, ip=ip, fp=fp, reason=reason)
+        raise ApiError(429, "REGISTER_RATE_LIMITED", reason)
     users = _users(state)
     if uid in users:
         raise ApiError(409, "EXISTS", "该账号已存在，请直接登录")
@@ -1913,10 +1998,14 @@ def login_impl(state: dict[str, Any], email: str, password: str, now: float,
         raise ApiError(500, "NO_SECRET", "服务端未配置 VDL_LICENSE_SECRET")
     uid = _norm_id(email)
     user = _users(state).get(uid)
+    # 红队 2026-12-23 收口：账号枚举 —— 文案不再区分「账号不存在 / 密码不正确」，
+    # 统一为「账号或密码不正确」，攻击者无法从响应文案探测哪些账号已注册。
+    # code 仍保留 NO_ACCOUNT / BAD_PASSWORD（本机 cloud_login 的老账号自愈依赖它区分），
+    # 该区分面由 IP 限流兜底，且仅本机 App 会读取 code 字段。
     if not user:
-        raise ApiError(401, "NO_ACCOUNT", "账号不存在，请先注册")
+        raise ApiError(401, "NO_ACCOUNT", "账号或密码不正确")
     if not verify_password(password or "", user.get("salt", ""), user.get("pw_hash", "")):
-        raise ApiError(401, "BAD_PASSWORD", "密码不正确")
+        raise ApiError(401, "BAD_PASSWORD", "账号或密码不正确")
     if user.get("banned"):
         raise ApiError(403, "ACCOUNT_BANNED",
                        "账号已被停用，如有疑问请联系客服")
@@ -3424,6 +3513,106 @@ def _throttled(ip: str, now: float) -> bool:
         return False
 
 
+def _check_throttled(code: str, ip: str, now: float) -> bool:
+    """`check` 按 code 维度限频（红队 2026-12-23）：同一卡密 8 次/60s（全 IP）、
+    同一 IP × 卡密 4 次/60s。超限返回 True（HTTP 429）。"""
+    c = (code or "").strip()[:64]
+    if not c:
+        return False
+    with _CHECK_THROTTLE_GUARD:
+        rules = (("c:" + c, _CHECK_CODE_LIMIT),
+                 ("ic:" + str(ip) + ":" + c, _CHECK_IP_CODE_LIMIT))
+        checked = []
+        for key, lim in rules:
+            dq = _CHECK_THROTTLE.setdefault(key, deque())
+            while dq and now - dq[0] > _CHECK_WINDOW:
+                dq.popleft()
+            if len(dq) >= lim:
+                return True
+            checked.append(dq)
+        for dq in checked:
+            dq.append(now)
+        if len(_CHECK_THROTTLE) > 8000:
+            _CHECK_THROTTLE.clear()
+        return False
+
+
+def _register_quota_ok(now: float, ip: str, fp: str) -> tuple[bool, str]:
+    """注册多维配额（红队 2026-12-23）：IP 1h/1d + 设备指纹 1d + 全局 10m 突发。
+
+    IP 为反代回落的 127.0.0.1 时跳过 IP 维度（避免上游未透传真实 IP 导致全员互锁），
+    但设备指纹与全局突发始终生效。先全量检查、再统一记账，避免部分扣减。
+    """
+    rules: list[tuple[str, float, int, str]] = []
+    if ip and ip not in ("127.0.0.1", "::1"):
+        rules.append(("ip1h:" + ip, 3600.0, REGISTER_IP_HOUR_LIMIT,
+                      "注册过于频繁，请一小时后再试"))
+        rules.append(("ip1d:" + ip, 86400.0, REGISTER_IP_DAY_LIMIT,
+                      "今日注册次数已达上限，请明天再试"))
+    if fp:
+        rules.append(("fp1d:" + fp, 86400.0, REGISTER_FP_DAY_LIMIT,
+                      "该设备注册账号过多，请联系客服"))
+    rules.append(("global10m", 600.0, REGISTER_GLOBAL_10M_LIMIT,
+                  "注册服务繁忙，请稍后再试"))
+    with _REGISTER_QUOTA_GUARD:
+        checked = []
+        for key, window, lim, msg in rules:
+            dq = _REGISTER_QUOTA.setdefault(key, deque())
+            while dq and now - dq[0] > window:
+                dq.popleft()
+            if len(dq) >= lim:
+                return False, msg
+            checked.append(dq)
+        for dq in checked:
+            dq.append(now)
+        if len(_REGISTER_QUOTA) > 8000:
+            _REGISTER_QUOTA.clear()
+        return True, ""
+
+
+def _reset_abuse_state() -> None:
+    """清空进程内限流/配额计数（仅供离线单测隔离，线上不调用）。"""
+    with _THROTTLE_GUARD:
+        _THROTTLE.clear()
+    with _CHECK_THROTTLE_GUARD:
+        _CHECK_THROTTLE.clear()
+    with _REGISTER_QUOTA_GUARD:
+        _REGISTER_QUOTA.clear()
+
+
+def _client_ip(headers: Any, peer: str) -> str:
+    """取真实客户端 IP：仅当直连来自本机反代时信任 CF-Connecting-IP / X-Real-IP。
+
+    授权中心只监听 127.0.0.1，真实访客经 Cloudflare → nginx → 本地服务；
+    原实现直接取 `self.client_address[0]`，所有用户都是 127.0.0.1 ⇒ IP 限流形同虚设。
+    仅接受合法 IPv4/IPv6 字面量；非本机直连不信任任何头（防外部伪造）。
+    """
+    def _valid_ip(v: str) -> str:
+        v = v.strip()
+        try:
+            ipaddress.ip_address(v)
+            return v
+        except ValueError:
+            return ""
+
+    if peer not in ("127.0.0.1", "::1"):
+        return peer
+    try:
+        # 兼容 email.message.Message（大小写不敏感）与普通 dict
+        lower = {str(k).lower(): v for k, v in headers.items()} if headers is not None else {}
+        for key in ("cf-connecting-ip", "x-real-ip", "x-forwarded-for"):
+            raw = str(lower.get(key) or "").strip()
+            if not raw:
+                continue
+            first = raw.split(",")[0].strip()
+            ip = _valid_ip(first)
+            if ip:
+                return ip
+    except Exception:  # noqa: BLE001
+        pass
+    return peer
+
+
 # ── HTTP 层 ────────────────────────────────────────────────────────────────── #
 # ── 解说提示词下发（2026-12-06）────────────────────────────────────────────
 # 目标：完整提示词**只给登录用户**，且传输与本地缓存都是密文 ⇒ 用户硬盘上
@@ -3533,7 +3722,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"ok": False, "error": "not found"})
             if not path.startswith("/api/license/"):
                 return self._json(404, {"ok": False, "error": "not found"})
-            ip = self.client_address[0]
+            ip = self._client_ip(self.headers, self.client_address[0])
             now = time.time()
             action = path.rsplit("/", 1)[-1]
 
@@ -3552,11 +3741,37 @@ class Handler(BaseHTTPRequestHandler):
             # data-push 要收整包资料（上限 USERDATA_MAX_BYTES，默认 4MB），
             # 而默认 body 上限只有 64KB ⇒ 老代码在 cookie 多的账号上会报 BAD_BODY。
             # 2026-10-17 修正：只对 data-push 放宽，其它动作维持 64KB。
+            # 注册 PoW 挑战可空 body 获取（开放给所有待注册客户端，走公共限流）
+            if action == "register_challenge":
+                try:
+                    self._body()
+                except ApiError:
+                    pass
+                if _throttled(ip, now):
+                    return self._json(429, {"ok": False, "error": "请求过于频繁，稍后再试"})
+                return self._json(200, register_challenge_impl(now, SECRET))
+
             data = self._body(USERDATA_MAX_BYTES * 2 + 128 * 1024
                               if action == "data-push" else 64 * 1024)
 
+            # --- 发货（支付服务专用通道）---
+            # 🔴 红队 2026-12-23：grant 走**专用**令牌，与其它管理员动作分权。
+            #    配置了 GRANT_TOKEN 就只认它（届时 ADMIN_TOKEN 也不再能 grant）；
+            #    未配置则回退 ADMIN_TOKEN（现网/老部署不断）。
+            #    这样公网的 pay_server 即便被拿下，也拿不到 set-admin /
+            #    import-account / gen 这些能改写账号表的动作。
+            if action == "grant":
+                self._require_grant(data)
+                with _LOCK:
+                    st = _load_state()
+                    out = grant_impl(st, str(data.get("email") or ""),
+                                     str(data.get("plan") or ""), now,
+                                     str(data.get("note") or ""))
+                    _save_state(st)
+                return self._json(200, out)
+
             # --- 管理员接口（不做 IP 限流，走 token）---
-            if action in ("gen", "revoke", "grant", "users",
+            if action in ("gen", "revoke", "users",
                           # 🔴 2026-11-01 端分布（只读）：网页版 / Mac 版 / Windows 版各多少
                           "platform_stats",
                           "ban", "adjust", "setstate", "usage",
@@ -3583,11 +3798,6 @@ class Handler(BaseHTTPRequestHandler):
                         out = self._handle_gen(st, data, now)
                     elif action == "revoke":
                         out = revoke_impl(st, str(data.get("code") or ""), now)
-                        _save_state(st)
-                    elif action == "grant":
-                        out = grant_impl(st, str(data.get("email") or ""),
-                                         str(data.get("plan") or ""), now,
-                                         str(data.get("note") or ""))
                         _save_state(st)
                     elif action == "ban":
                         out = ban_impl(st, str(data.get("email") or ""),
@@ -3781,7 +3991,10 @@ class Handler(BaseHTTPRequestHandler):
                 elif action == "register":
                     out = register_impl(st, str(data.get("email") or ""),
                                         str(data.get("password") or ""), now,
-                                        SECRET, self._device(data))
+                                        SECRET, self._device(data),
+                                        ip=ip,
+                                        pow_challenge=str(data.get("pow_challenge") or ""),
+                                        pow_answer=str(data.get("pow_answer") or ""))
                     _save_state(st)
                 elif action == "login":
                     out = login_impl(st, str(data.get("email") or ""),
@@ -3823,7 +4036,11 @@ class Handler(BaseHTTPRequestHandler):
                                       str(data.get("fp") or "").strip(), SECRET)
                     _save_state(st)
                 elif action == "check":
-                    out = check_impl(st, str(data.get("code") or ""),
+                    _code = str(data.get("code") or "").strip()
+                    if _check_throttled(_code, ip, now):
+                        return self._json(429, {"ok": False, "code": "RATE_LIMITED",
+                                                "error": "查询过于频繁，稍后再试"})
+                    out = check_impl(st, _code,
                                      str(data.get("fingerprint") or ""))
                 elif action == "spend":
                     out = spend_impl(st, str(data.get("token") or ""),
@@ -3901,16 +4118,31 @@ class Handler(BaseHTTPRequestHandler):
         return out
 
     def _require_admin(self, data: dict[str, Any]) -> None:
+        self._check_admin_token(data, ADMIN_TOKEN)
+
+    def _require_grant(self, data: dict[str, Any]) -> None:
+        """发货专用鉴权（红队 2026-12-23）。
+
+        配了 `VDL_LICENSE_GRANT_TOKEN` 就**只认它** —— ADMIN_TOKEN 不再能 grant，
+        于是支付服务（公网可达、必须持令牌自动发货）即便被攻破，也拿不到
+        set-admin / import-account / gen 这些能改写账号表的动作。
+        未配置时回退 ADMIN_TOKEN，保持现网/老部署不断。
+        """
+        self._check_admin_token(data, GRANT_TOKEN or ADMIN_TOKEN,
+                                label="grant token")
+
+    def _check_admin_token(self, data: dict[str, Any], expect: str,
+                           label: str = "token") -> None:
         global _ADMIN_FAILS, _ADMIN_LOCK_UNTIL
-        if not ADMIN_TOKEN:
-            raise ApiError(500, "NO_ADMIN_TOKEN", "服务端未配置 VDL_LICENSE_ADMIN_TOKEN")
+        if not expect:
+            raise ApiError(500, "NO_ADMIN_TOKEN", "服务端未配置管理员令牌")
         now = time.time()
         with _ADMIN_GUARD_LOCK:
             if now < _ADMIN_LOCK_UNTIL:
                 raise ApiError(429, "RATE_LIMITED",
                                f"管理员鉴权失败次数过多，请 {int(_ADMIN_LOCK_UNTIL - now) + 1} 秒后再试")
         tok = str(data.get("token") or "")
-        if not hmac.compare_digest(tok, ADMIN_TOKEN):
+        if not hmac.compare_digest(tok, expect):
             # 安全审计 2026-10-11（R-07）：登记失败；连续超限则锁定一段时间。
             with _ADMIN_GUARD_LOCK:
                 _ADMIN_FAILS += 1

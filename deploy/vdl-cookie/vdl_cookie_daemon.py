@@ -132,6 +132,8 @@ _push_lock = threading.Lock()
 # 否则推送因网络抖动（urlopen 无 timeout）长期占锁会把所有 /v1/resolve 饿死。
 _resolve_lock = threading.Lock()
 _state = {"ts": 0, "ok": None, "msg": ""}
+# pull-cookie 限流计数（(动作, IP) -> [时间戳]，红队 2026-12-23 收口）
+_rate = {}
 # 主动推送开关：默认开启；设为 false 时仅收集并缓存 Cookie（供 Railway 经隧道拉取），
 # 不再直连 Railway 推送——规避 VPS→Railway 跨境公网链路抖动导致的推送失败。
 PUSH_ENABLED = os.environ.get("VDL_COOKIE_PUSH_ENABLED", "true").lower() in ("1", "true", "yes")
@@ -422,23 +424,51 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _check_token(self, q):
+    def _check_token(self, q, headers=None):
         token = q.get("token", [""])[0]
+        # 红队 2026-12-23 收口：token 允许走 Authorization: Bearer 头（URL query 会进
+        # access log / 反代日志 / 进程命令行快照，改用头避免令牌泄漏）。仍兼容旧
+        # query 方式（向后兼容，Railway 老版本仍用 query）。
+        if headers is not None:
+            try:
+                auth = (headers.get("Authorization") or headers.get("authorization") or "").strip()
+                if auth.lower().startswith("bearer "):
+                    token = auth[7:].strip()
+            except Exception:
+                pass
         if not token:
             return False
-        # 接受两种 token：本机 API token（VDL_COOKIE_API_TOKEN），或共享的同步
-        # token（VDL_COOKIE_SYNC_TOKEN）。Railway 经隧道拉取时复用共享 sync token 即可，
-        # 无需在两端另配独立密钥。
-        if API_TOKEN and token == API_TOKEN:
+        import hmac
+        # compare_digest：恒定时间比较，消除时序侧信道（红队 2026-12-23 收口）。
+        if API_TOKEN and hmac.compare_digest(token, API_TOKEN):
             return True
-        if SYNC_TOKEN and token == SYNC_TOKEN:
+        if SYNC_TOKEN and hmac.compare_digest(token, SYNC_TOKEN):
             return True
         return False
+
+    def _rate_ok(self, key: str, limit: int = 10, window: int = 60) -> bool:
+        """滑动窗口限流（按 IP + 动作维度，红队 2026-12-23 收口）。
+
+        /v1/pull-cookie 返回 B 站 Cookie 明文，即便令牌有效也应限频，降低令牌
+        泄露后的批量抽取面。
+        """
+        now = time.time()
+        ip = (getattr(self, "client_address", ("?", 0)) or ("?", 0))[0]
+        k = (key, str(ip))
+        with _lock:
+            hits = [t for t in _rate.get(k, []) if now - t < window]
+            if len(hits) >= limit:
+                _rate[k] = hits
+                return False
+            hits.append(now)
+            _rate[k] = hits
+            return True
 
     def do_GET(self):
         p = urlparse(self.path)
         path = p.path
         q = parse_qs(p.query)
+        headers = self.headers
         if path == "/healthz":
             self._send(200, {"ok": True, "ts": int(time.time())})
             return
@@ -446,8 +476,11 @@ class _Handler(BaseHTTPRequestHandler):
         # 规避 VPS→Railway 跨境公网链路抖动）。Railway 经本机隧道代理 127.0.0.1:18889
         # 转发到本机 127.0.0.1:18731 即达此端点。
         if path == "/v1/pull-cookie":
-            if not self._check_token(q):
+            if not self._check_token(q, headers):
                 self._send(403, {"error": "forbidden"})
+                return
+            if not self._rate_ok("pull-cookie"):
+                self._send(429, {"error": "rate limited"})
                 return
             with _lock:
                 fresh = _cached.get("cookie") and (time.time() - _cached["ts"]) < COOKIE_TTL
@@ -476,7 +509,7 @@ class _Handler(BaseHTTPRequestHandler):
         elif path.startswith("/v1/") and path.endswith("/resolve"):
             platform = path[len("/v1/"):-len("/resolve")]
         if platform is not None:
-            if not self._check_token(q):
+            if not self._check_token(q, headers):
                 self._send(403, {"error": "forbidden"})
                 return
             url = q.get("url", [""])[0]
@@ -501,7 +534,7 @@ class _Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path)
         if p.path == "/v1/push":
             q = parse_qs(p.query)
-            if not self._check_token(q):
+            if not self._check_token(q, self.headers):
                 self._send(403, {"error": "forbidden"})
                 return
             ok, resp = do_push(wait=False)

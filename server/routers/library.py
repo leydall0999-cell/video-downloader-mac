@@ -3,7 +3,7 @@ handler 通过 `app.<name>` 访问共享内核（globals/helper/导入）。
 所有 profile 均挂载，网页版行为零变化。app 端新功能只改本目录对应文件。
 """
 import app
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 router = APIRouter()
 
@@ -24,7 +24,11 @@ _MEDIA_BY_EXT = {
 }
 
 @router.get("/api/library")
-def library_list(q: str = "", platform: str = "", kind: str = "all", force: int = 0) -> dict:
+def library_list(request: Request = None, q: str = "", platform: str = "", kind: str = "all", force: int = 0) -> dict:
+    # 红队 2026-12-23 收口：媒体库清单含文件名/平台/大小等隐私，此前无鉴权可被本机
+    # 进程或 CORS 放行的恶意本地网页读走。补跨源校验拒绝带外部 Origin 的请求。
+    if app._cross_site_rejected(request):
+        raise app.HTTPException(status_code=403, detail="拒绝跨源请求")
     items = app.library_mod.scan_library(app.DOWNLOAD_DIR, force=bool(force))
     if q:
         ql = q.lower()
@@ -58,7 +62,12 @@ def library_thumb(lib_id: str) -> app.FileResponse:
     return app.FileResponse(path=p, media_type="image/jpeg")
 
 @router.delete("/api/library/{lib_id}")
-def library_delete(lib_id: str) -> dict:
+def library_delete(lib_id: str, request: Request = None) -> dict:
+    # 红队 2026-12-23 收口：删除有副作用且泄露存在性，补跨源 + 本机直连双重校验。
+    if app._cross_site_rejected(request):
+        raise app.HTTPException(status_code=403, detail="拒绝跨源请求")
+    if not app._is_local_direct(request):
+        raise app.HTTPException(status_code=403, detail="仅允许本机调用")
     if not app.library_mod.delete_item(app.DOWNLOAD_DIR, lib_id):
         raise app.HTTPException(status_code=404, detail="文件不存在")
     return {"deleted": True}

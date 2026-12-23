@@ -5,7 +5,7 @@ handler 通过 `app.<name>` 访问共享内核（globals/helper/导入）。
 import os
 
 import app
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 router = APIRouter()
 
@@ -37,13 +37,29 @@ def llm_status() -> dict:
     }
 
 @router.get("/api/llm/managed")
-def llm_managed() -> dict:
+def llm_managed(request: Request = None) -> dict:
     """管理员受管配置状态（**不含明文 Key**），供设置面板展示「云端服务已就绪」。
 
     前端据此把原先的 provider / api_key / base_url / model 输入区替换成一行状态：
     用户只需在「纯云端」与「本机优先 + 云端配合」之间做选择。
+
+    红队 2026-12-23 收口：base_url（内部网关地址）、managed_file（含用户名的本机
+    绝对路径）、api_key_masked（密钥首尾各 4 位）仅登录管理员可见；普通/匿名请求
+    只保留「是否就绪 / 引擎 / 提供方名称」等展示字段，不外发敏感项。
     """
-    return app.managed_status()
+    d = app.managed_status()
+    uid = None
+    if request is not None:
+        try:
+            uid = app.get_current_user_id(request)
+        except Exception:
+            uid = None
+    from auth_store import user_is_admin
+    if not (uid and user_is_admin(uid)):
+        d["base_url"] = ""
+        d["managed_file"] = ""
+        d["api_key_masked"] = ""
+    return d
 
 @router.get("/api/llm/gateway")
 def llm_gateway() -> dict:

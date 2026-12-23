@@ -13,7 +13,9 @@
   4. _pooled_cookie 本机优先：本地命中绝不调云端；
   5. 显式禁用环境代理（云端是国内 IP，桌面进程常继承 clash/系统代理，走代理必 407）；
   6. 配置优先级 env > ~/.videodownloader/cloud_sync.json；
-  7. 服务端 _do_get：白名单放行 / 子域回落根域文件 / ckey 仅优酷返回 / 空域报错。
+  7. 服务端 _do_get：白名单放行 / 子域回落根域文件 / ckey 仅优酷返回 / 空域报错；
+  8. 读写分离：get 只认 VDL_COOKIE_READ_TOKEN / cloud_sync.json 的 read_token，
+     写令牌不得回读 Cookie 明文（红队 2026-12-23 收口）。
 
 全程离线：云端用本地桩 HTTP 服务器模拟，不碰任何外部网络。
 """
@@ -50,7 +52,8 @@ class _StubCloud:
         self.hits: list[dict] = []
         self.seeded: dict[str, tuple[str, str]] = {}
         self.mode = "new"
-        self.token = "stub-token-123"
+        self.token = "stub-token-123"          # 写令牌（overview/verify/inject/delete）
+        self.read_token = "stub-read-token-456"  # 读令牌（get：返回 Cookie 明文）
 
         class _H(BaseHTTPRequestHandler):
             def log_message(self, *a):  # 静音
@@ -70,8 +73,9 @@ class _StubCloud:
                 if body.get("action") != "get":
                     self._reply(400, {"detail": f"未知动作：{body.get('action')}"})
                     return
-                if body.get("token") != srv.token:
-                    self._reply(403, {"detail": "无效令牌"})
+                # 红队 2026-12-23：get 只认独立读令牌，写令牌不能读明文 Cookie
+                if body.get("token") != srv.read_token:
+                    self._reply(403, {"detail": "无效读令牌"})
                     return
                 header, ckey = srv.seeded.get((body.get("domain") or "").lower(), ("", ""))
                 self._reply(200, {"ok": True, "domain": body.get("domain") or "",
@@ -120,11 +124,13 @@ def _reset_cache(dl) -> None:
 def _use_stub_env(stub: _StubCloud) -> None:
     os.environ["VDL_COOKIE_SYNC_URL"] = stub.url
     os.environ["VDL_COOKIE_SYNC_TOKEN"] = stub.token
+    os.environ["VDL_COOKIE_READ_TOKEN"] = stub.read_token
 
 
 def _clear_stub_env() -> None:
     os.environ.pop("VDL_COOKIE_SYNC_URL", None)
     os.environ.pop("VDL_COOKIE_SYNC_TOKEN", None)
+    os.environ.pop("VDL_COOKIE_READ_TOKEN", None)
 
 
 # ── 桌面侧：_cloud_pool_cookie / _pooled_cookie / _pooled_ckey ─────────────
@@ -175,6 +181,7 @@ def _test_desktop_side() -> None:
         _clear_stub_env()
         os.environ["VDL_COOKIE_SYNC_URL"] = "http://127.0.0.1:1"  # 必拒
         os.environ["VDL_COOKIE_SYNC_TOKEN"] = stub.token
+        os.environ["VDL_COOKIE_READ_TOKEN"] = stub.read_token
         before = len(stub.hits)
         check("不可达：返回空不抛", dl._cloud_pool_cookie("qq.com") == "")
         check("不可达：置全局冷却", dl._cloud_pool_down_until > time.time())
@@ -193,15 +200,21 @@ def _test_desktop_side() -> None:
             home = Path(td)
             (home / ".videodownloader").mkdir(parents=True)
             (home / ".videodownloader" / "cloud_sync.json").write_text(json.dumps(
-                {"url": "http://file-side:9999", "token": "file-token"}), encoding="utf-8")
+                {"url": "http://file-side:9999", "token": "file-token",
+                 "read_token": "file-read-token"}), encoding="utf-8")
             with unittest.mock.patch.object(Path, "home", return_value=home):
                 _clear_stub_env()
                 u, t = dl._cloud_pool_cfg()
                 check("无 env 时回落 cloud_sync.json", (u, t) == ("http://file-side:9999", "file-token"))
+                check("读令牌回落 cloud_sync.json 的 read_token",
+                      dl._cloud_pool_read_token() == "file-read-token")
                 os.environ["VDL_COOKIE_SYNC_URL"] = "http://env-side:8888"
                 os.environ["VDL_COOKIE_SYNC_TOKEN"] = "env-token"
+                os.environ["VDL_COOKIE_READ_TOKEN"] = "env-read-token"
                 u2, t2 = dl._cloud_pool_cfg()
                 check("env 优先于 cloud_sync.json", (u2, t2) == ("http://env-side:8888", "env-token"))
+                check("读令牌 env 优先于 cloud_sync.json",
+                      dl._cloud_pool_read_token() == "env-read-token")
             _clear_stub_env()
             _reset_cache(dl)
             _use_stub_env(stub)
@@ -234,7 +247,15 @@ def _test_desktop_side() -> None:
         body = sent.get("json") or {}
         check("payload 三键 action/domain/token",
               set(body) == {"action", "domain", "token"} and body["action"] == "get")
+        check("get 用独立读令牌（非写令牌）", body.get("token") == stub.read_token)
         check("打到 /api/cookie/pool-admin", sent.get("url", "").endswith("/api/cookie/pool-admin"))
+        _reset_cache(dl)
+
+        # ⑦.5 读写分离 fail-closed：只有写令牌时回读必须拒绝，不返回明文
+        os.environ.pop("VDL_COOKIE_READ_TOKEN", None)
+        _reset_cache(dl)
+        check("仅有写令牌：回读 fail-closed 返回空", dl._cloud_pool_cookie("douyin.com") == "")
+        _use_stub_env(stub)
         _reset_cache(dl)
 
         # ⑧ _pooled_cookie 本机优先：本地命中绝不调云端

@@ -72,4 +72,32 @@ const callSites = (appJs.match(/[^a-zA-Z]esc\(/g) || []).length;
 ok(callSites >= 100,
   `esc( 调用点仅剩 ${callSites} 处 —— 若为「删调用点让守卫变绿」请改为真正转义`);
 
+// ---------- ⑥ 红队第四轮：用户可输入字段进 innerHTML 属性必须转义 ----------
+// 上传列表「裁剪起点/终点」输入框的值来自用户键入，重渲染时若裸拼 value="${...}"
+// 会构成属性逃逸型自 XSS（如输入 "><img src=x onerror=...>）。
+ok(!/value="\$\{it\.trim(?:Start|End)\b/.test(appJs),
+  '上传列表 trimStart/trimEnd 裸拼进 value 属性（属性逃逸 XSS）');
+ok(/value="\$\{escHtml\(it\.trimStart \|\| ''\)\}"/.test(appJs),
+  'trimStart 未走 escHtml');
+ok(/value="\$\{escHtml\(it\.trimEnd \|\| ''\)\}"/.test(appJs),
+  'trimEnd 未走 escHtml');
+
+// 已知用户可控字段在 innerHTML 模板里不得裸拼（逐字段守卫）
+const userFields = [
+  'it.errorMsg', 'it.name', 'it.outputName', 'it.downloadUrl',
+  'd.name', 'd.fp', 't.user_identifier', 't.last_message',
+  'a.detail', 'a.email', 'a.ip', 'x.host', 'x.last_url', 'x.message',
+  'm.identifier', 'p.path', 'r.name', 'r.note',
+];
+for (const f of userFields) {
+  // 仅对「同一行里出现该字段且未出现 esc」做粗筛，避免误报跨行模板
+  const lines = appJs.split('\n');
+  const bare = lines.filter((l) => l.includes('${') && l.includes(f) &&
+    (l.includes('<') || l.includes('="')) &&
+    !/(?:esc(?:Html|Pron)?|shEsc|_uidEsc)\s*\(/.test(l) && !/^\s*\/\//.test(l) &&
+    !/textContent|setAttribute|console\.|\.title\s*=|\.value\s*=|dataset\.|querySelector|grp\.g/.test(l));
+  ok(bare.length === 0,
+    `${f} 疑似裸拼进 innerHTML 模板（${bare.length} 行）：${bare[0] ? bare[0].trim().slice(0, 120) : ''}`);
+}
+
 console.log(`  ✓ HTML 转义真转义守卫：${n} 项断言通过（esc 定义 ${defs.length} 处、调用点 ${callSites} 处）`);

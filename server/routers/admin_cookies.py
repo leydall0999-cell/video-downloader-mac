@@ -14,11 +14,11 @@
     否则管理员看到的是空的 —— 这一条是本次最容易做错的地方：桌面端的本机池
     和网页版用的云端池是**两个池**。
 
-  代理走 `POST /api/cookie/pool-admin`，鉴权复用既有的
-  `VDL_COOKIE_SYNC_TOKEN`（桌面端 `~/.videodownloader/cloud_sync.json` 已配）。
-  概览 / 校验 / 注入 / 删除只暴露脱敏信息（账号哈希 / 时间 / 状态）；
-  **唯一返回 Cookie 明文的是 `get`**（2026-10-25 为「桌面端回读云端池」新增）——
-  该令牌本就允许 inject（写池），读不扩大暴露面，且仍只放行白名单域。
+  代理走 `POST /api/cookie/pool-admin`，鉴权读写分离（红队 2026-12-23 收口）：
+  概览 / 校验 / 注入 / 删除用 `VDL_COOKIE_SYNC_TOKEN`；**唯一返回 Cookie 明文的
+  `get`**（2026-10-25 为「桌面端回读云端池」新增）改用独立读令牌
+  `VDL_COOKIE_READ_TOKEN`（或 cloud_sync.json 的 read_token），未配置一律 403。
+  其余动作只暴露脱敏信息（账号哈希 / 时间 / 状态），且仍只放行白名单域。
 
 四个动作
 --------
@@ -44,6 +44,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -746,6 +747,7 @@ def _cloud_cfg() -> tuple[str, str]:
     if not url or not token:
         cfg = Path.home() / ".videodownloader" / "cloud_sync.json"
         try:
+            atomic_io.tighten_private_file(cfg)
             d = json.loads(cfg.read_text())
             url = url or str(d.get("url") or "").strip()
             token = token or str(d.get("token") or "").strip()
@@ -910,14 +912,22 @@ def admin_cookies_delete(payload: dict[str, Any] = Body(...),
 def cookie_pool_admin(payload: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """云端池的管理入口，仅服务桌面 App 后台代理 / 解析回读。
 
-    鉴权用 `VDL_COOKIE_SYNC_TOKEN`（与 /api/cookie/sync 同一把钥匙）：
-    这把钥匙本来就允许「写池（inject）」，所以再允许「读概况 / 验真 / 删除 /
-    回读（get）」不扩大暴露面。除 get 外，返回体里没有任何 Cookie 明文。
+    鉴权（红队 2026-12-23 收口，读写分离）：
+      - `get`（回读 Cookie 明文，最高危）→ 独立读令牌 `VDL_COOKIE_READ_TOKEN`，
+        未配置或令牌不符一律 403（fail-closed）。
+      - `overview / verify / inject / delete` → 写/管理令牌 `VDL_COOKIE_SYNC_TOKEN`。
+    除 get 外，返回体里没有任何 Cookie 明文。
     """
-    tok = (os.environ.get("VDL_COOKIE_SYNC_TOKEN") or "").strip()
-    if not tok or str((payload or {}).get("token") or "") != tok:
-        raise HTTPException(status_code=403, detail="无效令牌")
     action = str((payload or {}).get("action") or "overview")
+    given = str((payload or {}).get("token") or "")
+    if action == "get":
+        read_tok = (os.environ.get("VDL_COOKIE_READ_TOKEN") or "").strip()
+        if not read_tok or not hmac.compare_digest(given, read_tok):
+            raise HTTPException(status_code=403, detail="无效令牌")
+    else:
+        tok = (os.environ.get("VDL_COOKIE_SYNC_TOKEN") or "").strip()
+        if not tok or not hmac.compare_digest(given, tok):
+            raise HTTPException(status_code=403, detail="无效令牌")
     if action == "overview":
         return _overview()
     if action == "get":

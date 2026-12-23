@@ -44,3 +44,16 @@ os.environ["VDL_COMMENTARY_ENDPOINT"] = "http://fake-worker.local"
 # 既有离线测试直接对这些端点发请求且不模拟登录态，这里整体关掉，保持它们原本的语义；
 # 门禁本身的拦截/放行行为由 tests/test_login_gate.py 单独打开开关验证。
 os.environ["VDL_LOGIN_GATE"] = "0"
+
+
+# 授权中心进程内注册配额 / check 限频环按用例隔离，避免单测互相污染
+import sys
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _reset_license_abuse_state():
+    for mod in list(sys.modules.values()):
+        if hasattr(mod, "_reset_abuse_state"):
+            mod._reset_abuse_state()
+    yield

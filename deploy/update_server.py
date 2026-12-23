@@ -31,14 +31,36 @@ import json
 import os
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Iterator
 from urllib.parse import unquote, urlparse
+
+try:                      # POSIX 才有；Windows 下降级为不加跨进程锁
+    import fcntl
+except ImportError:       # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 UPDATE_DIR = Path(os.environ.get("VDL_UPDATE_DIR") or "/opt/vdl-update")
 STATS_PATH = Path(os.environ.get("VDL_DL_STATS_PATH") or "/opt/vdl-dl-stats/downloads.json")
 APP_UA_PREFIX = "VDL-Update/"          # App 更新下载的固定 UA（routers/system.py::_http_download）
 _LOCK = threading.Lock()
+
+_seq = 0
+_seq_guard = threading.Lock()
+
+
+def _next_seq() -> int:
+    """临时文件名自增序号（同一线程连写两次也不会撞名）。
+
+    ⚠️ 必须用**独立的锁**：`_save()` 是在 `record()` 的 `with _LOCK:` 里调用的，
+    在这里再抢 `_LOCK`（非可重入）会直接死锁。
+    """
+    global _seq
+    with _seq_guard:
+        _seq += 1
+        return _seq
 
 # 计入下载的扩展名 → 平台（App 目前仅 macOS；Windows 包就绪后在此加映射）
 _COUNTABLE_SUFFIXES: dict[str, str] = {".zip": "macos", ".delta": "macos"}
@@ -93,16 +115,85 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
+    """原子写统计文件。
+
+    ⚠️ 红队 2026-12-23：原实现用**固定名** `downloads.tmp`，而这份统计文件
+    （`/opt/vdl-dl-stats/downloads.json`）是**多进程共享**的 —— 本服务（8765）
+    与 web 侧的 `dl_stats.py`（官网 installer/extension 计数）都往里写。
+    固定名临时文件在跨进程并发下会互相截断：A 打开截断 → B 打开再截断 →
+    A replace（此时文件里是 B 写了一半的内容）→ 整份统计 JSON 解析失败，
+    `_load()` 吞异常返回 {} → **累计下载数直接归零**。
+
+    改为「同目录 + 唯一临时名（pid + 线程 id + 自增序号）+ fsync + os.replace」，
+    并把 mode 收紧到 0644（统计不是凭据，但也不必给 group/other 写位）。
+    """
     STATS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    tmp = STATS_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, STATS_PATH)
+    tmp = STATS_PATH.with_name(
+        f".{STATS_PATH.name}.{os.getpid()}.{threading.get_ident()}.{_next_seq()}.tmp"
+    )
+    try:
+        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False))
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(tmp, STATS_PATH)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+@contextmanager
+def _cross_process_lock() -> Iterator[None]:
+    """跨进程互斥（`flock` 打在**锁文件**上，不是统计文件本身）。
+
+    `_LOCK` 只能挡住本进程的线程；但统计文件被 8765 与 web 侧两个**不同进程**
+    读改写。唯一临时名解决了「写坏文件」，却解决不了「丢更新」：
+    A 读 {total:10} → B 读 {total:10} → A 写 11 → B 写 11 ⇒ 少计一次。
+    加一层 flock 把「读→改→写」整段串起来（与 atomic_io 的 mutation 同一思路：
+    只锁落盘等于没锁）。
+
+    flock 拿不到（非 POSIX / 只读目录 / 无权限）时**降级为不加锁**并继续 ——
+    计数是锦上添花，不能因为它让分发 500。
+    """
+    lock_path = STATS_PATH.with_name(STATS_PATH.name + ".lock")
+    fh = None
+    try:
+        fh = open(lock_path, "a+")
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    except Exception:  # noqa: BLE001
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:  # noqa: BLE001
+                pass
+        fh = None
+    try:
+        yield
+    finally:
+        if fh is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                fh.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def record(bucket: str, platform: str, n: int = 1) -> dict:
     """记一次下载。失败静默（返回当前读数），绝不让计数影响分发。"""
     try:
-        with _LOCK:
+        with _LOCK, _cross_process_lock():
             data = _load()
             slots = data.setdefault(bucket, {})
             slot = slots.setdefault(platform, {"total": 0, "by_day": {}})

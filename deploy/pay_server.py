@@ -25,6 +25,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import secrets
 import string
@@ -42,6 +43,45 @@ import urllib.parse
 import urllib.error
 import urllib.request
 
+logger = logging.getLogger("vdl-pay")
+
+# CORS 白名单（红队 2026-12-23）：官方站点 + 本机桌面壳。用 env 可追加，
+# 便于换域名 / 灰度时不用改代码。
+_PAY_ALLOWED_ORIGINS: set[str] = {
+    "https://hanyuxz.top",
+    "https://www.hanyuxz.top",
+    "https://pay.hanyuxz.top",
+    "https://download.hanyuxz.top",
+} | {
+    _o.strip().rstrip("/")
+    for _o in (os.environ.get("VDL_PAY_ALLOWED_ORIGINS") or "").split(",")
+    if _o.strip()
+}
+
+
+def _cors_origin_allowed(origin: str) -> bool:
+    """该 Origin 是否允许拿到 ACAO（决定浏览器能否跨源读响应）。
+
+    · 官方站点 → 放行；
+    · 本机（http://localhost:PORT / http://127.0.0.1:PORT）→ 放行给桌面壳。
+      桌面壳端口每次启动随机，无法静态枚举；支付接口**不靠 cookie 鉴权**
+      （都读 body 里的 token），所以反射 localhost 不构成「带凭据跨源读取」；
+    · 其它一律不放行（不回 ACAO，浏览器端跨源读被拦）。
+    """
+    o = (origin or "").strip().rstrip("/")
+    if not o:
+        return False
+    if o in _PAY_ALLOWED_ORIGINS:
+        return True
+    try:
+        u = urllib.parse.urlparse(o)
+    except Exception:  # noqa: BLE001
+        return False
+    if u.scheme not in ("http", "https"):
+        return False
+    host = (u.hostname or "").lower()
+    return host in ("localhost", "127.0.0.1", "::1")
+
 # ── 配置 ──────────────────────────────────────────────────────────────────── #
 PORT = int(os.environ.get("VDL_PAY_PORT") or "8903")
 DATA_DIR = Path(os.environ.get("VDL_LICENSE_DATA") or os.path.expanduser("~/.vdl-license"))
@@ -50,6 +90,11 @@ ORDERS_PATH = DATA_DIR / "pay_orders.json"
 # 与授权中心共享同一 secret，用于解登录 token 取邮箱（user_id）
 SECRET = (os.environ.get("VDL_LICENSE_SECRET") or "").strip()
 ADMIN_TOKEN = (os.environ.get("VDL_LICENSE_ADMIN_TOKEN") or "").strip()
+# 发货专用令牌（红队 2026-12-23）：优先用它，回退 ADMIN_TOKEN 保持现网不断。
+# 部署侧设了 VDL_LICENSE_GRANT_TOKEN 之后，本服务就算被拿下也只有「发货」权限，
+# 拿不到 set-admin / import-account / gen。见 license_server 的 _require_grant。
+GRANT_TOKEN = ((os.environ.get("VDL_LICENSE_GRANT_TOKEN") or "").strip()
+               or ADMIN_TOKEN)
 # 发货内部调用：授权中心与本服务同机（license 监听 127.0.0.1:8902），直连本机。
 # 🔴 不要再走 https://hanyuxz.top 公网回环 —— 多一跳 CF，CF 抖动/证书问题会让
 #    「已收款」的订单卡在 GRANT_FAILED，需人工对账补发。同机直连排除该故障面。
@@ -319,7 +364,6 @@ def get_alipay():
 
 
 def _ensure_pem(key: str, kind: str) -> str:
-    key = (key or "").strip()
     if not key:
         return ""
     if "BEGIN" in key:
@@ -329,6 +373,118 @@ def _ensure_pem(key: str, kind: str) -> str:
         return ("-----BEGIN RSA PRIVATE KEY-----\n" + "\n".join(lines)
                 + "\n-----END RSA PRIVATE KEY-----\n")
     return "-----BEGIN PUBLIC KEY-----\n" + "\n".join(lines) + "\n-----END PUBLIC KEY-----\n"
+
+
+def _alipay_identity() -> tuple[str, str]:
+    """从支付宝配置读 (appid, seller_id)。配置缺失时返回 ("", "")。
+
+    seller_id 是可选的：老配置文件里可能没有，此时回调校验只比 appid + 金额。
+    读不到就返回空串 —— 调用方（verify_notify_ownership）对空 appid 一律 fail-closed。
+    """
+    try:
+        cfg = json.loads(ALIPAY_CFG.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return "", ""
+    if not isinstance(cfg, dict):
+        return "", ""
+    return (str(cfg.get("appid") or "").strip(),
+            str(cfg.get("seller_id") or "").strip())
+
+
+# ── 回调「归属校验」（纯函数，可离线测试）────────────────────────────────────── #
+# 红队 2026-12-23：原 `_notify` 只做 `alipay.verify(params, sign)` 就发货 ——
+# **验签只证明「这条通知来自某个支付宝商户」，不证明「来自我们这一单」**。
+# 攻击链（无需任何凭据即可复现）：
+#   1. 攻击者自己也注册一个支付宝商户（或任一能收款的 app），下一笔 0.01 元的单；
+#   2. 让支付宝把**真实签名**的异步通知发到自己服务器（或自己抓包留档）；
+#   3. 把通知体原样 POST 到本服务的 /api/pay/alipay/notify（公网可达），
+#      只把 out_trade_no 改成一个**待付款**的他人订单号……
+#      —— 改 out_trade_no 会让签名失效，所以真正的利用是：**不改任何字段**，
+#         把「0.01 元」的那张单直接对上一个真实存在的订单号（下单接口会把
+#         out_trade_no 回给前端，而它是可预测的 `VDLP+时间戳+10 位十六进制`，
+#         且 /api/pay/query 原先无鉴权可探测存在性）。
+#   4. 只要金额不校验，我们就按 order 里存的 plan_code 发出**整档权益**（如年卡 179 元）。
+# 所以必须补三道闸（任一不过即拒）：
+#   a) `app_id` 必须等于我方商户 appid —— 挡住「用别人商户号的合法签名」；
+#   b) `seller_id`（若渠道给）必须等于我方 seller_id —— 挡住 appid 相同但收款方被改；
+#   c) `total_amount` 必须**逐分等于**下单时落库的金额 —— 挡住 0.01 元买年卡。
+# 同时把「收款金额与订单金额不符」这一类单独标记，便于对账时区分「攻击尝试」与「正常单」。
+
+def _to_cents(v: Any) -> int | None:
+    """金额（元，字符串或数字）→ 分。无法解析返回 None。
+
+    用 Decimal 而不是 float：`0.01` 用 float 累加/比较会出 `0.010000000000000002`
+    这类误差，金额校验必须是**精确**的（分位整数比较）。
+    """
+    try:
+        from decimal import Decimal, InvalidOperation
+        d = Decimal(str(v).strip())
+        if not d.is_finite() or d < 0:
+            return None
+        cents = (d * 100).to_integral_value()
+        # 只接受「最多两位小数」：0.005 这种不能被 silently 四舍五入成 0 或 1
+        if (d * 100) != cents:
+            return None
+        return int(cents)
+    except (InvalidOperation, ValueError, TypeError, AttributeError):
+        return None
+
+
+def verify_notify_ownership(params: dict[str, Any], *, expect_app_id: str,
+                            expect_seller_id: str, order: dict[str, Any]) -> tuple[bool, str]:
+    """校验支付宝异步通知「确实是我方这一单的足额付款」。
+
+    返回 (ok, reason)。reason 供日志/对账（不外泄给回调方，只回 failure）。
+    任何一项拿不到可比对的值都按**不通过**处理（fail-closed）——
+    宁可让一笔真单进 GRANT_FAILED 走人工补发，也不能放一笔伪造单自动发货。
+    """
+    app_id = str(params.get("app_id") or "").strip()
+    if not expect_app_id:
+        return False, "server_app_id_unconfigured"
+    if app_id != expect_app_id:
+        return False, "app_id_mismatch"
+
+    seller_id = str(params.get("seller_id") or "").strip()
+    if expect_seller_id:
+        if seller_id != expect_seller_id:
+            return False, "seller_id_mismatch"
+    elif seller_id:
+        # 未配置期望 seller_id 时，只要渠道给了就记一笔（不因此拒单，但留痕）
+        pass
+
+    ord_amt = _to_cents(order.get("amount"))
+    paid_amt = _to_cents(params.get("total_amount"))
+    if ord_amt is None:
+        return False, "order_amount_invalid"
+    if paid_amt is None:
+        return False, "notify_amount_invalid"
+    if paid_amt != ord_amt:
+        return False, f"amount_mismatch(paid={paid_amt}cents expect={ord_amt}cents)"
+
+    return True, ""
+
+
+def verify_xunhu_notify_ownership(params: dict[str, Any], *, expect_appid: str,
+                                  order: dict[str, Any]) -> tuple[bool, str]:
+    """虎皮椒通知的归属校验（同上思路，但虎皮椒没有 seller_id）。
+
+    🔴 虎皮椒的 `total_fee` 官方是**元**的字符串（"29.80"），不是分。
+    """
+    appid = str(params.get("appid") or "").strip()
+    if not expect_appid:
+        return False, "server_appid_unconfigured"
+    if appid != expect_appid:
+        return False, "appid_mismatch"
+
+    ord_amt = _to_cents(order.get("amount"))
+    paid_amt = _to_cents(params.get("total_fee"))
+    if ord_amt is None:
+        return False, "order_amount_invalid"
+    if paid_amt is None:
+        return False, "notify_amount_invalid"
+    if paid_amt != ord_amt:
+        return False, f"amount_mismatch(paid={paid_amt}cents expect={ord_amt}cents)"
+    return True, ""
 
 
 # ── 虎皮椒（xunhupay）聚合支付：个人免执照通道 ─────────────────────────────── #
@@ -528,7 +684,7 @@ def _grant(email: str, plan_code: str, note: str = "alipay-auto") -> dict[str, A
     # 精确对应到已收款订单；不带则只能按 (账号,套餐) 就近兜底匹配。
     import urllib.request
     body = json.dumps({"email": email, "plan": plan_code, "note": note[:120],
-                       "token": ADMIN_TOKEN}).encode("utf-8")
+                       "token": GRANT_TOKEN}).encode("utf-8")
     req = urllib.request.Request(GRANT_URL, data=body,
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=10) as r:
@@ -672,12 +828,25 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def _cors(self) -> None:
-        # 前端支付从 web(hanyuxz.top) / 桌面(localhost:8321) 跨域打到本服务，
-        # 且带 Authorization / X-Api-Key / X-Device-Id 等头，必须放行 CORS + 预检。
-        origin = self.headers.get("Origin", "")
-        if origin:
+        # 前端支付从 web(hanyuxz.top) / 桌面(localhost) 跨域打到本服务，
+        # 且带 Authorization 等头，必须放行 CORS + 预检。
+        #
+        # 🔴 红队 2026-12-23：原实现把**请求里的任意 Origin 原样反射回来** +
+        #    `Allow-Credentials: true` —— 这等于对全世界开放带凭据的跨源读取：
+        #    任意恶意站点都能 `fetch('https://pay.hanyuxz.top/api/pay/query',
+        #    {credentials:'include'})` 读到响应，把「用户访问了哪个恶意页」
+        #    直接变成「这个站可以代用户打支付接口」。虽然本服务的接口都靠
+        #    body 里的 token 鉴权（不是 cookie），反射 Origin 仍是零成本扩大
+        #    攻击面的写法，且会把预检放行给任何第三方页面。
+        # 改为白名单：只有官方站点与桌面壳自身 origin 才回 ACAO。
+        # 桌面壳端口随机 → 同 _origin_is_self 思路，靠 `VDL_PAY_ALLOWED_ORIGINS`
+        # 显式声明 + localhost 任意端口（仅桌面场景，且支付接口无 cookie 鉴权，
+        # 反射 localhost 不构成跨站凭据泄露）。
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin and _cors_origin_allowed(origin):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers",
                          "Content-Type, Authorization, X-Api-Key, "
@@ -844,6 +1013,23 @@ class Handler(BaseHTTPRequestHandler):
             ordr = o.get(order_id)
             if not ordr:
                 return self._text(200, "success")
+            # 🔴 红队 2026-12-23：验签只证明「这条通知来自某个支付宝商户」，不证明
+            #    「来自我方这一单」。必须再校验 app_id / seller_id / 实收金额，
+            #    否则可用 0.01 元的他人合法通知换走整档权益（详见
+            #    verify_notify_ownership 的注释）。校验不过一律不发货。
+            _appid, _seller = _alipay_identity()
+            _own_ok, _why = verify_notify_ownership(
+                params, expect_app_id=_appid, expect_seller_id=_seller, order=ordr)
+            if not _own_ok:
+                if str(ordr.get("status") or "") != "PAID":
+                    ordr["status"] = "REJECTED"
+                ordr["reject_reason"] = _why
+                ordr["reject_at"] = time.time()
+                _save_orders(o)
+                logger.warning("[pay] 支付宝通知拒收 order=%s reason=%s paid=%s expect=%s",
+                               order_id, _why, params.get("total_amount"),
+                               ordr.get("amount"))
+                return self._text(400, "failure")
             # 安全审计 2026-10-11（P1-1）：CAS 到 GRANTING —— 已发货或正在发货
             # 一律幂等返回 success，杜绝并发/重试通知的重复发货。
             if not _claim_grant(ordr, time.time()):
@@ -903,6 +1089,20 @@ class Handler(BaseHTTPRequestHandler):
             ordr = o.get(order_id)
             if not ordr:
                 return self._text(200, "success")
+            # 🔴 红队 2026-12-23：与支付宝同款缺口 —— 验签只证明「某个虎皮椒商户发的」。
+            #    补 appid + 实收金额（total_fee 单位是**元**）双重校验。
+            _own_ok, _why = verify_xunhu_notify_ownership(
+                params, expect_appid=appid, order=ordr)
+            if not _own_ok:
+                if str(ordr.get("status") or "") != "PAID":
+                    ordr["status"] = "REJECTED"
+                ordr["reject_reason"] = _why
+                ordr["reject_at"] = time.time()
+                _save_orders(o)
+                logger.warning("[pay] 虎皮椒通知拒收 order=%s reason=%s paid=%s expect=%s",
+                               order_id, _why, params.get("total_fee"),
+                               ordr.get("amount"))
+                return self._text(400, "failure")
             # 安全审计 2026-10-11（P1-1）：CAS 到 GRANTING —— 已发货或正在发货
             # 一律幂等返回 success，杜绝并发/重试通知的重复发货。
             if not _claim_grant(ordr, time.time()):
