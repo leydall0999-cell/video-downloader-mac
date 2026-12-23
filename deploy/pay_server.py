@@ -89,6 +89,12 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 ORDERS_PATH = DATA_DIR / "pay_orders.json"
 # 与授权中心共享同一 secret，用于解登录 token 取邮箱（user_id）
 SECRET = (os.environ.get("VDL_LICENSE_SECRET") or "").strip()
+# 请求体上限（红队 2026-12-23 第五轮）：原实现直接 int(Content-Length) 后
+# rfile.read(ln) 全读进内存、无任何上限 —— 一个声称 Content-Length: 10GB 的请求
+# 就能把 8903 进程内存吃光（ThreadingHTTPServer 每连接一线程，更易打爆）。
+# 超限直接拒绝、不读 body。
+MAX_BODY_BYTES = 1 * 1024 * 1024          # /api/pay/create、/api/pay/query（JSON）
+MAX_NOTIFY_BYTES = 256 * 1024             # 支付宝 / 虎皮椒 notify（表单 < 64KB）
 ADMIN_TOKEN = (os.environ.get("VDL_LICENSE_ADMIN_TOKEN") or "").strip()
 # 发货专用令牌（红队 2026-12-23）：优先用它，回退 ADMIN_TOKEN 保持现网不断。
 # 部署侧设了 VDL_LICENSE_GRANT_TOKEN 之后，本服务就算被拿下也只有「发货」权限，
@@ -300,6 +306,10 @@ def _b64u_decode(s: str) -> str:
 
 
 def parse_token(token: str, secret: str, now: Optional[float] = None) -> str:
+    # 红队第五轮：空密钥绝不参与验签 —— hmac.new(b"", ...) 任何人都能算出合法 mac，
+    # 等于「没配 VDL_LICENSE_SECRET 时谁都能伪造任意账号的登录令牌」。
+    if not secret:
+        return ""
     now = now or time.time()
     try:
         raw = _b64u_decode(token)
@@ -878,10 +888,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(html.encode("utf-8"))
 
-    def _body(self) -> dict[str, Any]:
+    def _body(self) -> dict[str, Any] | None:
+        """读 JSON 请求体。超限返回 None（调用方回 413），非法 JSON 返回 {}。"""
         try:
             ln = int(self.headers.get("Content-Length", "0"))
-            return json.loads(self.rfile.read(ln) or b"{}")
+        except Exception:
+            return {}
+        if ln < 0 or ln > MAX_BODY_BYTES:
+            return None
+        try:
+            return json.loads(self.rfile.read(ln) or b"{}") if ln else {}
         except Exception:
             return {}
 
@@ -911,6 +927,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _create(self):
         data = self._body()
+        if data is None:
+            return self._json(413, {"ok": False, "error": "请求体过大", "code": "BODY_TOO_LARGE"})
         token = str(data.get("token") or "")
         plan_code = str(data.get("plan_code") or "")
         client = str(data.get("client") or "").strip().lower()
@@ -987,6 +1005,8 @@ class Handler(BaseHTTPRequestHandler):
         # 支付宝异步通知：form-urlencoded POST
         try:
             ln = int(self.headers.get("Content-Length", "0"))
+            if ln < 0 or ln > MAX_NOTIFY_BYTES:
+                return self._text(413, "failure")
             raw = self.rfile.read(ln).decode("utf-8")
         except Exception:
             return self._text(500, "failure")
@@ -1065,6 +1085,8 @@ class Handler(BaseHTTPRequestHandler):
         # 字段：trade_order_id / transaction_id / total_fee / type / status(OD=已付) / hash
         try:
             ln = int(self.headers.get("Content-Length", "0"))
+            if ln < 0 or ln > MAX_NOTIFY_BYTES:
+                return self._text(413, "failure")
             raw = self.rfile.read(ln).decode("utf-8")
         except Exception:
             return self._text(500, "failure")
@@ -1134,6 +1156,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _query(self):
         data = self._body()
+        if data is None:
+            return self._json(413, {"ok": False, "error": "请求体过大", "code": "BODY_TOO_LARGE"})
         order_id = str(data.get("order_id") or "")
         with _LOCK:
             o = _load_orders()

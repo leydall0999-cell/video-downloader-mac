@@ -428,3 +428,59 @@ def test_update_server_save_is_atomic_and_cross_process_locked(tmp_path, monkeyp
     data = _json.loads(m.STATS_PATH.read_text(encoding="utf-8"))
     assert data["app_update"]["macos"]["total"] == 42
 
+
+# ── 6. pay_server 第五轮补漏：空密钥不验签 + 请求体上限 ────────────────────
+def test_pay_server_empty_secret_and_body_limit():
+    spec = importlib.util.spec_from_file_location(
+        "vdl_pay_server_r5", _REPO / "deploy" / "pay_server.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["vdl_pay_server_r5"] = mod
+    spec.loader.exec_module(mod)
+
+    import base64
+    import hmac
+    import io
+    import json as _json
+
+    # 空密钥绝不参与验签：否则 hmac.new(b"", ...) 谁都能算出合法 token ⇒ 任意账号可伪造
+    payload = "victim@x.com|1900000000|2000000000"
+    mac_empty = hmac.new(b"", payload.encode(), hashlib.sha256).hexdigest()[:32]
+    forged = base64.urlsafe_b64encode(f"{payload}|{mac_empty}".encode()).decode().rstrip("=")
+    assert mod.parse_token(forged, "") == ""
+    assert mod.parse_token(forged, "   ") == ""
+
+    # 有密钥时同样构造方式可正常解出（证明不是把所有 token 都拒了）
+    mac_ok = hmac.new(b"real-secret", payload.encode(), hashlib.sha256).hexdigest()[:32]
+    good = base64.urlsafe_b64encode(f"{payload}|{mac_ok}".encode()).decode().rstrip("=")
+    assert mod.parse_token(good, "real-secret") == "victim@x.com"
+
+    # 请求体上限：超限直接 None（不读 body），调用方回 413
+    assert mod.MAX_BODY_BYTES <= 4 * 1024 * 1024
+    assert mod.MAX_NOTIFY_BYTES <= 1024 * 1024
+
+    h = mod.Handler.__new__(mod.Handler)
+    h.headers = {"Content-Length": str(mod.MAX_BODY_BYTES + 1)}
+    h.rfile = io.BytesIO(b"x" * 16)
+    assert h._body() is None
+
+    h2 = mod.Handler.__new__(mod.Handler)
+    h2.headers = {"Content-Length": "2"}
+    h2.rfile = io.BytesIO(b"{}")
+    assert h2._body() == {}
+
+    h3 = mod.Handler.__new__(mod.Handler)
+    h3.headers = {"Content-Length": "-5"}
+    h3.rfile = io.BytesIO(b"")
+    assert h3._body() is None
+
+    # 长整型超限（远超上限）也不读 body
+    h4 = mod.Handler.__new__(mod.Handler)
+    h4.headers = {"Content-Length": "999999999999"}
+    h4.rfile = io.BytesIO(b"")
+    assert h4._body() is None
+
+    # notify 两个分支都带 MAX_NOTIFY_BYTES 闸门（源码级）
+    src = (_REPO / "deploy" / "pay_server.py").read_text(encoding="utf-8")
+    assert src.count("if ln < 0 or ln > MAX_NOTIFY_BYTES:") == 2
+    assert "if not secret:\n        return \"\"" in src
+
