@@ -25663,6 +25663,7 @@ el.dwVidPlayer.hidden = true;
     subtitle_asr: '字幕提取',
     subtitle_translate: '字幕翻译',
     dewatermark_ai: '图片去水印',
+    voice_clone: '语音工作室 · TTS 配音',
     matting: '一键抠图',
     admin_adjust: '管理员调整',
   };

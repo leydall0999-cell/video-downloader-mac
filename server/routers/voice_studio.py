@@ -116,7 +116,7 @@ def voice_studio_tts(req: TTSRequest, background_tasks: BackgroundTasks, request
     _gate = _credit_gate(request, "voice_clone", reason="voice_clone")
     if _gate:
         raise app.HTTPException(status_code=402, detail={
-            "message": _gate, "hint": "声音克隆配音会消耗 AI 积分",
+            "message": _gate, "hint": "调用语音工作室 TTS 会消耗 AI 积分（App 内克隆配音不收费）",
             "category": "quota", "code": "MEMBER_QUOTA", "subscribe": True,
         })
     try:

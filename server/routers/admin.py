@@ -246,6 +246,8 @@ _COST_GATE_SITES: dict[str, tuple[str, ...]] = {
     #     却不扣分（白嫖）。现由解说任务入口按 `vision` 开关扣。
     #   · voice_clone（30 积分）——/api/voice-studio/tts 此前完全无鉴权无计费，
     #     任何能打到本机端口的人都能无限免费调 TTS。
+    #     ⚠️ 该 op 仅对应 VoiceStudio 外部 TTS 接口；App 内的「声音克隆」不扣积分
+    #     （2026-12-23 用户澄清：克隆不需要积分，使用统计不再列该行）。
     "commentary_vision": ("routers/quota.py",),
     "voice_clone": ("routers/voice_studio.py",),
     # 2026-12-23 补齐：讲史三计费项 2026-12-22 已接入（routers/story.py 预检 + 产出后
@@ -880,8 +882,9 @@ def admin_ai_credit_costs(request: Request = None) -> dict[str, Any]:
         "policy": {
             "scope": "云端算力 + 本机重算力都计费（2026-10-05 用户定档）",
             "granularity": "按「次」定价：一次操作内发生多次模型调用只扣一份，重试成本含在单价里",
-            "local_note": "本机功能（字幕提取 / 去水印 / 本地抠图 / 本机大模型解说 / 声音克隆）同样计费，"
-                          "因为它们真实占用用户的 CPU 与内存。",
+            "local_note": "本机功能（字幕提取 / 去水印 / 本地抠图 / 本机大模型解说）同样计费，"
+                          "因为它们真实占用用户的 CPU 与内存；App 内的声音克隆（我的音色 / 克隆配音）不扣积分，"
+                          "克隆引擎出片并入解说时长计费。",
             "trial": "只要是首次使用的账号，其第一次使用 AI 功能免费一次（2026-10-05 用户定档）；"
                      "已经在 AI 会员有效期内或有足够积分的用户不消耗名额（先花自己的积分）。",
         },

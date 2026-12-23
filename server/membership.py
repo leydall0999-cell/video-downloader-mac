@@ -384,7 +384,10 @@ PURE_CREDIT_FEATURES: list[dict[str, Any]] = [
     {"key": "credit_story_render", "name": "AI 讲史 · 出片", "unit": "次", "credit_unit": "半小时", "ops": ("story_render",)},
     {"key": "credit_matting",  "name": "一键抠图",   "unit": "次", "ops": ("local_matting_ai", "matting_cloud")},
     {"key": "credit_dw_video", "name": "视频去水印", "unit": "次", "ops": ("dewatermark_video_ai",)},
-    {"key": "credit_voice",    "name": "声音克隆",   "unit": "次", "ops": ("voice_clone",)},
+    # 🔴 2026-12-23 用户截图：「声音克隆」不需要积分，使用统计里不得列为收费项。
+    #    App 内的克隆（我的音色样本 / 克隆试听 / 克隆引擎出片）确实不按次扣分，
+    #    出片只走解说的时长计费；表中的「30 积分/次」来自未被界面调用的
+    #    /api/voice-studio/tts 外部接口，不该被当成用户功能展示 ⇒ 本行已删除。
 ]
 
 # --------------------------------------------------------------------------- #
@@ -508,11 +511,14 @@ AI_CREDIT_COSTS: dict[str, dict[str, Any]] = {
                 "若你更看重防套利，可上调至 120。",
     },
     "voice_clone": {
-        "name": "声音克隆配音",
-        "where": "server/app.py:2907 → voice_studio_client.py:98/113（Qwen3-TTS）",
+        # 2026-12-23 改名：这不是 App 内的「声音克隆」（克隆音色/克隆配音不扣积分，
+        # 出片并入解说时长计费），只对外部 VoiceStudio TTS 接口的后台计费备注。
+        "name": "语音工作室 TTS（外部接口）",
+        "where": "server/routers/voice_studio.py:voice_studio_tts（/api/voice-studio/tts）",
         "cost": 30,
         "real_cost": "¥0（每句一次推理，但一次任务几十句 ⇒ 占用户机器较久）",
-        "note": "每句一次推理，本机 7871 服务长驻。一条视频通常几十句 ⇒ 单次任务总占用可观。",
+        "note": "仅 /api/voice-studio/tts（VoiceStudio 外部集成接口）按次收 30 积分；"
+                "App 内的声音克隆 / 克隆配音不收费。",
     },
     # ── 讲史（2026-12-22 独立接入，与解说同口径、不共用解说每日次数）────────
     "story_write": {

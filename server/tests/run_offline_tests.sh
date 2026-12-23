@@ -802,7 +802,7 @@ run_one test_story_credit_gate.py
 
 #  42b. test_credit_price_display.py —— 积分单价显示 + 匿名归属（2026-10-12）：
 #      个人中心「积分单价」列必须显示生效价（credit_cost(op)，跟随后台覆盖层），
-#      纯积分功能（抠图/视频去水印/声音克隆）必须出现在使用统计表；
+#      纯积分功能（抠图/视频去水印）必须出现在使用统计表；声音克隆不扣积分、不得列收费行；
 #      tasks/subscriptions list_for_owner 匿名请求一律空（web-dev 同源漏洞修复）。
 run_one test_credit_price_display.py
 

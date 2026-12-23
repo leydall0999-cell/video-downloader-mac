@@ -70,8 +70,7 @@ def test_credit_price_effective():
 
     # ③ 纯积分功能行：在表里、价 > 0、无日配额（daily_limit None → 前端显示「—」）
     for key, name in (("credit_matting", "一键抠图"),
-                      ("credit_dw_video", "视频去水印"),
-                      ("credit_voice", "声音克隆")):
+                      ("credit_dw_video", "视频去水印")):
         r = rows.get(key)
         check(f"[纯积分] {name} 行存在且单价 > 0",
               r is not None and int(r.get("credit_cost") or 0) > 0,
@@ -79,6 +78,11 @@ def test_credit_price_effective():
         if r:
             check(f"[纯积分] {name} 无日配额（体验剩余列显示「—」）",
                   r.get("daily_limit") is None)
+    # 🔴 2026-12-23 用户澄清：声音克隆不需要积分（并入解说时长计费），使用统计不得列收费行
+    check("[纯积分] 声音克隆不得列为收费项", "credit_voice" not in rows,
+          f"实际 {rows.get('credit_voice')}")
+    check("[纯积分] 使用统计里没有任何讲「声音克隆」的行",
+          not any("声音克隆" in str(r.get("name") or "") for r in rows.values()))
 
     # ④ 一键抠图多档价 → label「N 起」（本机 10 / 云端 50）
     m = rows.get("credit_matting")
